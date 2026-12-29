@@ -50,3 +50,12 @@ jobs:
 
       - name: Test frontend
         run: docker compose run --rm --no-deps frontend npm test
+
+  docs-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate documentation links, anchors, and ADR index
+        run: python3 scripts/check-docs.py

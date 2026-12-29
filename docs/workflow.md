@@ -9,7 +9,7 @@ Core rules, product invariants, security rules, commands, and the Definition of 
 1. On `next step`: re-read `AGENTS.md` and `IMPLEMENTATION.md`, pick the next story, mark it `[~]`, and restate its ID, title, and acceptance criteria.
 2. Implement only that story, including tests that cover every acceptance criterion.
 3. Run tests/lint via Docker Compose; everything must pass.
-4. Mark it `[x]`, add Done notes, and log decisions as ADRs by creating `docs/adr/ADR-NNN-<slug>.md` (moved text unchanged) and adding one index row (number, title, topic, status, link) to `docs/adr.md`; update `docs/features.md` when feature behavior changes (add an invariant to `AGENTS.md` only if it must never break); update `docs/architecture.md` when architecture, data model, API, non-functional requirements, or assumptions change; update `README.md` / `AGENTS.md` if commands, config, or structure changed. Whenever `.env.example` changes, copy it to `.env` as well so local `docker compose up -d --build` uses the complete development configuration. When the last story of an epic is done and its milestone checkpoint is recorded, move the epic and milestone unchanged to `docs/implementation-archive.md` and leave a link in `IMPLEMENTATION.md`, so the active plan stays short. Run `python3 scripts/check-docs.py` when docs or ADRs change.
+4. Mark it `[x]`, add Done notes, and log decisions as ADRs by creating `docs/adr/ADR-NNN-<slug>.md` (moved text unchanged) and adding one index row (number, title, topic, status, link) to `docs/adr.md`; update `docs/features.md` when feature behavior changes (add an invariant to `AGENTS.md` only if it must never break); update `docs/architecture.md` when architecture, data model, API, non-functional requirements, or assumptions change; update `README.md` / `AGENTS.md` if commands, config, or structure changed. Whenever `.env.example` changes, copy it to `.env` as well so local `docker compose up -d --build` uses the complete development configuration. When the last story of an epic is done and its milestone checkpoint is recorded, move the epic and milestone unchanged to `docs/implementation-archive.md` and leave a link in `IMPLEMENTATION.md`, so the active plan stays short. Run `python3 scripts/check-docs.py` when docs or ADRs change; it must pass, and CI runs it on every push and pull request.
 5. Report using the format below, then STOP and wait.
 
 ### Report format
@@ -44,6 +44,7 @@ Next up: <ID> <title> (<one-line summary>)
 - Add tests for every acceptance criterion.
 - Run tests and lint via Docker Compose.
 - Keep `README.md`, `AGENTS.md`, `IMPLEMENTATION.md`, `docs/features.md`, `docs/architecture.md`, and the `docs/adr/` ADR file plus `docs/adr.md` index in sync.
+- Run `python3 scripts/check-docs.py` whenever docs or ADRs change; it must pass, and CI runs it on every push and pull request.
 - Document new configuration in `.env.example`.
 - When `.env.example` changes, copy it to `.env` for local development so `docker compose up -d --build` is fully configured; never stage or commit `.env`.
 - Stage changes with `git add` and stop.

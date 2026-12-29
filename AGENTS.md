@@ -80,7 +80,7 @@ Also in [`docs/development.md`](docs/development.md) and [`docs/workflow.md`](do
 - [ ] No regression in existing behavior
 - [ ] `IMPLEMENTATION.md` status, Done notes, and status overview table updated; completed epics/milestones archived unchanged to `docs/implementation-archive.md` with a link left in `IMPLEMENTATION.md`
 - [ ] `README.md`, `AGENTS.md`, `docs/features.md`, and `docs/architecture.md` updated if behavior, commands, or structure changed; the ADR file under `docs/adr/` and the `docs/adr.md` index row added when decisions change
-- [ ] `python3 scripts/check-docs.py` passes when documentation changes
+- [ ] `python3 scripts/check-docs.py` passes when documentation changes; CI runs it on every push and pull request
 - [ ] `.env` copied from `.env.example` if configuration changed (local only; never staged)
 - [ ] Changes staged with `git add` — **not committed**
 
@@ -108,6 +108,8 @@ All backend and frontend build, run, test, lint, and format commands go through 
 | Apply frontend formatting | `docker compose run --rm frontend npm run format` |
 | Create an admin recovery link (when only admin loses phone) | `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` |
 | Validate documentation links, anchors, and ADR index | `python3 scripts/check-docs.py` |
+
+The docs check is required whenever documentation changes; CI runs it on every push and pull request via the `docs-check` job in `.github/workflows/ci.yml`.
 
 Never change the external port away from `24751`; it is configurable only through `HOST_PORT` in `.env`. The backend test command rebuilds the test image and starts SQLite automatically via the `test` profile. The `app` service uses the `dev` Docker stage so `./mvnw spotless:*` commands can run in-container. The `app` service does not bind-mount `mvnw`; it uses the executable wrapper from the image so the commands also work on Windows/Docker Desktop. The `frontend` service is in the `tools` profile, so `docker compose up` does not start it; `docker compose run` can still run it directly. `docker compose build app` builds the frontend and embeds its static assets in the Spring Boot jar. Compose bind mounts use the `:z` SELinux relabeling option so the documented commands work on SELinux-enforcing hosts; Docker ignores the label on non-SELinux hosts.
 

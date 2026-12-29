@@ -12,8 +12,8 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 |---|---|---|
 | E0-S1 | Walking skeleton, single container and memory baseline | `[x]` done |
 | E0-S2 | Java formatting, frontend lint and CI | `[x]` done |
-| E0-S3 | Documentation check in CI and baseline verification | `[ ]` todo |
-| E0-S4 | SQLite, JDBC and Flyway foundation | `[ ]` todo |
+| E0-S3 | Documentation check in CI and baseline verification | `[x]` done |
+| E0-S4 | SQLite, JDBC and Flyway foundation | `[~]` in progress |
 | E0-S5 | Passkeys, first-run admin and sessions | `[ ]` todo |
 | E0-S6 | Invites, recovery links, roles and admin users | `[ ]` todo |
 | E0-S7 | App shell, design system, theme and i18n | `[ ]` todo |
@@ -468,7 +468,7 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Done notes:** Added Spotless 3.12.0 (Google Java Format) to `pom.xml`; ESLint 10 flat config, Prettier 3 config/ignore and lint/format scripts in `frontend/`; updated `frontend/package-lock.json`; added `.github/workflows/ci.yml` with backend (build app, Spotless check, backend tests, compose down) and frontend (build tooling image, format:check, lint, tests) jobs; formatted Java and CSS. Verified: `docker compose run --rm --no-deps app ./mvnw -B spotless:check` passed (3 files clean after apply); `docker compose run --rm --no-deps frontend sh -c 'npm run format:check && npm run lint && npm test'` passed (1 test file / 1 test); `docker compose --profile test run --build --rm test ./mvnw -B test` — 1 run, 0 failed, 0 skipped. CI workflow itself was not executed locally (GitHub Actions).
 
-#### E0-S3 — Documentation check in CI and baseline verification — `[ ]` todo
+#### E0-S3 — Documentation check in CI and baseline verification — `[x]` done
 
 **Priority:** Should  
 **Size:** S  
@@ -496,7 +496,9 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Can run in parallel with E0-S2 after E0-S1 completes; both are CI improvements.
 
-#### E0-S4 — SQLite, JDBC and Flyway foundation — `[ ]` todo
+**Done notes:** Added `docs-check` job to `.github/workflows/ci.yml` running `python3 scripts/check-docs.py` on push and pull requests; documented the requirement and CI job in `AGENTS.md`, `docs/workflow.md`, and `docs/development.md`. Verified: `python3 scripts/check-docs.py` passed on the repo (16 ADRs consistent, 29 Markdown files checked); temp fixtures outside the repo under `/tmp/opencode/e0s3-fixture-v2` confirmed a valid fixture exits 0, a broken Markdown link exits 1, and an ADR index number mismatch exits 1. CI workflow itself was not executed locally.
+
+#### E0-S4 — SQLite, JDBC and Flyway foundation — `[~]` in progress
 
 **Priority:** Must  
 **Size:** M  
