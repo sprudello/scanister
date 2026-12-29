@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Cancel an older run on the same branch or PR when a new commit is pushed. Tag pushes are
+# excluded so release runs are never cancelled; this workflow has no release or deploy jobs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build app image
+        run: docker compose build app
+
+      - name: Check Java formatting
+        run: docker compose run --rm --no-deps app ./mvnw spotless:check
+
+      - name: Run backend tests
+        run: docker compose --profile test run --build --rm test ./mvnw test
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build frontend tooling image
+        run: docker compose build frontend
+
+      - name: Check frontend formatting
+        run: docker compose run --rm --no-deps frontend npm run format:check
+
+      - name: Lint frontend
+        run: docker compose run --rm --no-deps frontend npm run lint
+
+      - name: Test frontend
+        run: docker compose run --rm --no-deps frontend npm test

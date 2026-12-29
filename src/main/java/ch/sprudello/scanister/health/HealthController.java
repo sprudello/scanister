@@ -7,10 +7,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class HealthController {
 
-    @GetMapping("/health")
-    public ResponseEntity<HealthResponse> health() {
-        return ResponseEntity.ok(new HealthResponse("ok"));
-    }
+  @GetMapping("/health")
+  public ResponseEntity<HealthResponse> health() {
+    return ResponseEntity.ok(new HealthResponse("ok"));
+  }
 
-    public record HealthResponse(String status) {}
+  public record HealthResponse(String status) {}
 }
