@@ -115,6 +115,7 @@ Scanister is designed to run on a low-resource host with minimal memory usage:
 
 - **Container memory limit:** 256 MiB (set in `docker-compose.yml`)
 - **Target idle RSS:** ≤150 MiB (measured in E0-S1)
+- Measured idle RSS in E0-S1 with the current skeleton: 112.4–119.2 MiB via `docker stats scanister-app-1 --no-stream`.
 
 Check current memory usage:
 

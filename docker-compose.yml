@@ -1,0 +1,47 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+      args:
+        SCANISTER_UID: ${SCANISTER_UID:-1000}
+        SCANISTER_GID: ${SCANISTER_GID:-1000}
+        SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
+    image: scanister-app:local
+    mem_limit: 256m
+    ports:
+      - "${HOST_PORT:-24751}:8080"
+    volumes:
+      - ./src:/workspace/src:z
+      - ./pom.xml:/workspace/pom.xml:z
+      - ./.mvn:/workspace/.mvn:z
+    environment:
+      SERVER_PORT: "8080"
+      SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -q '\"status\":\"ok\"' || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: build
+      args:
+        SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
+    working_dir: /workspace
+    command: ["./mvnw", "-B", "test"]
+    profiles: ["test"]
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    working_dir: /app
+    volumes:
+      - ./frontend:/app:z
+      - /app/node_modules
+    profiles: ["tools"]

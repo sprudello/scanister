@@ -4,13 +4,13 @@
 
 ## Status overview
 
-No epics are started yet; all 52 stories below are `[ ]` todo.
+Epic 0 is in progress; all other stories below are `[ ]` todo.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 | Story | Title | Status |
 |---|---|---|
-| E0-S1 | Walking skeleton, single container and memory baseline | `[ ]` todo |
+| E0-S1 | Walking skeleton, single container and memory baseline | `[x]` done |
 | E0-S2 | Java formatting, frontend lint and CI | `[ ]` todo |
 | E0-S3 | Documentation check in CI and baseline verification | `[ ]` todo |
 | E0-S4 | SQLite, JDBC and Flyway foundation | `[ ]` todo |
@@ -406,7 +406,7 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Goal:** Get the app running on a phone: Docker container, database, passkey login, PWA installation, scanner module, and iPhone capability verification.
 
-#### E0-S1 — Walking skeleton, single container and memory baseline — `[ ]` todo
+#### E0-S1 — Walking skeleton, single container and memory baseline — `[x]` done
 
 **Priority:** Must  
 **Size:** L  
@@ -435,6 +435,8 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 **Docs:** AGENTS.md commands section, README.md quickstart, docs/operations.md deployment notes.
 
 **Parallel notes:** First story in Epic 0; all other stories depend on this foundation.
+
+**Done notes:** Added Spring Boot 4.2.1 / Java 25 Maven project (`ch.sprudello:scanister`), `/health` controller and test, React 19 + Vite 8 + TypeScript shell with Vitest smoke test, Maven wrapper, multi-stage non-root Dockerfile (frontend embedded into static resources), Compose `app` (256m memory limit, port 24751→8080, healthcheck, `-XX:MaxRAMPercentage=60 -XX:+UseSerialGC`), `test` and `tools` frontend services, `.dockerignore`, and generated `frontend/package-lock.json`. Verified: backend test `docker compose --profile test run --build --rm --name scratch-e0s1-test test ./mvnw -B test` — 1 run, 0 failed, 0 skipped; frontend `docker compose run --rm --name scratch-e0s1-frontend frontend npm test` — 1 file / 1 test passed; `docker compose up -d --build app` healthy, `/health` returned `{"status":"ok"}`, `/` served the React shell (HTTP 200), health survived restart, container runs as non-root `scanister`, memory limit 256 MiB, idle RSS measured via `docker stats`: 112.4–119.2 MiB (target ≤150 MiB).
 
 #### E0-S2 — Java formatting, frontend lint and CI — `[ ]` todo
 
