@@ -452,11 +452,11 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/auth/status` | 🔓 Returns `{authenticated: boolean, user?: {...}}` |
-| POST | `/api/auth/setup` | 🔓 First-run admin setup; creates first admin with passkey |
-| POST | `/api/auth/passkeys/options` | 🔓 Generate WebAuthn registration/authentication options |
-| POST | `/api/auth/passkeys/complete` | 🔓 Complete WebAuthn registration/authentication |
-| POST | `/api/auth/logout` | Revoke current session |
+| GET | `/api/auth/status` | 🔓 Returns `{authenticated, setupRequired, user?}` |
+| POST | `/api/auth/setup` | 🔓 First-run admin setup; only allowed when zero users exist. Returns WebAuthn creation options (`{publicKey: ...}`); completed via `/api/auth/passkeys/complete`; creates the first ADMIN and a session |
+| POST | `/api/auth/passkeys/options` | 🔓 Body `{purpose: "authentication" (default) \| "registration"}`; authentication returns request options (discoverable credentials), registration returns creation options for first-run setup or the current authenticated user |
+| POST | `/api/auth/passkeys/complete` | 🔓 Body `{credential, displayName?, label?}`; completes setup/login/registration/invite registration; single-use challenge; generic `AUTHENTICATION_FAILED` on auth failures |
+| POST | `/api/auth/logout` | Requires session; revokes session and clears cookie |
 | GET | `/api/auth/me` | Get current user profile |
 
 ### Account
@@ -477,11 +477,12 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 | Method | Endpoint | Notes |
 |---|---|---|
 | GET | `/api/admin/users` | List all users |
+| GET | `/api/admin/users/invites` | List invites with status PENDING/USED/REVOKED/EXPIRED; no raw tokens returned |
 | POST | `/api/admin/users/invites` | Create invite (returns token) |
-| DELETE | `/api/admin/users/{id}/invite` | Revoke user's pending invite |
-| POST | `/api/admin/users/{id}/recovery` | Generate recovery link for user (returns token) |
+| DELETE | `/api/admin/users/{id}/invite` | Revoke user's pending invite (`{id}` is the invite id from creation) |
+| POST | `/api/admin/users/{id}/recovery` | Generate recovery link for user; returns `{token, url, expiresAt}` |
 | PUT | `/api/admin/users/{id}` | Update user (`{disabled: boolean, role: "ADMIN"|"MEMBER"}`) |
-| DELETE | `/api/admin/users/{id}` | Delete user permanently |
+| DELETE | `/api/admin/users/{id}` | Soft-delete user (row kept for Former member attribution); removes sessions and passkeys |
 | POST | `/api/admin/editions/{id}/delete` | Soft-delete edition (admin only) |
 | POST | `/api/admin/editions/{id}/restore` | Restore soft-deleted edition (admin only) |
 
@@ -602,15 +603,15 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/invite/{token}` | 🔓 Public invite page; returns invite details or error if expired/revoked |
-| POST | `/invite/{token}/accept` | 🔓 Accept invite; creates account with passkey |
+| GET | `/invite/{token}` | 🔓 Validates the invite and returns invite details or error if expired/revoked |
+| POST | `/invite/{token}/accept` | 🔓 Accepts `{displayName}`; returns WebAuthn creation options, completed via `/api/auth/passkeys/complete`; consumes the invite atomically and creates a MEMBER |
 
 ### Recovery (public)
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/recover/{token}` | 🔓 Public recovery page; returns user details or error if expired/used |
-| POST | `/recover/{token}/complete` | 🔓 Complete recovery; revokes old passkeys, allows new passkey registration |
+| GET | `/recover/{token}` | 🔓 Validates recovery token; returns user display name plus WebAuthn creation options (`publicKey`) or error if expired/used |
+| POST | `/recover/{token}/complete` | 🔓 Accepts `{credential}`; registers new passkey, revokes old passkeys and sessions, marks token used, creates session |
 
 ---
 

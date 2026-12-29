@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
+import { registerServiceWorker } from './pwa/registerServiceWorker'
 import './index.css'
 
 const rootElement = document.getElementById('root')
@@ -13,3 +14,6 @@ createRoot(rootElement).render(
     <App />
   </StrictMode>,
 )
+
+// Register service worker after render (no-op in dev/test environments)
+registerServiceWorker()

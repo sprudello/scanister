@@ -1,10 +1,343 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import App from './App'
+import * as webauthn from './auth/webauthn'
+
+vi.mock('./auth/webauthn')
+vi.mock('./pwa/registerServiceWorker', () => ({
+  onServiceWorkerUpdate: vi.fn((callback) => {
+    // Simulate no update available by default
+    callback(false)
+    return () => {}
+  }),
+}))
+vi.mock('./app/Onboarding', () => ({
+  default: ({ initialInviteToken }: { initialInviteToken?: string }) => (
+    <div data-testid="onboarding">onboarding:{initialInviteToken ?? 'none'}</div>
+  ),
+}))
+vi.mock('./app/RecoveryComplete', () => ({
+  default: ({ token }: { token: string }) => (
+    <div data-testid="recovery-complete">recovery:{token}</div>
+  ),
+}))
+vi.mock('./app/DeviceCheck', () => ({
+  default: () => <div data-testid="device-check">device-check</div>,
+}))
+vi.mock('./app/InstallGuide', () => ({
+  default: ({ onDismiss }: { onDismiss?: () => void }) => (
+    <div data-testid="install-guide">
+      install-guide{onDismiss ? ' with-dismiss' : ''}
+      {onDismiss && <button onClick={onDismiss}>dismiss</button>}
+    </div>
+  ),
+}))
+
+const authenticatedUser = { id: '1', displayName: 'Alice', role: 'ADMIN' } as const
 
 describe('App', () => {
-  it('renders the heading and tagline', () => {
+  const originalLocation = window.location
+
+  afterEach(() => {
+    // Some tests replace window.location with a stub; restore the real one so
+    // later tests (e.g. history.replaceState routing) see a working location.
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    })
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    document.documentElement.removeAttribute('data-theme')
+    // Reset pathname to root for most tests. Done before any location stub is
+    // installed so the real history API is used.
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('shows loading state initially', () => {
+    vi.mocked(webauthn.getAuthStatus).mockReturnValue(new Promise(() => {}))
     render(<App />)
-    expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when not authenticated', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show setup form since setupRequired is true
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders authenticated shell with tagline, nav and signed-in user', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
     expect(screen.getByText('Drink can collection for friends.')).toBeInTheDocument()
+    // Bottom nav labels
+    expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Catalogue' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Feed' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    // Default tab is Scan; switch to Me for account content
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    expect(await screen.findByText(/Signed in as/)).toBeInTheDocument()
+    expect(screen.getByTestId('signed-in-name')).toHaveTextContent('Alice')
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument()
+  })
+
+  it('switches tab content when navigating', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Feed' })).toBeInTheDocument()
+    })
+    // Default tab shows the scan placeholder
+    expect(screen.getByText('Scanner coming in a later step.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Feed' }))
+    expect(await screen.findByText('Feed coming in a later step.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Feed' })).toHaveAttribute('aria-current', 'page')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Catalogue' }))
+    expect(await screen.findByText('Catalogue coming in a later step.')).toBeInTheDocument()
+  })
+
+  it('toggles theme and persists it to localStorage', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Toggle theme' })).toBeInTheDocument()
+    })
+
+    const toggle = screen.getByRole('button', { name: 'Toggle theme' })
+    fireEvent.click(toggle)
+
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(window.localStorage.getItem('scanister.theme')).toBe('light')
+
+    fireEvent.click(toggle)
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(window.localStorage.getItem('scanister.theme')).toBe('dark')
+  })
+
+  it('logs out and returns to auth screen', async () => {
+    vi.mocked(webauthn.getAuthStatus)
+      .mockResolvedValueOnce({
+        authenticated: true,
+        setupRequired: false,
+        user: { ...authenticatedUser },
+      })
+      .mockResolvedValueOnce({
+        authenticated: false,
+        setupRequired: false,
+        user: null,
+      })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+    vi.mocked(webauthn.logout).mockResolvedValue(undefined)
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const logoutButton = await screen.findByRole('button', { name: 'Log out' })
+    fireEvent.click(logoutButton)
+
+    await waitFor(() => {
+      expect(webauthn.logout).toHaveBeenCalled()
+    })
+
+    // After logout, AuthScreen remounts and calls getAuthStatus again (second mock returns unauthenticated)
+    expect(await screen.findByRole('button', { name: 'Sign in with passkey' })).toBeInTheDocument()
+  })
+
+  it('shows an error state with retry when the auth status fetch fails', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockRejectedValueOnce(new Error('Network down'))
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network down')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders Onboarding when path starts with /invite/', () => {
+    window.history.replaceState({}, '', '/invite/test-token-123')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('onboarding')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding')).toHaveTextContent('onboarding:test-token-123')
+  })
+
+  it('renders RecoveryComplete when path starts with /recover/', () => {
+    window.history.replaceState({}, '', '/recover/recovery-token-456')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('recovery-complete')).toBeInTheDocument()
+    expect(screen.getByTestId('recovery-complete')).toHaveTextContent('recovery:recovery-token-456')
+  })
+
+  it('renders DeviceCheck when path is /device-check', () => {
+    window.history.replaceState({}, '', '/device-check')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('device-check')).toBeInTheDocument()
+  })
+
+  it('renders DeviceCheck when path is /settings/device-check', () => {
+    window.history.replaceState({}, '', '/settings/device-check')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('device-check')).toBeInTheDocument()
+  })
+
+  it('shows a device check link in the Me tab that navigates to /device-check', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, pathname: '/', assign },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const deviceCheckButton = await screen.findByRole('button', { name: 'Device check' })
+    fireEvent.click(deviceCheckButton)
+
+    expect(assign).toHaveBeenCalledWith('/device-check')
+  })
+
+  it('shows an install guide link in the Me tab that navigates to /install-guide', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, pathname: '/', assign },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const installGuideButton = await screen.findByRole('button', { name: 'Install guide' })
+    fireEvent.click(installGuideButton)
+
+    expect(assign).toHaveBeenCalledWith('/install-guide')
+  })
+
+  it('renders InstallGuide when path is /install-guide', () => {
+    window.history.replaceState({}, '', '/install-guide')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('install-guide')).toBeInTheDocument()
+    expect(screen.getByTestId('install-guide')).toHaveTextContent('install-guide with-dismiss')
+  })
+
+  it('renders normal app flow when path is root', async () => {
+    window.history.replaceState({}, '', '/')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('onboarding')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('recovery-complete')).not.toBeInTheDocument()
   })
 })

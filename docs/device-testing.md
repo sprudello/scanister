@@ -109,15 +109,30 @@ Fill out the report form (or create a GitHub issue) with:
 
 ## Capturing install screenshots for docs/images/install/
 
-For a later story, capture the following screenshots and save them in `docs/images/install/`:
+Capture the following screenshots and save them in `docs/images/install/`:
 
-1. **Safari share sheet:** showing "Add to Home Screen" option.
-2. **Add to Home Screen dialog:** showing app name and icon.
-3. **Home screen:** showing Scanister icon installed.
-4. **First launch:** showing the invite acceptance screen or login screen.
-5. **Passkey registration:** showing Face ID/Touch ID prompt.
+1. **safari-add-to-home.png** — Safari share sheet showing "Add to Home Screen" option.
+2. **invite-code-copy.png** — Invite code copy interface (from admin or invite email).
+3. **passkey-registration.png** — Face ID/Touch ID passkey registration prompt.
+4. **push-permission.png** — Push notification permission dialog in the installed app.
 
 Use the iPhone's built-in screenshot feature (Side button + Volume Up, or Home button + Side button depending on model). Crop screenshots to remove status bar if desired, but keep enough context to show the UI clearly.
+
+**Current status:** The files under `docs/images/install/` are **placeholders** (generated with Pillow showing "PLACEHOLDER" banners and replacement instructions). They must be replaced with real iPhone screenshots captured during device testing. See the checklist below for outstanding real-device verification tasks.
+
+---
+
+## E0-S10/E0-S11 real-device checks not yet executed
+
+The following checks remain **OPEN** and have not been verified on a real iPhone:
+
+- [ ] **Torch availability:** verify torch control appears/hides correctly based on device support (Device check → Check camera and torch).
+- [ ] **Offline WASM loading:** turn on airplane mode, open scanner; verify it still loads and works (WASM and scanner assets are precached).
+- [ ] **Face ID/Touch ID passkey:** register a new passkey using biometric authentication; verify it works for login.
+- [ ] **Push notification delivery:** enable notifications in the installed app, lock phone, trigger an event; verify push arrives on lock screen and tapping opens the app.
+- [ ] **Real screenshots capture:** replace all placeholder files under `docs/images/install/` with real iPhone screenshots as described above.
+
+**Never claim these checks passed without actual device testing.** Report results in the report form (section 6) or create a GitHub issue with iOS version, iPhone model, and detailed observations.
 
 ---
 

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#141C30" />
+    <title>Scanister — Offline</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      body {
+        font-family:
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        background-color: #141c30;
+        color: #ffffff;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1rem;
+      }
+      .card {
+        background-color: #1f2a47;
+        border-radius: 16px;
+        padding: 2.5rem 2rem;
+        max-width: 420px;
+        width: 100%;
+        text-align: center;
+      }
+      h1 {
+        font-size: 1.5rem;
+        margin-bottom: 0.75rem;
+      }
+      p {
+        color: #c9d2e6;
+        line-height: 1.5;
+        margin-bottom: 2rem;
+      }
+      a.retry {
+        display: inline-block;
+        background-color: #f5a623;
+        color: #141c30;
+        font-weight: 600;
+        text-decoration: none;
+        border-radius: 12px;
+        padding: 0.875rem 2.5rem;
+        min-height: 44px;
+        min-width: 44px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>You are offline</h1>
+      <p>Scanister needs a connection for this page. Check your connection and try again.</p>
+      <a class="retry" href="/">Retry</a>
+    </main>
+  </body>
+</html>

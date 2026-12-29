@@ -44,8 +44,9 @@ Every variable is documented in [`.env.example`](../.env.example). Copy it to `.
 | `AUTH_RECOVERY_TTL_MINUTES` | `60` | How long an admin-generated account recovery link stays valid (minutes). |
 | `AUTH_RATE_LIMIT_MAX_FAILURES` | `10` | Failed login attempts allowed per client within the window before further attempts return 429. Counters are in-memory per app instance, so this supports the single-instance self-hosted deployment. |
 | `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `300` | Rate-limit window in seconds; counters refill after this window. |
-| `AUTH_COOKIE_SECURE` | `false` | Force session cookies to include `Secure` even when the app sees plain HTTP from a TLS-terminating proxy; never enable for plain-HTTP access. |
+| `AUTH_COOKIE_SECURE` | `false` | Force session cookies to include `Secure` even when the app sees plain HTTP from a TLS-terminating proxy; never enable for plain-HTTP access. When `PUBLIC_ORIGIN` is an `https://...` URL, cookies are marked `Secure` automatically even if this is `false`. |
 | `AUTH_COOKIE_TRUST_FORWARDED_HEADERS` | `false` | Trust the first `X-Forwarded-Proto` value from a reverse proxy to mark session cookies `Secure`; enable only behind a trusted reverse proxy. |
+| `AUTH_TRUST_PROXY_HEADERS` | `false` | Resolve the rate-limit client IP from `X-Forwarded-For`/`X-Real-IP` instead of the socket address; enable only behind a trusted reverse proxy that overwrites client-supplied forwarding headers. |
 | `DATA_DIR` | `/data` | Container path for SQLite database and photos. Compose mounts a volume/host directory here. |
 | `SCANISTER_DATA_DIR` | `./data` | Host folder bind-mounted at `/data` in the container (SQLite database and photos; keep in `.gitignore`). |
 | `DB_FILE` | `/data/scanister.db` | Path to the SQLite database file inside the container. |
@@ -79,7 +80,7 @@ Scanister requires HTTPS in production for WebAuthn passkeys, camera access, and
 **⚠️ CRITICAL: RP ID/domain must be final before friends register.** Changing the passkey RP ID or allowed origins later invalidates all existing passkeys; members must re-register via recovery links. Set these values correctly before inviting your first friend.
 - **AUTH_COOKIE_SECURE:** set to `true` if the proxy does not forward the original scheme, or enable `AUTH_COOKIE_TRUST_FORWARDED_HEADERS=true` to trust `X-Forwarded-Proto`.
 - **Only app port 24751 exposed:** do not expose the SQLite database or any internal services. The reverse proxy should be the only entry point.
-- **Proxy headers:** the proxy must pass `Host` and `X-Forwarded-Proto` headers so Scanister can derive the correct origin for passkeys and cookies.
+- **Proxy headers:** the proxy must pass `Host` and `X-Forwarded-Proto` headers so Scanister can derive the correct origin for passkeys and cookies. Rate limiting resolves the client IP from `X-Forwarded-For`/`X-Real-IP` only when `AUTH_TRUST_PROXY_HEADERS=true`; the proxy must overwrite any client-supplied values of these headers, otherwise clients could spoof their rate-limit identity.
 
 **Example Nginx configuration:**
 
@@ -112,6 +113,15 @@ Scanister is an installable PWA for iOS home screen (Safari 16.4+). On HTTPS dep
 
 **Warning:** Safari and the home-screen app have separate storage, so install first before scanning or accepting invites. Push notifications work only in the installed app. See [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
 
+The in-app install guide is accessible from **Me → Install guide** after sign-in. It shows step-by-step instructions with screenshots:
+
+- [Safari Add to Home Screen](images/install/safari-add-to-home.png)
+- [Copy invite code](images/install/invite-code-copy.png)
+- [Passkey registration](images/install/passkey-registration.png)
+- [Push notification permission](images/install/push-permission.png)
+
+**Note:** These screenshots are placeholders until real iPhone testing is completed. See [`docs/device-testing.md`](device-testing.md#capturing-install-screenshots-for-docsimagesinstall) for the checklist to capture real screenshots on a physical device.
+
 ## Memory limit and target
 
 Scanister is designed to run on a low-resource host with minimal memory usage:
@@ -133,6 +143,10 @@ JVM flags in the Dockerfile cap heap size to stay within the container limit. Th
 ### First-run setup
 
 On first run, open <http://localhost:24751> (or your public URL). The setup screen prompts you to create the admin account with a passkey. After setup, the app uses the login screen for subsequent visits.
+
+**⚠️ Setup exposure window:** until the first admin account exists, anyone who can reach the app can attempt first-run setup. Complete first-run setup before exposing the instance publicly (for example, finish it on localhost through an SSH tunnel or on a private network, then put the reverse proxy/DNS in front).
+
+The configured `PUBLIC_ORIGIN` is used for invite/recovery links and as the passkey origin/RP ID; when `PUBLIC_ORIGIN` is an `https://...` URL, session cookies are marked `Secure` automatically even if `AUTH_COOKIE_SECURE=false`.
 
 ### Create/revoke/rotate invite
 

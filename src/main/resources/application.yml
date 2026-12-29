@@ -8,6 +8,23 @@ spring:
     locations: classpath:db/migration
 scanister:
   db-file: ${DB_FILE:/data/scanister.db}
+  auth:
+    public-origin: ${PUBLIC_ORIGIN:}
+    webauthn-rp-id: ${WEBAUTHN_RP_ID:}
+    webauthn-allowed-origins: ${WEBAUTHN_ALLOWED_ORIGINS:}
+    session-ttl-hours: ${AUTH_SESSION_TTL_HOURS:720}
+    invite-ttl-hours: ${AUTH_INVITE_TTL_HOURS:168}
+    recovery-ttl-minutes: ${AUTH_RECOVERY_TTL_MINUTES:60}
+    rate-limit-max-failures: ${AUTH_RATE_LIMIT_MAX_FAILURES:10}
+    rate-limit-window-seconds: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:300}
+    cookie-secure: ${AUTH_COOKIE_SECURE:false}
+    cookie-trust-forwarded-headers: ${AUTH_COOKIE_TRUST_FORWARDED_HEADERS:false}
+    # Trust X-Forwarded-For/X-Real-IP for rate-limit client IPs; only behind a trusted reverse proxy.
+    trust-proxy-headers: ${AUTH_TRUST_PROXY_HEADERS:false}
+  push:
+    vapid-public-key: ${VAPID_PUBLIC_KEY:}
+    vapid-private-key: ${VAPID_PRIVATE_KEY:}
+    vapid-subject: ${VAPID_SUBJECT:mailto:you@example.com}
 logging:
   structured:
     format:

@@ -14,13 +14,13 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E0-S2 | Java formatting, frontend lint and CI | `[x]` done |
 | E0-S3 | Documentation check in CI and baseline verification | `[x]` done |
 | E0-S4 | SQLite, JDBC and Flyway foundation | `[x]` done |
-| E0-S5 | Passkeys, first-run admin and sessions | `[ ]` todo |
-| E0-S6 | Invites, recovery links, roles and admin users | `[ ]` todo |
-| E0-S7 | App shell, design system, theme and i18n | `[ ]` todo |
-| E0-S8 | PWA installation, manifest, service worker and offline page | `[ ]` todo |
-| E0-S9 | Invite-to-install onboarding flow (iPhone) | `[ ]` todo |
-| E0-S10 | Scanner module, device check and real iPhone capability test | `[ ]` todo |
-| E0-S11 | Install guide with pictures and onboarding polish | `[ ]` todo |
+| E0-S5 | Passkeys, first-run admin and sessions | `[x]` done |
+| E0-S6 | Invites, recovery links, roles and admin users | `[x]` done |
+| E0-S7 | App shell, design system, theme and i18n | `[x]` done |
+| E0-S8 | PWA installation, manifest, service worker and offline page | `[x]` done |
+| E0-S9 | Invite-to-install onboarding flow (iPhone) | `[x]` done |
+| E0-S10 | Scanner module, device check and real iPhone capability test | `[~]` in progress |
+| E0-S11 | Install guide with pictures and onboarding polish | `[~]` in progress |
 | E1-S1 | Catalogue schema and creation APIs (brands, flavours, editions, EANs) | `[ ]` todo |
 | E1-S2 | Photo storage, validation and authenticated delivery | `[ ]` todo |
 | E1-S3 | Client photo capture, compression and preview | `[ ]` todo |
@@ -531,7 +531,7 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Done notes:** Added `spring-boot-starter-jdbc`, `spring-boot-starter-flyway`, `flyway-database-nc-sqlite` 12.11.0 and managed `sqlite-jdbc` to `pom.xml`; `DatabaseConfig` builds a `SQLiteDataSource` with `SQLiteConfig` PRAGMAs (`foreign_keys=ON`, `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`) wrapped in a HikariCP pool with max/min pool size 1; Flyway enabled in `application.yml` with `scanister.db-file` defaulting to `/data/scanister.db`; `V1__baseline.sql` creates `app_metadata` with `schema_version=1`; Compose mounts `${SCANISTER_DATA_DIR:-./data}:/data:z` and passes `DATA_DIR`/`DB_FILE`; `docker-entrypoint.sh` prepares `/data` ownership and drops from root to non-root `scanister` (fixes `SQLITE_CANTOPEN` on a fresh root-owned bind directory; Java process verified running as uid 1000); `/data` created in `Dockerfile`; `docs/operations.md` and `.env.example` updated (host bind, WAL/single-instance note, backup path). Verified: `docker compose --profile test run --build --rm --name scratch-e0s4-test test ./mvnw -B test` — 4 tests run (3 in `DatabaseMigrationTest`: fresh migration + PRAGMAs + pool size, restart idempotence 0 migrations, FK orphan insert rejected; 1 health test), 0 failed, 0 skipped; `docker compose run --rm --no-deps app ./mvnw -B spotless:check` passed; `docker compose up -d --build app` healthy, `/health` `{"status":"ok"}`, `/data/scanister.db` created with WAL files, restart preserved health.
 
-#### E0-S5 — Passkeys, first-run admin and sessions — `[ ]` todo
+#### E0-S5 — Passkeys, first-run admin and sessions — `[x]` done
 
 **Priority:** Must  
 **Size:** L  
@@ -563,7 +563,10 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Depends on E0-S4 database foundation; can run in parallel with E0-S6 after E0-S4 completes.
 
-#### E0-S6 — Invites, recovery links, roles and admin users — `[ ]` todo
+
+**Done notes:** Added WebAuthn4J `0.32.1.RELEASE` (core + test), migration `V2__auth.sql` (`users`, `user_sessions`, `passkeys`, `webauthn_challenges`), `auth` package (controllers, services, repositories, `AuthFilter`, `RequestLoggingFilter`, `RateLimiter`, `SessionService`, `WebAuthnService`), `/api/auth/status`, `/setup`, `/passkeys/options`, `/passkeys/complete`, `/logout`, `/me`, `/api/account/passkeys/*` list/rename/delete; 256-bit session token hashed SHA-256, HttpOnly SameSite=Lax cookie with Secure from PUBLIC_ORIGIN/forwarded proto/config, 30d TTL; failed-login rate limiting; passkey-only (no passwords/TOTP); `AuthScreen`, `webauthn.ts`, `PasskeyList` UI. Security review completed; fixes: fail-closed WebAuthn origin/RP config (localhost-only dev fallback), `@Transactional` setup/registration/complete with in-transaction challenge consumption, UV/UP required with nullable BE/BS/UV flags, unknown/replay/counter checks, startup rejection of suspicious paths, logout requires session, log redaction of `/invite/{token}` and `/recover/{token}`, last-passkey delete guard `LAST_PASSKEY`, duplicate credential `PASSKEY_ALREADY_REGISTERED`, consistent `{id,label,createdAt,lastUsedAt}` summary shape. Verified in final suite: `docker compose --profile test run --rm --name scratch-final-test test ./mvnw -B test` — 109 tests, 0 failures (includes `AuthFlowIntegrationTest` 11, `AccountPasskeyIntegrationTest` 7, `RateLimitIntegrationTest` 2, `RateLimiterTest` 13, `RequestLoggingFilterTest` 8); frontend `docker compose run --rm --no-deps frontend sh -c 'npm run format:check && npm run lint && npm run build && npm test'` — 21 files / 227 tests passed, lint 0 errors. Real Face ID/Touch ID verification belongs to E0-S10 (OPEN). Docs: `docs/operations.md` RP ID/domain finality and setup exposure notes, `docs/architecture.md`, `docs/features.md`.
+
+#### E0-S6 — Invites, recovery links, roles and admin users — `[x]` done
 
 **Priority:** Must  
 **Size:** L  
@@ -595,7 +598,10 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Depends on E0-S5 auth foundation; can run in parallel with E0-S7 after E0-S5 completes.
 
-#### E0-S7 — App shell, design system, theme and i18n — `[ ]` todo
+
+**Done notes:** Added migration `V3__invite_recovery.sql` (`user_invites`, `recovery_tokens`), admin endpoints (`/api/admin/users` list/update/delete, `/api/admin/users/invites` create/list/revoke, `/api/admin/users/{id}/recovery`), public invite/recovery endpoints (`/invite/{token}`, `/invite/{token}/accept`, `/recover/{token}`, `/recover/{token}/complete`), hashed single-use tokens (invite 168h, recovery 60min, SHA-256 only), roles ADMIN/MEMBER with 403 `ADMIN_REQUIRED`, last-admin guard, self-modify/delete guards, admin UI `AdminUsers.tsx`, `InviteAccept.tsx`, `RecoveryComplete.tsx`, CLI `--create-recovery-link` (prints link once, never logs). Security review completed; fixes: `@Transactional` admin update/delete and passkey delete (atomic last-admin/last-passkey guards), structural log redaction for empty/encoded/traversal paths and `%` path rejection, `ClientIpResolver` with opt-in `AUTH_TRUST_PROXY_HEADERS` for rate-limit client IP, request-rate limited challenge-issuing endpoints plus opportunistic expired/consumed challenge pruning, completing one recovery link invalidates all other outstanding links and creating a new link rotates old ones, recovery response shape `{authenticated,user}` aligned with frontend, disabled users rejected on recovery GET/admin link creation (409 `USER_DISABLED`), duplicate credential maps to 409 `PASSKEY_ALREADY_REGISTERED`, link base URL ignores client `Origin` and requires HTTPS non-localhost / `PUBLIC_ORIGIN` for CLI, admin UI two-step delete confirmation and `USED` invite status. Verified in final suite: backend 109 tests / 0 failures (includes `InviteRecoveryIntegrationTest` 13, `AdminUsersIntegrationTest` 4, `RecoveryCliTest` 1, `RecoveryCliWithoutOriginTest` 1), `spotless:check` passed, docs check passed; frontend 227 tests passed.
+
+#### E0-S7 — App shell, design system, theme and i18n — `[x]` done
 
 **Priority:** Must  
 **Size:** M  
@@ -626,7 +632,10 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Depends on E0-S5/E0-S6 auth UI being complete; can run in parallel with E0-S8 after auth is done.
 
-#### E0-S8 — PWA installation, manifest, service worker and offline page — `[ ]` todo
+
+**Done notes:** Added Tailwind CSS 4 tokens (`#141C30` canvas, `#1F2A47` card, `#F5A623` accent) with dark/light theme persisted under `scanister.theme`, phone-width shell with safe-area insets, 5-tab `BottomNav` with Scan centre action, `Button`/`Card`/`LoadingState`/`ErrorState`/`UpdateBanner` UI components, and all texts in `frontend/src/i18n/en.ts` with tests. Verified in final frontend run: `format:check`, `lint` (0 errors, 2 warnings), `build`, `npm test` — 21 files / 227 tests passed (includes `BottomNav.test.tsx`, `ui.test.tsx`, `en.test.ts`).
+
+#### E0-S8 — PWA installation, manifest, service worker and offline page — `[x]` done
 
 **Priority:** Must  
 **Size:** M  
@@ -657,7 +666,10 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Depends on E0-S7 app shell; can run in parallel with E0-S9 after E0-S7 completes.
 
-#### E0-S9 — Invite-to-install onboarding flow (iPhone) — `[ ]` todo
+
+**Done notes:** Added `frontend/public/manifest.json`, real 192/512/maskable PNG icons (Pillow-generated), `offline.html`, and `service-worker.js` (network-first shell precache; explicitly bypasses `/api`, `/photos`, `/health`, `/invite`, `/recover`, non-GET, range requests and the SW itself; SKIP_WAITING updates), `serviceWorkerCore.ts`, `registerServiceWorker.ts` (prod + secure context only, update revalidation and reload prompt), `installPrompt.ts`, `UpdateBanner`, `App` integration and tests (`serviceWorkerCore.test.ts`, `registerServiceWorker.test.ts`, `UpdateBanner.test.tsx`). Verified in final frontend run (227 tests) and smoke check: `/service-worker.js` 200, `/manifest.json` 200.
+
+#### E0-S9 — Invite-to-install onboarding flow (iPhone) — `[x]` done
 
 **Priority:** Must  
 **Size:** M  
@@ -687,7 +699,10 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Depends on E0-S6 invite flow and E0-S8 PWA installation; can run in parallel with E0-S10 after both complete.
 
-#### E0-S10 — Scanner module, device check and real iPhone capability test — `[ ]` todo
+
+**Done notes:** Added `deviceDetect.ts` (iOS Safari non-standalone vs standalone detection), `Onboarding.tsx` (install-first guidance with copyable invite code/link, separate-storage warning, dismissed install guide still allows Safari use with warning, welcome/invite-code entry in standalone, link to device-testing checklist), `InstallGuide.tsx`, and `frontend/public/docs/device-testing.md` copy for in-app serving; updated `docs/device-testing.md` and README installation section. Tests (`deviceDetect.test.ts`, `Onboarding.test.tsx`, `InstallGuide.test.tsx`) pass in the final frontend run (227 tests). Real iPhone end-to-end install/accept verification remains OPEN as recorded in `docs/device-testing.md` and E0-S10/E0-S11 Done notes.
+
+#### E0-S10 — Scanner module, device check and real iPhone capability test — `[~]` in progress
 
 **Priority:** Must  
 **Size:** L  
@@ -716,7 +731,10 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Depends on E0-S5 auth, E0-S7 shell, E0-S8 PWA, E0-S9 onboarding; this is the last Epic 0 story before moving to Epic 1.
 
-#### E0-S11 — Install guide with pictures and onboarding polish — `[ ]` todo
+
+**Done notes (in progress — real iPhone checks OPEN):** Implemented scanner module (`frontend/src/scanner/useBarcodeDetector.ts`, `Scanner.tsx`: native `BarcodeDetector` with `barcode-detector` 3.2.6 ponyfill lazy-loaded from own-origin `/wasm/zxing_reader.wasm`, real zxing-wasm 3.1.9 WASM asset, EAN-13/EAN-8/UPC formats, camera loop, torch toggle only when `getCapabilities().torch`, tracks stopped on unmount/background, clear permission/load errors); device-check page `/device-check` (`DeviceCheck.tsx`) covering standalone, camera permission, BarcodeDetector/WASM fallback, own-origin WASM load, torch capability, passkey support, service worker active, push subscribe/test; minimal push transport (`V4__push_subscriptions.sql`, `push` package with `PushProperties`/`PushConfig`/`PushSubscriptionRepository`/`PushTransport`/`WebPushTransport` using `web-push` 5.1.2, VAPID env `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT`, `/api/push/vapid-public-key`, `/api/push/subscriptions` POST/DELETE, `/api/push/test`; BouncyCastle provider registered lazily on first send; logs never contain subscription secrets); SW `push` and `notificationclick` handlers; push client `pushClient.ts`; `en.ts` keys; tests (`useBarcodeDetector.test.ts`, `Scanner.test.tsx`, `DeviceCheck.test.tsx`, `pushClient.test.ts`, backend `PushIntegrationTest` 6, `PushNotConfiguredIntegrationTest` 2, `PushServiceTest` 22, `WebPushTransportTest` 9). Verified: backend `docker compose --profile test run --rm --name scratch-final-test test ./mvnw -B test` — 109 tests, 0 failures; frontend `npm run format:check && npm run lint && npm run build && npm test` — 227 tests passed; app rebuilt and smoke-tested (`/health` 200, `/` 200, `/wasm/zxing_reader.wasm` 200, auth status `setupRequired:true`), idle RSS measured via `docker stats` 145.8 MiB (target ≤150 MiB). OPEN (not run here, listed in `docs/device-testing.md`): real iPhone torch availability, offline WASM loading in airplane mode, Face ID/Touch ID passkey, push notification delivery/lock-screen tap, and full real-device checklist; until these are recorded this story stays `[~]`. CI workflows not executed locally.
+
+#### E0-S11 — Install guide with pictures and onboarding polish — `[~]` in progress
 
 **Priority:** Should  
 **Size:** M  
@@ -747,6 +765,9 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 ### Epic 1 — Core catalogue, scanning and collection (M1)
 
 **Goal:** Usable for friends: log in, scan, choose or create edition with photo, own EANs, my collection, catalogue browse.
+
+
+**Done notes (in progress — real screenshots/iPhone path OPEN):** Added clearly marked PNG placeholder screenshots (750x1334, "PLACEHOLDER" banner + replacement instructions) under `docs/images/install/` and `frontend/public/docs/images/install/` for `safari-add-to-home.png`, `invite-code-copy.png`, `passkey-registration.png`, `push-permission.png`; polished `InstallGuide.tsx` with the 4 screenshots + captions + placeholder notice and dismissible "Skip for now" (`onDismiss`), `Onboarding.tsx` Safari fallback after skip with warnings and re-open link, `/install-guide` route and Me tab link in `App.tsx`, i18n keys; updated `README.md`, `docs/operations.md`, `docs/device-testing.md` (screenshot list, placeholder status, explicit OPEN E0-S10/E0-S11 real-device checks). Tests: `InstallGuide.test.tsx`, `Onboarding.test.tsx`, `App.test.tsx`, `InstallGuideImages.test.ts` pass in final frontend run (227 tests); `python3 scripts/check-docs.py` passed (16 ADRs consistent, 29 Markdown files). OPEN: replace placeholder screenshots with real iPhone captures and run invite→install→accept→first scan path on a real iPhone; story stays `[~]` until then.
 
 #### E1-S1 — Catalogue schema and creation APIs (brands, flavours, editions, EANs) — `[ ]` todo
 

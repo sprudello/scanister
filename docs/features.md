@@ -325,18 +325,18 @@ Completed year swipeable cards: cans owned, discoveries, rarest can, favourite b
 
 - Admin creates invite through **Settings → Admin → Manage users**.
 - Invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days).
-- Invitee opens public `/invite/{token}` link and sets up their own passkey.
+- Invitee opens public `/invite/{token}` link and sets up their own passkey in two steps: `POST /invite/{token}/accept` with `{displayName}` returns WebAuthn creation options, completed via `/api/auth/passkeys/complete`, which consumes the invite atomically and creates the MEMBER account.
 - Invites can be revoked before use; revocation invalidates the token immediately.
 
 ### First-run admin
 
-On first run, open the app URL. The setup screen prompts you to create the admin account with a passkey. After setup, the app uses the login screen for subsequent visits.
+On first run, open the app URL. The setup screen prompts you to create the admin account with a passkey: `POST /api/auth/setup` returns WebAuthn creation options and the passkey is completed via `/api/auth/passkeys/complete`, which creates the first ADMIN and a session. After setup, the app uses the login screen for subsequent visits.
 
 ### Passkeys only
 
 - **No passwords or TOTP.** All authentication uses WebAuthn passkeys (Face ID, Touch ID, security keys).
 - Registration, login, and management through `/api/auth/passkeys/options` and `/api/auth/passkeys/complete`.
-- Admin recovery link: single-use, short TTL (`AUTH_RECOVERY_TTL_MINUTES`, default 60 minutes), revokes all old passkeys when used. Recovery tokens are redacted in logs as `/recover/{token}`.
+- Admin recovery link: single-use, short TTL (`AUTH_RECOVERY_TTL_MINUTES`, default 60 minutes). Accepting the recovery link registers a new passkey and revokes all old passkeys and sessions when used. Recovery tokens are redacted in logs as `/recover/{token}`.
 - **Admin CLI recovery:** if the only admin loses their phone, run `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` to create a single-use recovery link (prints once to stdout, never logged).
 - **RP ID/domain must be final before friends register.** Changing the passkey RP ID later invalidates all existing passkeys; members must re-register via recovery links.
 
