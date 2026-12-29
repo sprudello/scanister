@@ -132,6 +132,8 @@ Open <http://localhost:24751>. On first run, create the admin account in the set
 visits use the login screen. **Before inviting friends:** set your final domain in `PUBLIC_ORIGIN` and `WEBAUTHN_RP_ID` (changing the RP ID later invalidates all existing passkeys). Invite friends through **Settings → Admin → Manage users**. If the only admin loses their phone, create a recovery link via server CLI: `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` (prints once to stdout, never logged). For clean-host
 deployment, backups, restores, and upgrades, follow the [operations runbook](docs/operations.md).
 
+`docker compose up` runs the small JRE-only runtime image (~395 MiB); Spotless/Maven use the test-profile `dev` service only when needed.
+
 ## Development commands
 
 | Purpose | Command |
@@ -142,8 +144,8 @@ deployment, backups, restores, and upgrades, follow the [operations runbook](doc
 | Follow structured app logs | `docker compose logs -f app` |
 | Build the app image | `docker compose build app` |
 | Run backend tests | `docker compose --profile test run --build --rm test ./mvnw test` |
-| Check Java formatting | `docker compose run --rm app ./mvnw spotless:check` |
-| Apply Java formatting | `docker compose run --rm app ./mvnw spotless:apply` |
+| Check Java formatting | `docker compose --profile test run --rm --no-deps dev ./mvnw spotless:check` |
+| Apply Java formatting | `docker compose --profile test run --rm --no-deps dev ./mvnw spotless:apply` |
 | Build frontend tooling image | `docker compose build frontend` |
 | Run frontend tests | `docker compose run --rm frontend npm test` |
 | Lint frontend | `docker compose run --rm frontend npm run lint` |
@@ -180,7 +182,7 @@ targets, and admin runbook.
 ├── .github/workflows/
 │   └── ci.yml                # GitHub Actions CI (build, tests, format checks)
 ├── docker-compose.yml        # Single container; only the app is exposed to the host
-├── Dockerfile                # Multi-stage app image (frontend build + Maven + runtime)
+├── Dockerfile                # Multi-stage app image (frontend build + Maven build + dev (test profile) + runtime (default app))
 ├── mvnw / mvnw.cmd / .mvn/   # Maven wrapper and config
 ├── scripts/
 │   └── check-docs.py         # Validates documentation links, anchors, and ADR index

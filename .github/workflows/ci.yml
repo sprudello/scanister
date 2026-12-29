@@ -23,8 +23,11 @@ jobs:
       - name: Build app image
         run: docker compose build app
 
+      - name: Build dev tooling image
+        run: docker compose --profile test build dev
+
       - name: Check Java formatting
-        run: docker compose run --rm --no-deps app ./mvnw spotless:check
+        run: docker compose --profile test run --rm --no-deps dev ./mvnw spotless:check
 
       - name: Run backend tests
         run: docker compose --profile test run --build --rm test ./mvnw test

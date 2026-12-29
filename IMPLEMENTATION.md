@@ -21,6 +21,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E0-S9 | Invite-to-install onboarding flow (iPhone) | `[x]` done |
 | E0-S10 | Scanner module, device check and real iPhone capability test | `[~]` in progress |
 | E0-S11 | Install guide with pictures and onboarding polish | `[~]` in progress |
+| E0-S12 | Fix Compose env passthrough and default runtime image | `[x]` done |
 | E1-S1 | Catalogue schema and creation APIs (brands, flavours, editions, EANs) | `[ ]` todo |
 | E1-S2 | Photo storage, validation and authenticated delivery | `[ ]` todo |
 | E1-S3 | Client photo capture, compression and preview | `[ ]` todo |
@@ -762,6 +763,18 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Parallel notes:** Final Epic 0 story; depends on E0-S9 onboarding and E0-S10 device check being complete.
 
+#### E0-S12 — Fix Compose env passthrough and default runtime image — `[x]` done
+
+**Priority:** Must  
+**Size:** S  
+**Dependencies:** E0-S1/E0-S4/E0-S5
+
+**Goal:** Fix two deployment defects found on a real server: Compose did not pass `.env` runtime settings to the app container (first admin setup failed with "WebAuthn is not configured"), and `docker compose up --build` used the heavyweight `dev` stage instead of the small JRE runtime image.
+
+**Acceptance criteria:** `docker compose config` shows every runtime variable from `.env.example` (including `PUBLIC_ORIGIN`, `WEBAUTHN_*`, `AUTH_*`, VAPID and future feature env vars) in the `app` environment with `.env` interpolation; Spring placeholder names match; blank values keep the documented derivation defaults; missing required settings are logged at startup without secrets; a backend test fails when a `.env.example` variable is missing from the Compose app environment; default `app` image uses the JRE-only non-root runtime stage with healthcheck while `dev`/`test` stages stay only in the test profile; image size and idle RSS are re-measured and docs numbers corrected; verified by starting the real stack with a filled `.env` and requesting passkey registration options.
+
+
+**Done notes:** `docker-compose.yml` `app` now passes every runtime variable from `.env.example` (`PUBLIC_ORIGIN`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ALLOWED_ORIGINS`, all `AUTH_*`, `VAPID_*`, `PHOTO_*`, `SCAN_MAX_BACKDATE_DAYS`, `OPEN_FOOD_FACTS_*`, `PUSH_COOLDOWN_MINUTES`, `SWAGGER_UI_ENABLED`, `GROUP_TIME_ZONE`, `SCANISTER_VERSION`, `DATA_DIR`, `DB_FILE`) via quoted `.env` interpolation with documented defaults, and keeps `HOST_PORT`/`SCANISTER_DATA_DIR` host-side; blank `WEBAUTHN_RP_ID`/`WEBAUTHN_ALLOWED_ORIGINS` derive from `PUBLIC_ORIGIN` (`/api/auth/setup` with filled `.env` returned 200 passkey registration options with `rp.id=cans.example.com`). Added `StartupConfigLogger` (logs configured/not-configured booleans and warnings for missing `PUBLIC_ORIGIN`, WebAuthn and VAPID settings without logging secret values); added `ComposeEnvironmentTest` (fails if any non-host `.env.example` variable is missing from Compose `app.environment` or loses `.env` interpolation, checks Spring placeholder names match app env, and checks `app` builds `runtime` with no source mounts while `dev` stays in the `test` profile) and `StartupConfigLoggerTest`. Default Compose `app` now builds the JRE-only non-root `runtime` stage (jar only, healthcheck); added `dev` service under the `test` profile for Maven/Spotless commands and updated AGENTS/README/development/CI commands accordingly. Verified: `docker compose config --format json` shows 31 app env keys, `target=runtime`, no default `dev`; `docker compose up -d --build app` healthy, container process uid 1000, `/data` owned by `scanister`, startup logs show `public_origin_configured=true webauthn_rp_id_configured=false` and Web Push disabled warning (no secrets); `POST /api/auth/setup` returned 200 with `publicKey`; runtime image size 395.0 MiB (414,153,505 bytes) vs previous dev image 2222.0 MiB (~82% smaller); idle RSS via `docker stats scanister-app-1 --no-stream` 136.5 MiB (target ≤150 MiB); backend `docker compose --profile test run --rm --name scratch-e0s12-test2 test ./mvnw -B test` — 115 tests, 0 failures (including `ComposeEnvironmentTest` 3, `StartupConfigLoggerTest` 3); `docker compose --profile test run --rm --no-deps --name scratch-e0s12-spotless dev ./mvnw -B spotless:apply` passed; docs check passed. Docs numbers corrected in `docs/operations.md`.
 ### Epic 1 — Core catalogue, scanning and collection (M1)
 
 **Goal:** Usable for friends: log in, scan, choose or create edition with photo, own EANs, my collection, catalogue browse.

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      target: dev
+      target: runtime
       args:
         SCANISTER_UID: ${SCANISTER_UID:-1000}
         SCANISTER_GID: ${SCANISTER_GID:-1000}
@@ -13,15 +13,39 @@ services:
     ports:
       - "${HOST_PORT:-24751}:8080"
     volumes:
-      - ./src:/workspace/src:z
-      - ./pom.xml:/workspace/pom.xml:z
-      - ./.mvn:/workspace/.mvn:z
       - ${SCANISTER_DATA_DIR:-./data}:/data:z
     environment:
       SERVER_PORT: "8080"
-      SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
-      DATA_DIR: ${DATA_DIR:-/data}
-      DB_FILE: ${DB_FILE:-/data/scanister.db}
+      SCANISTER_VERSION: "${SCANISTER_VERSION:-0.0.0-dev}"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
+      WEBAUTHN_RP_ID: "${WEBAUTHN_RP_ID:-}"
+      WEBAUTHN_ALLOWED_ORIGINS: "${WEBAUTHN_ALLOWED_ORIGINS:-}"
+      AUTH_SESSION_TTL_HOURS: "${AUTH_SESSION_TTL_HOURS:-720}"
+      AUTH_INVITE_TTL_HOURS: "${AUTH_INVITE_TTL_HOURS:-168}"
+      AUTH_RECOVERY_TTL_MINUTES: "${AUTH_RECOVERY_TTL_MINUTES:-60}"
+      AUTH_RATE_LIMIT_MAX_FAILURES: "${AUTH_RATE_LIMIT_MAX_FAILURES:-10}"
+      AUTH_RATE_LIMIT_WINDOW_SECONDS: "${AUTH_RATE_LIMIT_WINDOW_SECONDS:-300}"
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-false}"
+      AUTH_COOKIE_TRUST_FORWARDED_HEADERS: "${AUTH_COOKIE_TRUST_FORWARDED_HEADERS:-false}"
+      AUTH_TRUST_PROXY_HEADERS: "${AUTH_TRUST_PROXY_HEADERS:-false}"
+      DATA_DIR: "${DATA_DIR:-/data}"
+      DB_FILE: "${DB_FILE:-/data/scanister.db}"
+      PHOTO_MAX_BYTES: "${PHOTO_MAX_BYTES:-307200}"
+      PHOTO_PREVIEW_MAX_BYTES: "${PHOTO_PREVIEW_MAX_BYTES:-30720}"
+      PHOTO_MAX_DIMENSION: "${PHOTO_MAX_DIMENSION:-2048}"
+      SCAN_MAX_BACKDATE_DAYS: "${SCAN_MAX_BACKDATE_DAYS:-30}"
+      OPEN_FOOD_FACTS_BASE_URL: "${OPEN_FOOD_FACTS_BASE_URL:-https://world.openfoodfacts.org}"
+      OPEN_FOOD_FACTS_APP_NAME: "${OPEN_FOOD_FACTS_APP_NAME:-Scanister}"
+      OPEN_FOOD_FACTS_APP_VERSION: "${OPEN_FOOD_FACTS_APP_VERSION:-1.0}"
+      OPEN_FOOD_FACTS_WRITE_USER_ID: "${OPEN_FOOD_FACTS_WRITE_USER_ID:-}"
+      OPEN_FOOD_FACTS_WRITE_PASSWORD: "${OPEN_FOOD_FACTS_WRITE_PASSWORD:-}"
+      OPEN_FOOD_FACTS_WRITE_BASE_URL: "${OPEN_FOOD_FACTS_WRITE_BASE_URL:-https://world.openfoodfacts.org}"
+      VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
+      VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
+      VAPID_SUBJECT: "${VAPID_SUBJECT:-mailto:you@example.com}"
+      PUSH_COOLDOWN_MINUTES: "${PUSH_COOLDOWN_MINUTES:-15}"
+      SWAGGER_UI_ENABLED: "${SWAGGER_UI_ENABLED:-false}"
+      GROUP_TIME_ZONE: "${GROUP_TIME_ZONE:-Europe/Zurich}"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -q '\"status\":\"ok\"' || exit 1"]
       interval: 10s
@@ -29,6 +53,22 @@ services:
       retries: 5
       start_period: 20s
     restart: unless-stopped
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+      args:
+        SCANISTER_UID: ${SCANISTER_UID:-1000}
+        SCANISTER_GID: ${SCANISTER_GID:-1000}
+        SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
+    working_dir: /workspace
+    volumes:
+      - ./src:/workspace/src:z
+      - ./pom.xml:/workspace/pom.xml:z
+      - ./.mvn:/workspace/.mvn:z
+    command: ["./mvnw", "-B", "spotless:check"]
+    profiles: ["test"]
   test:
     build:
       context: .
@@ -37,6 +77,9 @@ services:
       args:
         SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
     working_dir: /workspace
+    volumes:
+      - ./docker-compose.yml:/workspace/docker-compose.yml:ro,z
+      - ./.env.example:/workspace/.env.example:ro,z
     command: ["./mvnw", "-B", "test"]
     profiles: ["test"]
   frontend:

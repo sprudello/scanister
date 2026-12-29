@@ -14,7 +14,7 @@ Core rules, product invariants, security rules, commands, and the Definition of 
 ├── .github/workflows/
 │   └── ci.yml                # GitHub Actions CI (build, tests, format checks)
 ├── docker-compose.yml        # Single container; only the app is exposed to the host
-├── Dockerfile                # Multi-stage app image (frontend build + Maven + dev/runtime)
+├── Dockerfile                # Multi-stage app image (frontend build + Maven build + dev (test profile) + runtime (default app))
 ├── mvnw / mvnw.cmd / .mvn/   # Maven wrapper and config
 ├── scripts/
 │   ├── check-docs.py         # Validate doc links/anchors and the ADR index
@@ -150,13 +150,13 @@ These notes capture lessons from early stories so later stories avoid repeated D
 
 - **Check the host first.** Before the first Docker command, run `getenforce` and `id -u`/`id -g`. Compose bind mounts use `:z` so the documented commands work on SELinux-enforcing hosts; Docker ignores the label on non-SELinux hosts.
 - **Match container and host UID/GID.** The app container runs as `SCANISTER_UID`/`SCANISTER_GID` (default `1000`). Keep them equal to the host user so bind-mounted source and the data volume are writable.
-- **Skip unnecessary services.** Use `docker compose run --rm --no-deps app ./mvnw ...` for Spotless; it does not need the database service.
-- **Combine Maven goals.** Prefer one container invocation such as `./mvnw -B spotless:apply test` or `./mvnw -B spotless:check test` over separate `docker compose run` calls.
+- **Skip unnecessary services.** Use `docker compose --profile test run --rm --no-deps dev ./mvnw ...` for Spotless and other Maven goals; the `dev` service (test profile) does not need the database service. The default `app` service is the minimal JRE-only runtime image and has no Maven or sources.
+- **Combine Maven goals.** Prefer one container invocation such as `docker compose --profile test run --rm --no-deps dev ./mvnw -B spotless:apply test` or `... ./mvnw -B spotless:check test` over separate `docker compose run` calls.
 - **Build once, then start.** Use `docker compose build app` once and `docker compose up -d` for end-to-end checks; avoid `up --build` unless the image actually changed.
 - **Restart the running app for manual verification.** `docker compose run` test/format commands use ephemeral containers and do not update or restart the running `app` service. After backend/frontend changes, run `docker compose build app && docker compose up -d app` before checking behavior through the live UI/API.
 - **Reuse the database.** Keep the data volume mounted during a work session and reuse it for repeated test runs.
 - **SQLite temp DB per test.** Each backend test context gets its own temp SQLite file to avoid shared state; clean up after manual end-to-end checks if you want a fresh local database.
-- **Iterate cheaply, verify with the documented command.** For fast iteration, run Maven in the `app` dev container (bind-mounted source) or a bind-mounted test service; still run the documented `docker compose --profile test run --build --rm test ./mvnw test` for final verification and CI parity.
+- **Iterate cheaply, verify with the documented command.** For fast iteration, run Maven in the `dev` service under the `test` profile (bind-mounted source); still run the documented `docker compose --profile test run --build --rm test ./mvnw test` for final verification and CI parity.
 - **Line endings.** `.gitattributes` enforces LF for all text files on every OS (CRLF only for `*.cmd`/`*.bat`), so checkouts match Prettier/Spotless output. Write files with LF and without a BOM.
 - **Non-Linux hosts.** Linux is the primary development platform; the documented commands are unchanged. On Windows, run them from a WSL2 shell in the repository (for example `wsl -e sh -lc 'cd /mnt/c/<path>/scanister && docker compose run --rm frontend npm test'`). For multi-step or heavily quoted commands, put them in a temporary `.sh` file and run it with `wsl -e sh <file>` instead of nesting quotes.
 - **Phantom modifications.** Running tools in containers can rewrite files with identical content, so `git status` lists them as modified with an empty `git diff`. Run `git add -u` (or `git update-index --refresh`) to clear them; nothing is staged.
@@ -165,4 +165,4 @@ These notes capture lessons from early stories so later stories avoid repeated D
 
 ## CI
 
-GitHub Actions runs on every push and pull request using the same Docker Compose commands documented in [`AGENTS.md`](../AGENTS.md). A backend job builds the app image, runs the Spotless check, and runs the backend test suite, while a parallel frontend job builds the frontend tooling image and runs frontend formatting, lint, and tests. The frontend build is verified once by the app image build. Docker build layers are cached between runs, and older runs on the same branch are cancelled when a new commit is pushed. The workflow is `.github/workflows/ci.yml` and requires no secrets. A `docs-check` job runs `python3 scripts/check-docs.py` to validate documentation links, anchors, and the ADR index.
+GitHub Actions runs on every push and pull request using the same Docker Compose commands documented in [`AGENTS.md`](../AGENTS.md). A backend job builds the app image and the `dev` tooling image (test profile), runs the Spotless check through the `dev` service, and runs the backend test suite, while a parallel frontend job builds the frontend tooling image and runs frontend formatting, lint, and tests. The frontend build is verified once by the app image build. Docker build layers are cached between runs, and older runs on the same branch are cancelled when a new commit is pushed. The workflow is `.github/workflows/ci.yml` and requires no secrets. A `docs-check` job runs `python3 scripts/check-docs.py` to validate documentation links, anchors, and the ADR index.

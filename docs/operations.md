@@ -20,7 +20,7 @@ This runbook covers deploying Scanister on a clean host, backing up and restorin
 | Storage | Type / mount | Contents | Backup method |
 |---|---|---|---|
 | `${SCANISTER_DATA_DIR:-./data}` | Host bind mount: `/data` in `app` (read/write) | SQLite database (`scanister.db`) with all metadata: users, sessions, passkeys, invites, recovery tokens, brands, flavours, editions, EANs, content revisions, edition merges, photos metadata, finds, wishlist items, push subscriptions, notification preferences, achievements, user achievements, feed events, client mutations, sync changes, wrapped snapshots; photos directory (`photos/`) with full-size and preview images | Archive the host directory (see [Backup](#backup)) |
-| Compose source binds | Host bind mounts in the dev `app` service only | Repository source (`./src`, `./pom.xml`, `./.mvn`) | Not data; recreate from git |
+| Compose source binds | Host bind mounts in the `dev` service used only by the `test` profile (Spotless/Maven), not the default `app` service | Repository source (`./src`, `./pom.xml`, `./.mvn`) | Not data; recreate from git |
 
 The host data folder is bind-mounted at `/data`; the app process runs as non-root `scanister` (the entrypoint adjusts `/data` ownership on startup). Only `app` is published to the host; there are no other services.
 
@@ -30,15 +30,15 @@ Do not back up the live Docker volume directory while the app is running. Stop t
 
 ## Environment variables
 
-Every variable is documented in [`.env.example`](../.env.example). Copy it to `.env` and adjust as needed; never commit `.env`. Memory limits are set in `docker-compose.yml`, not environment variables.
+Every variable is documented in [`.env.example`](../.env.example). Copy it to `.env` and adjust as needed; never commit `.env`. Memory limits are set in `docker-compose.yml`, not environment variables. `docker-compose.yml` passes every runtime variable from `.env.example` to the `app` container via `.env` interpolation; blank values keep the documented derivation defaults. At startup the app logs its configuration state (configured/not-configured booleans only, never secret values) and warns about missing required settings such as `PUBLIC_ORIGIN`, `WEBAUTHN_RP_ID`, and VAPID keys (Web Push disabled).
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `HOST_PORT` | `24751` | Host port exposed for the web app. Change this if 24751 is already in use. |
 | `SCANISTER_VERSION` | `0.0.0-dev` | App/backend/web version reported by the API and shown in the UI. Local dev default; release deploys export the version from the tag to override it. |
-| `PUBLIC_ORIGIN` | *(blank)* | Public base URL (scheme, host, and port) used for links sent in notifications or shared. Leave blank to derive from the request origin when behind a reverse proxy. |
-| `WEBAUTHN_RP_ID` | *(blank)* | Passkey relying party ID. Leave blank to derive from PUBLIC_ORIGIN or the request origin. For a reverse proxy or custom domain, set e.g. `cans.example.com`. |
-| `WEBAUTHN_ALLOWED_ORIGINS` | *(blank)* | Comma-separated allowed passkey origins, e.g. `https://cans.example.com`. Leave blank to accept the request origin. |
+| `PUBLIC_ORIGIN` | *(blank)* | Public base URL (scheme, host, and port) used for invite/recovery links and shared content. Blank derives those link base URLs from the request origin; non-localhost WebAuthn additionally requires `PUBLIC_ORIGIN` or `WEBAUTHN_ALLOWED_ORIGINS` together with `WEBAUTHN_RP_ID` (localhost development can derive the request origin). |
+| `WEBAUTHN_RP_ID` | *(blank)* | Passkey relying party ID. Blank derives from `PUBLIC_ORIGIN` or, on localhost only, the request origin. For a reverse proxy or custom domain, set e.g. `cans.example.com`. |
+| `WEBAUTHN_ALLOWED_ORIGINS` | *(blank)* | Comma-separated allowed passkey origins, e.g. `https://cans.example.com`. Blank defaults to `PUBLIC_ORIGIN` or the request origin. |
 | `AUTH_SESSION_TTL_HOURS` | `720` | How long a login session stays valid (hours). |
 | `AUTH_INVITE_TTL_HOURS` | `168` | How long a user invite link stays valid (hours, default 7 days). |
 | `AUTH_RECOVERY_TTL_MINUTES` | `60` | How long an admin-generated account recovery link stays valid (minutes). |
@@ -73,9 +73,9 @@ Scanister requires HTTPS in production for WebAuthn passkeys, camera access, and
 
 **Required configuration:**
 
-- **PUBLIC_ORIGIN:** set to your public base URL (e.g. `https://cans.example.com`) so links in notifications and shared content work correctly.
-- **WEBAUTHN_RP_ID:** set to your domain without scheme (e.g. `cans.example.com`). Leave blank only for localhost development.
-- **WEBAUTHN_ALLOWED_ORIGINS:** set to your full origin(s) (e.g. `https://cans.example.com`). Comma-separated for multiple origins.
+- **PUBLIC_ORIGIN:** set to your public base URL (e.g. `https://cans.example.com`) so invite/recovery links and shared content work correctly. When blank, link base URLs are derived from the request origin, but non-localhost WebAuthn requires `PUBLIC_ORIGIN` or `WEBAUTHN_ALLOWED_ORIGINS` together with `WEBAUTHN_RP_ID`.
+- **WEBAUTHN_RP_ID:** set to your domain without scheme (e.g. `cans.example.com`). Blank derives from `PUBLIC_ORIGIN`; the request-origin fallback applies on localhost development only.
+- **WEBAUTHN_ALLOWED_ORIGINS:** set to your full origin(s) (e.g. `https://cans.example.com`). Comma-separated for multiple origins; blank defaults to `PUBLIC_ORIGIN` or the request origin.
 
 **⚠️ CRITICAL: RP ID/domain must be final before friends register.** Changing the passkey RP ID or allowed origins later invalidates all existing passkeys; members must re-register via recovery links. Set these values correctly before inviting your first friend.
 - **AUTH_COOKIE_SECURE:** set to `true` if the proxy does not forward the original scheme, or enable `AUTH_COOKIE_TRUST_FORWARDED_HEADERS=true` to trust `X-Forwarded-Proto`.
@@ -128,12 +128,13 @@ Scanister is designed to run on a low-resource host with minimal memory usage:
 
 - **Container memory limit:** 256 MiB (set in `docker-compose.yml`)
 - **Target idle RSS:** ≤150 MiB (measured in E0-S1)
-- Measured idle RSS in E0-S1 with the current skeleton: 112.4–119.2 MiB via `docker stats scanister-app-1 --no-stream`.
+- Measured idle RSS in E0-S12 with the runtime image: 136.5 MiB via `docker stats scanister-app-1 --no-stream` (target ≤150 MiB).
+- The default app image is the JRE-only `runtime` image (395.0 MiB measured, down from the 2222.0 MiB dev-stage image; ~82% smaller), runs as non-root uid 1000 (`scanister`), and includes a healthcheck.
 
 Check current memory usage:
 
 ```bash
-docker stats scanister-app --no-stream
+docker stats scanister-app-1 --no-stream
 ```
 
 JVM flags in the Dockerfile cap heap size to stay within the container limit. The app uses SQLite with single-writer PRAGMAs and no background jobs, so idle memory stays low. If you see out-of-memory errors, check that the container limit is set correctly and that no other processes on the host are competing for memory.

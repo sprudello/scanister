@@ -98,8 +98,8 @@ All backend and frontend build, run, test, lint, and format commands go through 
 | Follow structured app logs | `docker compose logs -f app` |
 | Build the app image | `docker compose build app` |
 | Run backend tests | `docker compose --profile test run --build --rm test ./mvnw test` |
-| Check Java formatting | `docker compose run --rm app ./mvnw spotless:check` |
-| Apply Java formatting | `docker compose run --rm app ./mvnw spotless:apply` |
+| Check Java formatting | `docker compose --profile test run --rm --no-deps dev ./mvnw spotless:check` |
+| Apply Java formatting | `docker compose --profile test run --rm --no-deps dev ./mvnw spotless:apply` |
 | Build frontend tooling image | `docker compose build frontend` |
 | Run frontend tests | `docker compose run --rm frontend npm test` |
 | Lint frontend | `docker compose run --rm frontend npm run lint` |
@@ -111,7 +111,7 @@ All backend and frontend build, run, test, lint, and format commands go through 
 
 The docs check is required whenever documentation changes; CI runs it on every push and pull request via the `docs-check` job in `.github/workflows/ci.yml`.
 
-Never change the external port away from `24751`; it is configurable only through `HOST_PORT` in `.env`. The backend test command rebuilds the test image and starts SQLite automatically via the `test` profile. The `app` service uses the `dev` Docker stage so `./mvnw spotless:*` commands can run in-container. The `app` service does not bind-mount `mvnw`; it uses the executable wrapper from the image so the commands also work on Windows/Docker Desktop. The `frontend` service is in the `tools` profile, so `docker compose up` does not start it; `docker compose run` can still run it directly. `docker compose build app` builds the frontend and embeds its static assets in the Spring Boot jar. Compose bind mounts use the `:z` SELinux relabeling option so the documented commands work on SELinux-enforcing hosts; Docker ignores the label on non-SELinux hosts.
+Never change the external port away from `24751`; it is configurable only through `HOST_PORT` in `.env`. The backend test command rebuilds the test image and starts SQLite automatically via the `test` profile. The default `app` service builds the JRE-only `runtime` Dockerfile stage (just the jar, non-root, with a healthcheck); Maven and Spotless commands use the `dev` service (`dev` stage with sources and a Maven cache, bind-mounted `src`, `pom.xml`, and `.mvn`), which is only available in the `test` profile; the `test` service also runs under the `test` profile. The `app` service does not bind-mount `mvnw`; it uses the executable wrapper from the image so the commands also work on Windows/Docker Desktop. The `frontend` service is in the `tools` profile, so `docker compose up` does not start it; `docker compose run` can still run it directly. `docker compose build app` builds the frontend and embeds its static assets in the Spring Boot jar. Compose bind mounts use the `:z` SELinux relabeling option so the documented commands work on SELinux-enforcing hosts; Docker ignores the label on non-SELinux hosts.
 
 **Note:** These commands become available as stories land. Currently only docs exist; the Docker setup, tests, and CI will be added in implementation stories.
 
