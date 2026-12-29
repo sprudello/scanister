@@ -13,7 +13,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E0-S1 | Walking skeleton, single container and memory baseline | `[x]` done |
 | E0-S2 | Java formatting, frontend lint and CI | `[x]` done |
 | E0-S3 | Documentation check in CI and baseline verification | `[x]` done |
-| E0-S4 | SQLite, JDBC and Flyway foundation | `[~]` in progress |
+| E0-S4 | SQLite, JDBC and Flyway foundation | `[x]` done |
 | E0-S5 | Passkeys, first-run admin and sessions | `[ ]` todo |
 | E0-S6 | Invites, recovery links, roles and admin users | `[ ]` todo |
 | E0-S7 | App shell, design system, theme and i18n | `[ ]` todo |
@@ -498,7 +498,7 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 
 **Done notes:** Added `docs-check` job to `.github/workflows/ci.yml` running `python3 scripts/check-docs.py` on push and pull requests; documented the requirement and CI job in `AGENTS.md`, `docs/workflow.md`, and `docs/development.md`. Verified: `python3 scripts/check-docs.py` passed on the repo (16 ADRs consistent, 29 Markdown files checked); temp fixtures outside the repo under `/tmp/opencode/e0s3-fixture-v2` confirmed a valid fixture exits 0, a broken Markdown link exits 1, and an ADR index number mismatch exits 1. CI workflow itself was not executed locally.
 
-#### E0-S4 — SQLite, JDBC and Flyway foundation — `[~]` in progress
+#### E0-S4 — SQLite, JDBC and Flyway foundation — `[x]` done
 
 **Priority:** Must  
 **Size:** M  
@@ -528,6 +528,8 @@ All epics are planned and all stories are `[ ]` todo. Stories are implemented on
 **Docs:** docs/operations.md storage and backup notes, ADR-003 if needed.
 
 **Parallel notes:** Depends on E0-S1 Docker setup; can run in parallel with E0-S5 after E0-S1 completes.
+
+**Done notes:** Added `spring-boot-starter-jdbc`, `spring-boot-starter-flyway`, `flyway-database-nc-sqlite` 12.11.0 and managed `sqlite-jdbc` to `pom.xml`; `DatabaseConfig` builds a `SQLiteDataSource` with `SQLiteConfig` PRAGMAs (`foreign_keys=ON`, `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`) wrapped in a HikariCP pool with max/min pool size 1; Flyway enabled in `application.yml` with `scanister.db-file` defaulting to `/data/scanister.db`; `V1__baseline.sql` creates `app_metadata` with `schema_version=1`; Compose mounts `${SCANISTER_DATA_DIR:-./data}:/data:z` and passes `DATA_DIR`/`DB_FILE`; `docker-entrypoint.sh` prepares `/data` ownership and drops from root to non-root `scanister` (fixes `SQLITE_CANTOPEN` on a fresh root-owned bind directory; Java process verified running as uid 1000); `/data` created in `Dockerfile`; `docs/operations.md` and `.env.example` updated (host bind, WAL/single-instance note, backup path). Verified: `docker compose --profile test run --build --rm --name scratch-e0s4-test test ./mvnw -B test` — 4 tests run (3 in `DatabaseMigrationTest`: fresh migration + PRAGMAs + pool size, restart idempotence 0 migrations, FK orphan insert rejected; 1 health test), 0 failed, 0 skipped; `docker compose run --rm --no-deps app ./mvnw -B spotless:check` passed; `docker compose up -d --build app` healthy, `/health` `{"status":"ok"}`, `/data/scanister.db` created with WAL files, restart preserved health.
 
 #### E0-S5 — Passkeys, first-run admin and sessions — `[ ]` todo
 

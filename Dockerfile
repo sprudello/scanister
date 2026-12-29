@@ -28,27 +28,35 @@ WORKDIR /workspace
 COPY --from=build /workspace /workspace
 COPY --from=build /workspace/target/*.jar /app/app.jar
 COPY --from=build /root/.m2 /home/scanister/.m2
-RUN addgroup -g ${SCANISTER_GID} -S scanister \
+RUN apk add --no-cache su-exec
+COPY docker-entrypoint.sh /usr/local/bin/scanister-entrypoint
+RUN chmod +x /usr/local/bin/scanister-entrypoint \
+  && addgroup -g ${SCANISTER_GID} -S scanister \
   && adduser -u ${SCANISTER_UID} -S -G scanister -h /home/scanister scanister \
+  && mkdir -p /data && chown scanister:scanister /data \
   && chown -R scanister:scanister /workspace /home/scanister /app
-USER scanister
 ENV HOME=/home/scanister
 ENV SCANISTER_VERSION=${SCANISTER_VERSION}
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 CMD wget -qO- http://127.0.0.1:8080/health | grep -q '"status":"ok"' || exit 1
+ENTRYPOINT ["/usr/local/bin/scanister-entrypoint"]
 CMD ["java", "-XX:MaxRAMPercentage=60", "-XX:+UseSerialGC", "-jar", "/app/app.jar"]
 
 FROM eclipse-temurin:25-jre-alpine AS runtime
 ARG SCANISTER_VERSION
 ARG SCANISTER_UID=1000
 ARG SCANISTER_GID=1000
-RUN addgroup -g ${SCANISTER_GID} -S scanister \
-  && adduser -u ${SCANISTER_UID} -S -G scanister -h /home/scanister scanister
+RUN apk add --no-cache su-exec \
+  && addgroup -g ${SCANISTER_GID} -S scanister \
+  && adduser -u ${SCANISTER_UID} -S -G scanister -h /home/scanister scanister \
+  && mkdir -p /data && chown scanister:scanister /data
+COPY docker-entrypoint.sh /usr/local/bin/scanister-entrypoint
+RUN chmod +x /usr/local/bin/scanister-entrypoint
 WORKDIR /app
 COPY --from=build /workspace/target/*.jar app.jar
-USER scanister
 ENV HOME=/home/scanister
 ENV SCANISTER_VERSION=${SCANISTER_VERSION}
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 CMD wget -qO- http://127.0.0.1:8080/health | grep -q '"status":"ok"' || exit 1
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=60", "-XX:+UseSerialGC", "-jar", "app.jar"]
+ENTRYPOINT ["/usr/local/bin/scanister-entrypoint"]
+CMD ["java", "-XX:MaxRAMPercentage=60", "-XX:+UseSerialGC", "-jar", "app.jar"]

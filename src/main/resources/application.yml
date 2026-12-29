@@ -3,6 +3,11 @@ server:
 spring:
   application:
     name: scanister
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+scanister:
+  db-file: ${DB_FILE:/data/scanister.db}
 logging:
   structured:
     format:

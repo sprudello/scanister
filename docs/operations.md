@@ -1,6 +1,6 @@
 # Operating Scanister
 
-This runbook covers deploying Scanister on a clean host, backing up and restoring an instance, and upgrading an existing deployment. Run the commands from the repository root with Docker Compose v2 (`docker compose`) available. Examples use the default host port `24751` and default data path `./data`; shell variables are not automatically loaded from `.env`, so substitute your `HOST_PORT` / `DATA_DIR` values (or export them in the current shell) if you changed them in `.env`.
+This runbook covers deploying Scanister on a clean host, backing up and restoring an instance, and upgrading an existing deployment. Run the commands from the repository root with Docker Compose v2 (`docker compose`) available. Examples use the default host port `24751` and default data path `./data`; shell variables are not automatically loaded from `.env`, so substitute your `HOST_PORT` / `SCANISTER_DATA_DIR` values (or export them in the current shell) if you changed them in `.env`.
 
 ## Contents
 
@@ -19,10 +19,12 @@ This runbook covers deploying Scanister on a clean host, backing up and restorin
 
 | Storage | Type / mount | Contents | Backup method |
 |---|---|---|---|
-| `${DATA_DIR:-./data}` | Host bind mount: `/data` in `app` (read/write) | SQLite database (`scanister.db`) with all metadata: users, sessions, passkeys, invites, recovery tokens, brands, flavours, editions, EANs, content revisions, edition merges, photos metadata, finds, wishlist items, push subscriptions, notification preferences, achievements, user achievements, feed events, client mutations, sync changes, wrapped snapshots; photos directory (`photos/`) with full-size and preview images | Archive the host directory (see [Backup](#backup)) |
+| `${SCANISTER_DATA_DIR:-./data}` | Host bind mount: `/data` in `app` (read/write) | SQLite database (`scanister.db`) with all metadata: users, sessions, passkeys, invites, recovery tokens, brands, flavours, editions, EANs, content revisions, edition merges, photos metadata, finds, wishlist items, push subscriptions, notification preferences, achievements, user achievements, feed events, client mutations, sync changes, wrapped snapshots; photos directory (`photos/`) with full-size and preview images | Archive the host directory (see [Backup](#backup)) |
 | Compose source binds | Host bind mounts in the dev `app` service only | Repository source (`./src`, `./pom.xml`, `./.mvn`) | Not data; recreate from git |
 
-The Compose volume name is prefixed by the Compose project name, so a project directory named `scanister` creates `scanister_data`. Only `app` is published to the host; there are no other services.
+The host data folder is bind-mounted at `/data`; the app process runs as non-root `scanister` (the entrypoint adjusts `/data` ownership on startup). Only `app` is published to the host; there are no other services.
+
+SQLite runs in WAL (write-ahead logging) mode with synchronous=NORMAL and busy_timeout=5000 ms. Run a single app instance only; do not run multiple containers against the same database file.
 
 Do not back up the live Docker volume directory while the app is running. Stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot. Backing up `.env` is optional but recommended: it contains secrets, so store that copy securely (`chmod 600`) and never commit or paste it into shared logs.
 
@@ -45,6 +47,7 @@ Every variable is documented in [`.env.example`](../.env.example). Copy it to `.
 | `AUTH_COOKIE_SECURE` | `false` | Force session cookies to include `Secure` even when the app sees plain HTTP from a TLS-terminating proxy; never enable for plain-HTTP access. |
 | `AUTH_COOKIE_TRUST_FORWARDED_HEADERS` | `false` | Trust the first `X-Forwarded-Proto` value from a reverse proxy to mark session cookies `Secure`; enable only behind a trusted reverse proxy. |
 | `DATA_DIR` | `/data` | Container path for SQLite database and photos. Compose mounts a volume/host directory here. |
+| `SCANISTER_DATA_DIR` | `./data` | Host folder bind-mounted at `/data` in the container (SQLite database and photos; keep in `.gitignore`). |
 | `DB_FILE` | `/data/scanister.db` | Path to the SQLite database file inside the container. |
 | `PHOTO_MAX_BYTES` | `307200` | Maximum size of an uploaded photo in bytes (300 KiB default). |
 | `PHOTO_PREVIEW_MAX_BYTES` | `30720` | Maximum size of a generated preview thumbnail in bytes (30 KiB default). |
@@ -207,7 +210,7 @@ Use a unique timestamp for each backup. The commands below create a consistent a
 ```bash
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="./backups"
-DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # match DATA_DIR in .env
+DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # host folder mounted at /data in container
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
@@ -252,9 +255,9 @@ Restoring overwrites the target SQLite database and extracts files into `DATA_DI
    ```bash
    STAMP="replace-with-your-backup-timestamp"
    BACKUP_DIR="./backups"
-   DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # match DATA_DIR in .env
+   DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # host folder mounted at /data in container
 
-   # Recreate or restore configuration first; adjust DATA_DIR/HOST_PORT for this host
+   # Recreate or restore configuration first; adjust SCANISTER_DATA_DIR/HOST_PORT for this host
    # if needed, and never commit .env.
    cp "$BACKUP_DIR/scanister-env-$STAMP.env" .env
    chmod 600 .env
