@@ -10,6 +10,7 @@ export const en = {
     loggingIn: 'Signing in…',
     loginPrompt: 'Sign in with your passkey.',
     loginButton: 'Sign in with passkey',
+    inviteButton: 'I have an invite code',
     errors: {
       statusFailed: 'Failed to load authentication status',
       setupFailed: 'Setup failed',
@@ -28,6 +29,8 @@ export const en = {
     save: 'Save',
     cancel: 'Cancel',
     delete: 'Delete',
+    confirmDelete: 'Confirm delete',
+    deleteHint: 'You need at least one passkey. Add another passkey before deleting this one.',
     createdPrefix: 'Created',
     lastUsedPrefix: 'Last used',
     defaultLabel: 'Passkey',
@@ -36,6 +39,7 @@ export const en = {
       addFailed: 'Failed to add passkey',
       renameFailed: 'Failed to rename passkey',
       deleteFailed: 'Failed to delete passkey',
+      lastPasskey: 'You cannot delete your only passkey. Add another passkey first.',
     },
   },
   nav: {
@@ -118,6 +122,11 @@ export const en = {
     deletingUser: 'Deleting…',
     confirmDeleteUser: 'Confirm delete',
     cancel: 'Cancel',
+    back: 'Back',
+    shareButton: 'Share',
+    shareTitle: 'Scanister invite',
+    createdPrefix: 'Created',
+    expiresPrefix: 'Expires',
     statusPending: 'Pending',
     statusUsed: 'Used',
     statusExpired: 'Expired',
@@ -135,6 +144,8 @@ export const en = {
       toggleDisabledFailed: 'Failed to update disabled status',
       deleteUserFailed: 'Failed to delete user',
       copyFailed: 'Failed to copy to clipboard',
+      shareFailed: 'Failed to share invite link',
+      adminRequired: 'Admin access required',
     },
   },
   onboarding: {
@@ -144,6 +155,7 @@ export const en = {
     inviteInputPlaceholder: 'Paste your invite code or link here',
     continueButton: 'Continue',
     backButton: 'Back',
+    backToSignIn: 'Back to sign in',
     errors: {
       invalidInput: 'Please enter a valid invite code or link.',
     },
@@ -237,6 +249,8 @@ export const en = {
   me: {
     deviceCheck: 'Device check',
     installGuide: 'Install guide',
+    admin: 'Admin',
+    installApp: 'Install app',
   },
   logout: 'Log out',
 } as const

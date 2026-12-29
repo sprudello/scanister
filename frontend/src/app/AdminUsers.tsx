@@ -4,6 +4,7 @@ import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
+import { formatDate } from '../lib/formatDate'
 
 type User = {
   id: string
@@ -166,6 +167,31 @@ export default function AdminUsers() {
     }
   }
 
+  const handleShareInvite = async () => {
+    if (!createdInviteUrl) return
+
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: en.admin.shareTitle, url: createdInviteUrl })
+      } catch (err: unknown) {
+        // User dismissing the share sheet is not an error; anything else is.
+        if (err instanceof Error && err.name !== 'AbortError') {
+          setError(en.admin.errors.shareFailed)
+        }
+      }
+      return
+    }
+
+    // No Web Share API: fall back to copying the link to the clipboard.
+    try {
+      await navigator.clipboard.writeText(createdInviteUrl)
+      setCopiedInviteUrl(true)
+      setTimeout(() => setCopiedInviteUrl(false), 2000)
+    } catch {
+      setError(en.admin.errors.copyFailed)
+    }
+  }
+
   const handleRevokeInvite = async (inviteId: string) => {
     setBusy(true)
     setError(null)
@@ -316,7 +342,10 @@ export default function AdminUsers() {
 
   return (
     <main className="shell flex flex-col gap-6">
-      <header>
+      <header className="flex items-center justify-between">
+        <Button variant="ghost" onClick={() => window.location.assign('/')}>
+          {en.admin.back}
+        </Button>
         <h1 className="text-2xl font-bold text-accent">{en.admin.title}</h1>
       </header>
 
@@ -346,6 +375,9 @@ export default function AdminUsers() {
                 {copiedInviteUrl ? en.common.copied : en.common.copy}
               </Button>
             </div>
+            <Button variant="secondary" onClick={handleShareInvite}>
+              {en.admin.shareButton}
+            </Button>
           </Card>
         )}
       </section>
@@ -367,6 +399,10 @@ export default function AdminUsers() {
                       {invite.status === 'EXPIRED' && en.admin.statusExpired}
                       {invite.status === 'REVOKED' && en.admin.statusRevoked}
                     </span>
+                  </div>
+                  <div className="text-xs text-text-muted">
+                    {en.admin.createdPrefix} {formatDate(invite.createdAt)} ·{' '}
+                    {en.admin.expiresPrefix} {formatDate(invite.expiresAt)}
                   </div>
                   {invite.status === 'PENDING' && (
                     <Button
@@ -411,6 +447,10 @@ export default function AdminUsers() {
                           {en.admin.badgeDeleted}
                         </span>
                       )}
+                    </div>
+
+                    <div className="text-xs text-text-muted">
+                      {en.admin.createdPrefix} {formatDate(user.createdAt)}
                     </div>
 
                     {!isDeleted && (

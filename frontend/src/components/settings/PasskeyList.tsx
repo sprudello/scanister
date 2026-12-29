@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { listPasskeys, addPasskey, renamePasskey, deletePasskey } from '../../auth/webauthn'
 import type { PasskeySummary } from '../../auth/webauthn'
+import { formatDate } from '../../lib/formatDate'
 import { en } from '../../i18n/en'
 import Button from '../ui/Button'
 import Card from '../ui/Card'
@@ -15,6 +16,7 @@ export default function PasskeyList() {
   const [newLabel, setNewLabel] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameLabel, setRenameLabel] = useState('')
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -83,9 +85,16 @@ export default function PasskeyList() {
     setError(null)
     try {
       await deletePasskey(id)
+      setPendingDeleteId(null)
       await reloadPasskeys()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.passkeys.errors.deleteFailed)
+      const message = err instanceof Error ? err.message : en.passkeys.errors.deleteFailed
+      // Server rejects deleting the last passkey (e.g. 409 "Cannot delete your only passkey").
+      if (/only passkey/i.test(message)) {
+        setError(en.passkeys.errors.lastPasskey)
+      } else {
+        setError(message)
+      }
     } finally {
       setBusy(false)
     }
@@ -114,68 +123,88 @@ export default function PasskeyList() {
       {passkeys.length === 0 ? (
         <p className="text-text-muted">{en.passkeys.empty}</p>
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-3 p-0">
-          {passkeys.map((pk) => (
-            <li key={pk.id}>
-              <Card className="flex flex-col gap-2">
-                {renamingId === pk.id ? (
-                  <div className="flex flex-col gap-2">
-                    <input
-                      type="text"
-                      value={renameLabel}
-                      onChange={(e) => setRenameLabel(e.target.value)}
-                      disabled={busy}
-                      aria-label={en.passkeys.rename}
-                      className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
-                    />
-                    <div className="flex gap-2">
-                      <Button
-                        onClick={() => handleRename(pk.id)}
-                        disabled={busy || !renameLabel.trim()}
-                      >
-                        {en.passkeys.save}
-                      </Button>
-                      <Button variant="secondary" onClick={cancelRename} disabled={busy}>
-                        {en.passkeys.cancel}
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    <div>
-                      <strong>{pk.label}</strong>
-                      <div className="mt-1 text-sm text-text-muted">
-                        {`${en.passkeys.createdPrefix} ${new Date(
-                          pk.createdAt,
-                        ).toLocaleDateString()}`}
-                        {pk.lastUsedAt &&
-                          ` · ${en.passkeys.lastUsedPrefix} ${new Date(
-                            pk.lastUsedAt,
-                          ).toLocaleDateString()}`}
+        <>
+          {passkeys.length <= 1 && (
+            <p className="m-0 text-sm text-text-muted">{en.passkeys.deleteHint}</p>
+          )}
+          <ul className="m-0 flex list-none flex-col gap-3 p-0">
+            {passkeys.map((pk) => (
+              <li key={pk.id}>
+                <Card className="flex flex-col gap-2">
+                  {renamingId === pk.id ? (
+                    <div className="flex flex-col gap-2">
+                      <input
+                        type="text"
+                        value={renameLabel}
+                        onChange={(e) => setRenameLabel(e.target.value)}
+                        disabled={busy}
+                        aria-label={en.passkeys.rename}
+                        className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          onClick={() => handleRename(pk.id)}
+                          disabled={busy || !renameLabel.trim()}
+                        >
+                          {en.passkeys.save}
+                        </Button>
+                        <Button variant="secondary" onClick={cancelRename} disabled={busy}>
+                          {en.passkeys.cancel}
+                        </Button>
                       </div>
                     </div>
-                    <div className="flex gap-2">
-                      <Button
-                        variant="secondary"
-                        onClick={() => startRename(pk.id, pk.label)}
-                        disabled={busy}
-                      >
-                        {en.passkeys.rename}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        onClick={() => handleDelete(pk.id)}
-                        disabled={busy}
-                      >
-                        {en.passkeys.delete}
-                      </Button>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <div>
+                        <strong>{pk.label}</strong>
+                        <div className="mt-1 text-sm text-text-muted">
+                          {`${en.passkeys.createdPrefix} ${formatDate(pk.createdAt)}`}
+                          {pk.lastUsedAt &&
+                            ` · ${en.passkeys.lastUsedPrefix} ${formatDate(pk.lastUsedAt)}`}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="secondary"
+                          onClick={() => startRename(pk.id, pk.label)}
+                          disabled={busy}
+                        >
+                          {en.passkeys.rename}
+                        </Button>
+                        {pendingDeleteId === pk.id ? (
+                          <>
+                            <Button
+                              className="bg-red-600 text-white hover:bg-red-700"
+                              onClick={() => handleDelete(pk.id)}
+                              disabled={busy}
+                            >
+                              {en.passkeys.confirmDelete}
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              onClick={() => setPendingDeleteId(null)}
+                              disabled={busy}
+                            >
+                              {en.passkeys.cancel}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            onClick={() => setPendingDeleteId(pk.id)}
+                            disabled={busy || passkeys.length <= 1}
+                          >
+                            {en.passkeys.delete}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </Card>
-            </li>
-          ))}
-        </ul>
+                  )}
+                </Card>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
 
       <form onSubmit={handleAdd} className="flex flex-col gap-2">

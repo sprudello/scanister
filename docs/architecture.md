@@ -603,15 +603,17 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/invite/{token}` | 🔓 Validates the invite and returns invite details or error if expired/revoked |
+| GET | `/invite/{token}` | 🔓 Validates the invite and returns invite details or error if expired/revoked. Browser navigation (Accept: text/html) serves the SPA page; JSON is returned for fetch/API requests. |
 | POST | `/invite/{token}/accept` | 🔓 Accepts `{displayName}`; returns WebAuthn creation options, completed via `/api/auth/passkeys/complete`; consumes the invite atomically and creates a MEMBER |
 
 ### Recovery (public)
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/recover/{token}` | 🔓 Validates recovery token; returns user display name plus WebAuthn creation options (`publicKey`) or error if expired/used |
+| GET | `/recover/{token}` | 🔓 Validates recovery token; returns user display name plus WebAuthn creation options (`publicKey`) or error if expired/used. Browser navigation (Accept: text/html) serves the SPA page; JSON is returned for fetch/API requests. |
 | POST | `/recover/{token}/complete` | 🔓 Accepts `{credential}`; registers new passkey, revokes old passkeys and sessions, marks token used, creates session |
+
+Client routes `/admin`, `/admin/users`, `/device-check`, `/settings/device-check`, and `/install-guide` are served the SPA `index.html` by `PageController`. Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path.
 
 ---
 

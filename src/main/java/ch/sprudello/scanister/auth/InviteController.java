@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.config.SpaPageService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
@@ -29,6 +30,7 @@ public class InviteController {
   private final RateLimiter rateLimiter;
   private final ClientIpResolver clientIpResolver;
   private final AuthProperties authProperties;
+  private final SpaPageService spaPageService;
   private final Clock clock;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
@@ -40,6 +42,7 @@ public class InviteController {
       RateLimiter rateLimiter,
       ClientIpResolver clientIpResolver,
       AuthProperties authProperties,
+      SpaPageService spaPageService,
       Clock clock) {
     this.userRepository = userRepository;
     this.challengeRepository = challengeRepository;
@@ -48,12 +51,15 @@ public class InviteController {
     this.rateLimiter = rateLimiter;
     this.clientIpResolver = clientIpResolver;
     this.authProperties = authProperties;
+    this.spaPageService = spaPageService;
     this.clock = clock;
   }
 
   @GetMapping("/invite/{token}")
-  public ResponseEntity<Map<String, Object>> status(
-      @PathVariable String token, HttpServletRequest request) {
+  public ResponseEntity<?> status(@PathVariable String token, HttpServletRequest request) {
+    if (spaPageService.isHtmlNavigation(request)) {
+      return spaPageService.index();
+    }
     Instant now = clock.instant();
     InviteRepository.InviteRecord record = inviteService.requireValid(token, now);
 

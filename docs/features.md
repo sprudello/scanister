@@ -323,7 +323,7 @@ Completed year swipeable cards: cans owned, discoveries, rarest can, favourite b
 
 ### Invite-only accounts
 
-- Admin creates invite through **Settings → Admin → Manage users**.
+- Admin creates invite through **Me → Admin**.
 - Invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days).
 - Invitee opens public `/invite/{token}` link and sets up their own passkey in two steps: `POST /invite/{token}/accept` with `{displayName}` returns WebAuthn creation options, completed via `/api/auth/passkeys/complete`, which consumes the invite atomically and creates the MEMBER account.
 - Invites can be revoked before use; revocation invalidates the token immediately.
@@ -339,6 +339,8 @@ On first run, open the app URL. The setup screen prompts you to create the admin
 - Admin recovery link: single-use, short TTL (`AUTH_RECOVERY_TTL_MINUTES`, default 60 minutes). Accepting the recovery link registers a new passkey and revokes all old passkeys and sessions when used. Recovery tokens are redacted in logs as `/recover/{token}`.
 - **Admin CLI recovery:** if the only admin loses their phone, run `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` to create a single-use recovery link (prints once to stdout, never logged).
 - **RP ID/domain must be final before friends register.** Changing the passkey RP ID later invalidates all existing passkeys; members must re-register via recovery links.
+- The last passkey of an account cannot be deleted (server returns 409 LAST_PASSKEY); deleting any other passkey requires confirmation in the UI.
+- All dates shown in the UI use DD.MM.YYYY (e.g. 29.12.2026).
 
 ### Sessions
 

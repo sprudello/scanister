@@ -189,4 +189,25 @@ describe('AuthScreen', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Login failed')
     })
   })
+
+  it('calls onInvite when invite button is clicked', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: false,
+      user: null,
+    })
+
+    const mockOnInvite = vi.fn()
+
+    render(<AuthScreen onAuthenticated={mockOnAuthenticated} onInvite={mockOnInvite} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'I have an invite code' })).toBeInTheDocument()
+    })
+
+    const inviteButton = screen.getByRole('button', { name: 'I have an invite code' })
+    fireEvent.click(inviteButton)
+
+    expect(mockOnInvite).toHaveBeenCalled()
+  })
 })

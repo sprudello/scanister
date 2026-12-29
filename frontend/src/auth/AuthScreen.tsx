@@ -9,9 +9,10 @@ import LoadingState from '../components/ui/LoadingState'
 
 type Props = {
   onAuthenticated: (user: AuthUser) => void
+  onInvite?: () => void
 }
 
-export default function AuthScreen({ onAuthenticated }: Props) {
+export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
   const [loading, setLoading] = useState(true)
   const [setupRequired, setSetupRequired] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -131,6 +132,11 @@ export default function AuthScreen({ onAuthenticated }: Props) {
           {busy ? en.auth.loggingIn : en.auth.loginButton}
         </Button>
       </Card>
+      {onInvite && (
+        <Button variant="secondary" onClick={onInvite}>
+          {en.auth.inviteButton}
+        </Button>
+      )}
     </main>
   )
 }

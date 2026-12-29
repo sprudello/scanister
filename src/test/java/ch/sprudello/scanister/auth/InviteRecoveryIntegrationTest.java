@@ -1,10 +1,13 @@
 package ch.sprudello.scanister.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -1227,6 +1230,103 @@ class InviteRecoveryIntegrationTest {
     assertThat(captured).contains("/recover/{token}");
     assertThat(captured).doesNotContain(inviteToken);
     assertThat(captured).doesNotContain(recoveryToken);
+  }
+
+  // --- Test 8: SPA page serving for invite/recovery links ---
+
+  @Test
+  void inviteLinkServesSpaForBrowserNavigationAndJsonForFetch() throws Exception {
+    AuthTestSupport.TestSession alice = setupAdmin("Alice");
+
+    MvcResult createResult =
+        mockMvc
+            .perform(
+                post("/api/admin/users/invites")
+                    .cookie(AuthTestSupport.sessionCookie(alice.token())))
+            .andExpect(status().isOk())
+            .andReturn();
+    String rawToken = JsonPath.read(createResult.getResponse().getContentAsString(), "$.token");
+
+    // Browser navigation (Accept: text/html) serves the SPA shell.
+    mockMvc
+        .perform(get("/invite/" + rawToken).accept(MediaType.TEXT_HTML))
+        .andExpect(status().isOk())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
+        .andExpect(content().string(containsString("<div id=\"root\">")))
+        .andExpect(content().string(not(containsString("valid"))));
+
+    // Fetch without Accept header still returns the JSON status.
+    mockMvc
+        .perform(get("/invite/" + rawToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.valid").value(true))
+        .andExpect(jsonPath("$.expiresAt").isNotEmpty());
+  }
+
+  @Test
+  void recoveryLinkServesSpaForBrowserNavigationAndJsonForFetch() throws Exception {
+    AuthTestSupport.TestSession alice = setupAdmin("Alice");
+
+    // Create Bob via invite and register his passkey.
+    MvcResult createInvite =
+        mockMvc
+            .perform(
+                post("/api/admin/users/invites")
+                    .cookie(AuthTestSupport.sessionCookie(alice.token())))
+            .andExpect(status().isOk())
+            .andReturn();
+    String inviteToken = JsonPath.read(createInvite.getResponse().getContentAsString(), "$.token");
+
+    MvcResult acceptResult =
+        mockMvc
+            .perform(
+                post("/invite/" + inviteToken + "/accept")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"displayName\":\"Bob\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    NoneAttestationAuthenticator bobAuth = new NoneAttestationAuthenticator();
+    String bobCredJson =
+        AuthTestSupport.registrationJson(bobAuth, acceptResult.getResponse().getContentAsString());
+
+    MvcResult completeResult =
+        mockMvc
+            .perform(
+                post("/api/auth/passkeys/complete")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"credential\":" + bobCredJson + ",\"displayName\":\"Bob\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    String bobId = JsonPath.read(completeResult.getResponse().getContentAsString(), "$.user.id");
+
+    // Create recovery link for Bob.
+    MvcResult recoveryResult =
+        mockMvc
+            .perform(
+                post("/api/admin/users/" + bobId + "/recovery")
+                    .cookie(AuthTestSupport.sessionCookie(alice.token())))
+            .andExpect(status().isOk())
+            .andReturn();
+    String recoveryToken =
+        JsonPath.read(recoveryResult.getResponse().getContentAsString(), "$.token");
+
+    // Browser navigation (Accept: text/html) serves the SPA shell. The HTML request must not
+    // consume the recovery-options rate limiter budget, so a subsequent JSON GET still works.
+    mockMvc
+        .perform(get("/recover/" + recoveryToken).accept(MediaType.TEXT_HTML))
+        .andExpect(status().isOk())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
+        .andExpect(content().string(containsString("<div id=\"root\">")))
+        .andExpect(content().string(not(containsString("publicKey"))));
+
+    // Fetch without Accept header still returns the JSON challenge with publicKey.
+    mockMvc
+        .perform(get("/recover/" + recoveryToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.valid").value(true))
+        .andExpect(jsonPath("$.publicKey").exists());
   }
 
   // --- Helpers ---

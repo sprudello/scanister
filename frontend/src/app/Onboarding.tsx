@@ -10,6 +10,7 @@ import InstallGuide from './InstallGuide'
 type Props = {
   initialInviteToken?: string
   onAuthenticated?: (user: AuthUser) => void
+  onBack?: () => void
 }
 
 /**
@@ -30,7 +31,7 @@ function parseInviteToken(input: string): string | null {
   return trimmed || null
 }
 
-export default function Onboarding({ initialInviteToken, onAuthenticated }: Props) {
+export default function Onboarding({ initialInviteToken, onAuthenticated, onBack }: Props) {
   const [selectedToken, setSelectedToken] = useState<string | null>(null)
   const [inputValue, setInputValue] = useState(initialInviteToken ?? '')
   const [validationError, setValidationError] = useState<string | null>(null)
@@ -83,6 +84,11 @@ export default function Onboarding({ initialInviteToken, onAuthenticated }: Prop
 
   return (
     <main className="shell flex flex-col gap-4">
+      {onBack && (
+        <Button variant="ghost" onClick={onBack}>
+          {en.onboarding.backToSignIn}
+        </Button>
+      )}
       <header>
         <h1 className="text-2xl font-bold text-accent">{en.onboarding.welcomeTitle}</h1>
       </header>

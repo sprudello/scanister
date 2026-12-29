@@ -93,7 +93,7 @@ const icons: Record<NavTab, ComponentType<SVGProps<SVGSVGElement>>> = {
 }
 
 function navClasses(active: boolean): string {
-  return `flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 text-xs ${
+  return `h-full flex min-w-11 flex-col items-center justify-center gap-1 pb-1 text-xs leading-none ${
     active ? 'text-accent' : 'text-text-muted'
   }`
 }
@@ -120,22 +120,24 @@ export default function BottomNav({ active, onNavigate }: Props) {
       aria-label={en.nav.catalogue}
       className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-card pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="mx-auto grid h-16 max-w-[480px] grid-cols-5 items-end">
-        {item('catalogue', 'col-span-2 self-stretch')}
-        <button
-          type="button"
-          onClick={() => onNavigate('scan')}
-          aria-label={en.nav.scan}
-          aria-current={active === 'scan' ? 'page' : undefined}
-          className={[
-            'mx-auto -mt-6 flex h-14 w-14 -translate-y-3 items-center justify-center rounded-full bg-accent text-[#141C30] shadow-lg',
-            active === 'scan' ? 'ring-2 ring-white/40' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
-        >
-          <ScanIcon />
-        </button>
+      <div className="mx-auto grid h-16 max-w-[480px] grid-cols-5 items-stretch">
+        {item('catalogue', 'col-span-2')}
+        <div className="flex items-center justify-center">
+          <button
+            type="button"
+            onClick={() => onNavigate('scan')}
+            aria-label={en.nav.scan}
+            aria-current={active === 'scan' ? 'page' : undefined}
+            className={[
+              'flex h-14 w-14 -translate-y-3 items-center justify-center rounded-full bg-accent text-[#141C30] shadow-lg',
+              active === 'scan' ? 'ring-2 ring-white/40' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          >
+            <ScanIcon />
+          </button>
+        </div>
         {item('feed', '')}
         {item('me', '')}
       </div>

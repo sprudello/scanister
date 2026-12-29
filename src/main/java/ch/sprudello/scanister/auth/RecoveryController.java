@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.config.SpaPageService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -37,6 +38,7 @@ public class RecoveryController {
   private final RateLimiter rateLimiter;
   private final AuthProperties authProperties;
   private final ClientIpResolver clientIpResolver;
+  private final SpaPageService spaPageService;
   private final Clock clock;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
@@ -51,6 +53,7 @@ public class RecoveryController {
       RateLimiter rateLimiter,
       AuthProperties authProperties,
       ClientIpResolver clientIpResolver,
+      SpaPageService spaPageService,
       Clock clock) {
     this.userRepository = userRepository;
     this.passkeyRepository = passkeyRepository;
@@ -62,12 +65,16 @@ public class RecoveryController {
     this.rateLimiter = rateLimiter;
     this.authProperties = authProperties;
     this.clientIpResolver = clientIpResolver;
+    this.spaPageService = spaPageService;
     this.clock = clock;
   }
 
   @GetMapping("/recover/{token}")
-  public ResponseEntity<Map<String, Object>> recover(
+  public ResponseEntity<?> recover(
       @PathVariable("token") String token, HttpServletRequest request) {
+    if (spaPageService.isHtmlNavigation(request)) {
+      return spaPageService.index();
+    }
     Instant now = clock.instant();
 
     // Rate limit challenge issuance per client IP before doing any work.

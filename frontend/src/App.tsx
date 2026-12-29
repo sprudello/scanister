@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { getAuthStatus, logout } from './auth/webauthn'
 import type { AuthUser } from './auth/webauthn'
 import AuthScreen from './auth/AuthScreen'
+import AdminUsers from './app/AdminUsers'
 import BottomNav from './app/BottomNav'
 import type { NavTab } from './app/BottomNav'
 import DeviceCheck from './app/DeviceCheck'
@@ -16,6 +17,7 @@ import ErrorState from './components/ui/ErrorState'
 import LoadingState from './components/ui/LoadingState'
 import UpdateBanner from './components/ui/UpdateBanner'
 import { onServiceWorkerUpdate } from './pwa/registerServiceWorker'
+import { initInstallPrompt, onInstallPromptChange, promptInstall } from './pwa/installPrompt'
 import { en } from './i18n/en'
 import { applyTheme, getStoredTheme, setStoredTheme, toggleTheme } from './theme/theme'
 import type { Theme } from './theme/theme'
@@ -91,6 +93,8 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>('scan')
   const [theme, setTheme] = useState<Theme>(() => getStoredTheme())
   const [updateAvailable, setUpdateAvailable] = useState(false)
+  const [showOnboarding, setShowOnboarding] = useState(false)
+  const [installPromptAvailable, setInstallPromptAvailable] = useState(false)
 
   // Determine initial path once for routing (invite/recovery flows)
   const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/'
@@ -101,6 +105,15 @@ export default function App() {
 
   useEffect(() => {
     return onServiceWorkerUpdate(setUpdateAvailable)
+  }, [])
+
+  useEffect(() => {
+    const cleanupInit = initInstallPrompt()
+    const unsubscribe = onInstallPromptChange(setInstallPromptAvailable)
+    return () => {
+      unsubscribe()
+      cleanupInit()
+    }
   }, [])
 
   const requestStatus = () => {
@@ -248,7 +261,37 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
-        <AuthScreen onAuthenticated={handleAuthenticated} />
+        {showOnboarding ? (
+          <Onboarding
+            onAuthenticated={handleAuthenticated}
+            onBack={() => setShowOnboarding(false)}
+          />
+        ) : (
+          <AuthScreen
+            onAuthenticated={handleAuthenticated}
+            onInvite={() => setShowOnboarding(true)}
+          />
+        )}
+      </div>
+    )
+  }
+
+  // Admin routes: only accessible to authenticated ADMIN users.
+  if (initialPath === '/admin' || initialPath === '/admin/users') {
+    if (user.role !== 'ADMIN') {
+      return (
+        <div className="min-h-dvh bg-canvas text-text">
+          {updateAvailable && <UpdateBanner />}
+          <main className="shell">
+            <ErrorState message={en.admin.errors.adminRequired} />
+          </main>
+        </div>
+      )
+    }
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <AdminUsers />
       </div>
     )
   }
@@ -263,12 +306,27 @@ export default function App() {
           {en.shell.signedInAs} <span data-testid="signed-in-name">{user.displayName}</span>
         </p>
         <PasskeyList />
+        {user.role === 'ADMIN' && (
+          <Button variant="secondary" onClick={() => window.location.assign('/admin')}>
+            {en.me.admin}
+          </Button>
+        )}
         <Button variant="secondary" onClick={() => window.location.assign('/device-check')}>
           {en.me.deviceCheck}
         </Button>
         <Button variant="secondary" onClick={() => window.location.assign('/install-guide')}>
           {en.me.installGuide}
         </Button>
+        {installPromptAvailable && (
+          <Button
+            variant="secondary"
+            onClick={() => {
+              void promptInstall()
+            }}
+          >
+            {en.me.installApp}
+          </Button>
+        )}
         <Button variant="secondary" onClick={handleLogout}>
           {en.logout}
         </Button>

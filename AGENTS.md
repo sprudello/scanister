@@ -76,6 +76,7 @@ Also in [`docs/development.md`](docs/development.md) and [`docs/workflow.md`](do
 ## Definition of Done
 
 - [ ] All acceptance criteria demonstrably met
+- [ ] Every user-facing feature added or changed is reachable by tapping through the app from the home screen (or via a shared public link such as an invite/recovery link); verify the entry point exists instead of relying on typing a URL
 - [ ] Tests/build/lint pass, including new tests for changed logic
 - [ ] No regression in existing behavior
 - [ ] `IMPLEMENTATION.md` status, Done notes, and status overview table updated; completed epics/milestones archived unchanged to `docs/implementation-archive.md` with a link left in `IMPLEMENTATION.md`

@@ -282,4 +282,31 @@ describe('Onboarding', () => {
     const continueButton = screen.getByRole('button', { name: 'Continue' })
     expect(continueButton).not.toBeDisabled()
   })
+
+  it('shows Back button when onBack is provided and calls it', () => {
+    vi.mocked(deviceDetect.isIOSSafariNotStandalone).mockReturnValue(false)
+    vi.mocked(deviceDetect.isIOS).mockReturnValue(false)
+    vi.mocked(deviceDetect.isStandalone).mockReturnValue(false)
+
+    const mockOnBack = vi.fn()
+
+    render(<Onboarding onBack={mockOnBack} />)
+
+    expect(screen.getByRole('heading', { name: 'Welcome to Scanister' })).toBeInTheDocument()
+    const backButton = screen.getByRole('button', { name: 'Back to sign in' })
+    fireEvent.click(backButton)
+
+    expect(mockOnBack).toHaveBeenCalled()
+  })
+
+  it('does not show Back button when onBack is not provided', () => {
+    vi.mocked(deviceDetect.isIOSSafariNotStandalone).mockReturnValue(false)
+    vi.mocked(deviceDetect.isIOS).mockReturnValue(false)
+    vi.mocked(deviceDetect.isStandalone).mockReturnValue(false)
+
+    render(<Onboarding />)
+
+    expect(screen.getByRole('heading', { name: 'Welcome to Scanister' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Back to sign in' })).not.toBeInTheDocument()
+  })
 })

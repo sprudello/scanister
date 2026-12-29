@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import App from './App'
 import * as webauthn from './auth/webauthn'
+import * as installPrompt from './pwa/installPrompt'
 
 vi.mock('./auth/webauthn')
 vi.mock('./pwa/registerServiceWorker', () => ({
@@ -30,6 +31,17 @@ vi.mock('./app/InstallGuide', () => ({
       {onDismiss && <button onClick={onDismiss}>dismiss</button>}
     </div>
   ),
+}))
+vi.mock('./app/AdminUsers', () => ({
+  default: () => <div data-testid="admin-users">admin-users</div>,
+}))
+vi.mock('./pwa/installPrompt', () => ({
+  initInstallPrompt: vi.fn(() => () => {}),
+  onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {
+    cb(false)
+    return () => {}
+  }),
+  promptInstall: vi.fn().mockResolvedValue('accepted'),
 }))
 
 const authenticatedUser = { id: '1', displayName: 'Alice', role: 'ADMIN' } as const
@@ -339,5 +351,134 @@ describe('App', () => {
     })
     expect(screen.queryByTestId('onboarding')).not.toBeInTheDocument()
     expect(screen.queryByTestId('recovery-complete')).not.toBeInTheDocument()
+  })
+
+  it('shows Admin button in Me tab for ADMIN user and navigates to /admin', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, pathname: '/', assign },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const adminButton = await screen.findByRole('button', { name: 'Admin' })
+    fireEvent.click(adminButton)
+
+    expect(assign).toHaveBeenCalledWith('/admin')
+  })
+
+  it('does not show Admin button in Me tab for MEMBER user', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { id: '2', displayName: 'Bob', role: 'MEMBER' },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Signed in as/)).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: 'Admin' })).not.toBeInTheDocument()
+  })
+
+  it('renders AdminUsers when path is /admin and user is ADMIN', async () => {
+    window.history.replaceState({}, '', '/admin')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-users')).toBeInTheDocument()
+    })
+  })
+
+  it('renders admin required error when path is /admin and user is MEMBER', async () => {
+    window.history.replaceState({}, '', '/admin')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { id: '2', displayName: 'Bob', role: 'MEMBER' },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+  })
+
+  it('shows install prompt button when available and calls promptInstall on click', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    // Override the mock to report install prompt is available
+    vi.mocked(installPrompt.onInstallPromptChange).mockImplementation((cb) => {
+      cb(true)
+      return () => {}
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const installButton = await screen.findByRole('button', { name: 'Install app' })
+    fireEvent.click(installButton)
+
+    await waitFor(() => {
+      expect(installPrompt.promptInstall).toHaveBeenCalled()
+    })
+  })
+
+  it('shows Onboarding when invite button is clicked on AuthScreen', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: false,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'I have an invite code' })).toBeInTheDocument()
+    })
+
+    const inviteButton = screen.getByRole('button', { name: 'I have an invite code' })
+    fireEvent.click(inviteButton)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('onboarding')).toBeInTheDocument()
+    })
   })
 })

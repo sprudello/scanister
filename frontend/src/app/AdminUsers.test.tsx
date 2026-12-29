@@ -1,7 +1,18 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import AdminUsers from './AdminUsers'
 
 describe('AdminUsers', () => {
+  const originalLocation = window.location
+
+  afterEach(() => {
+    // Restore the real location so later tests are not affected by stubs.
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    })
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     // Stub clipboard API
@@ -10,6 +21,8 @@ describe('AdminUsers', () => {
       writable: true,
       configurable: true,
     })
+    // Remove navigator.share by default; tests can add it back as needed
+    delete (navigator as unknown as { share?: unknown }).share
   })
 
   it('shows loading state initially', () => {
@@ -548,6 +561,265 @@ describe('AdminUsers', () => {
 
     const createButton = screen.getByRole('button', { name: 'Create invite' })
     fireEvent.click(createButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+  })
+
+  it('calls window.location.assign("/") when Back button is clicked', async () => {
+    const mockFetch = vi.fn((url: string) => {
+      if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, pathname: '/admin', assign },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+    })
+
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    expect(assign).toHaveBeenCalledWith('/')
+  })
+
+  it('renders formatted dates for invites and users', async () => {
+    const mockFetch = vi.fn((url: string) => {
+      if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                id: 'invite-1',
+                createdAt: '2025-01-01T00:00:00Z',
+                expiresAt: '2025-12-31T23:59:59Z',
+                status: 'PENDING',
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                id: 'user-1',
+                displayName: 'Alice',
+                role: 'ADMIN',
+                createdAt: '2025-01-01T00:00:00Z',
+                disabledAt: null,
+                deletedAt: null,
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument()
+    })
+
+    // Check invite dates (formatDate returns DD.MM.YYYY format)
+    const inviteCard = screen.getByText('Pending').closest('li')!
+    expect(within(inviteCard).getByText(/Created 01\.01\.2025/)).toBeInTheDocument()
+    expect(within(inviteCard).getByText(/Expires 31\.12\.2025/)).toBeInTheDocument()
+
+    // Check user date
+    const userCard = screen.getByText('Alice').closest('li')!
+    expect(within(userCard).getByText(/Created 01\.01\.2025/)).toBeInTheDocument()
+  })
+
+  it('uses navigator.share when available', async () => {
+    const mockFetch = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'invite-1', url: 'https://example.com/invite/abc' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    const mockShare = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'share', {
+      value: mockShare,
+      writable: true,
+      configurable: true,
+    })
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
+    })
+
+    const createButton = screen.getByRole('button', { name: 'Create invite' })
+    fireEvent.click(createButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument()
+    })
+
+    const shareButton = screen.getByRole('button', { name: 'Share' })
+    fireEvent.click(shareButton)
+
+    await waitFor(() => {
+      expect(mockShare).toHaveBeenCalledWith({
+        title: 'Scanister invite',
+        url: 'https://example.com/invite/abc',
+      })
+    })
+  })
+
+  it('falls back to clipboard when navigator.share is not available', async () => {
+    const mockFetch = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'invite-1', url: 'https://example.com/invite/abc' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
+    })
+
+    const createButton = screen.getByRole('button', { name: 'Create invite' })
+    fireEvent.click(createButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument()
+    })
+
+    const shareButton = screen.getByRole('button', { name: 'Share' })
+    fireEvent.click(shareButton)
+
+    await waitFor(() => {
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('https://example.com/invite/abc')
+    })
+  })
+
+  it('shows error when share fails with non-AbortError', async () => {
+    const mockFetch = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'invite-1', url: 'https://example.com/invite/abc' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    const shareError = new Error('Share failed')
+    shareError.name = 'NotAllowedError'
+    const mockShare = vi.fn().mockRejectedValue(shareError)
+    Object.defineProperty(navigator, 'share', {
+      value: mockShare,
+      writable: true,
+      configurable: true,
+    })
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
+    })
+
+    const createButton = screen.getByRole('button', { name: 'Create invite' })
+    fireEvent.click(createButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument()
+    })
+
+    const shareButton = screen.getByRole('button', { name: 'Share' })
+    fireEvent.click(shareButton)
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
