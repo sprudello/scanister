@@ -1,0 +1,6 @@
+## ADR-007 — Barcode scanning with ZXing WebAssembly served locally
+
+- **Status:** Accepted
+- **Context:** Safari iOS does not ship the BarcodeDetector API, requiring a polyfill for barcode scanning. The scanner must work offline and be served from Scanister's own origin to avoid CDN dependencies and ensure privacy. Camera access requires HTTPS.
+- **Decision:** Use npm `barcode-detector` ponyfill backed by `zxing-wasm`. Lazy-load the scanner chunk and wasm only when the scanner opens. Serve `zxing_reader.wasm` from Scanister's own origin (copied into build assets, e.g. `/wasm/`) via `prepareZXingModule`/`locateFile`, never a CDN. Precache scanner chunk + wasm in the service worker so scanning works offline. Support EAN-13/EAN-8/UPC formats. Torch control via `track.getCapabilities().torch` + `applyConstraints({advanced:[{torch:true}]})` only when advertised (iOS Safari may not expose it; hide the control then). Manual EAN typing and catalogue search fallback always available. Stop camera tracks on leaving the scanner. Camera requires HTTPS.
+- **Consequences:** Barcode scanning works on all modern browsers including iOS Safari. Offline operation is supported through service worker precaching. Self-hosted wasm avoids third-party dependencies. The torch feature gracefully degrades when unavailable. Manual entry provides a fallback when scanning fails.

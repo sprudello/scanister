@@ -1,0 +1,325 @@
+# Operating Scanister
+
+This runbook covers deploying Scanister on a clean host, backing up and restoring an instance, and upgrading an existing deployment. Run the commands from the repository root with Docker Compose v2 (`docker compose`) available. Examples use the default host port `24751` and default data path `./data`; shell variables are not automatically loaded from `.env`, so substitute your `HOST_PORT` / `DATA_DIR` values (or export them in the current shell) if you changed them in `.env`.
+
+## Contents
+
+- [Storage and volumes](#storage-and-volumes)
+- [Environment variables](#environment-variables)
+- [Reverse proxy and HTTPS](#reverse-proxy-and-https)
+- [Installable iPhone app](#installable-iphone-app)
+- [Memory limit and target](#memory-limit-and-target)
+- [Admin runbook](#admin-runbook)
+- [Open Food Facts attribution](#open-food-facts-attribution)
+- [Backup](#backup)
+- [Restore](#restore)
+- [Upgrade](#upgrade)
+
+## Storage and volumes
+
+| Storage | Type / mount | Contents | Backup method |
+|---|---|---|---|
+| `${DATA_DIR:-./data}` | Host bind mount: `/data` in `app` (read/write) | SQLite database (`scanister.db`) with all metadata: users, sessions, passkeys, invites, recovery tokens, brands, flavours, editions, EANs, content revisions, edition merges, photos metadata, finds, wishlist items, push subscriptions, notification preferences, achievements, user achievements, feed events, client mutations, sync changes, wrapped snapshots; photos directory (`photos/`) with full-size and preview images | Archive the host directory (see [Backup](#backup)) |
+| Compose source binds | Host bind mounts in the dev `app` service only | Repository source (`./src`, `./pom.xml`, `./.mvn`) | Not data; recreate from git |
+
+The Compose volume name is prefixed by the Compose project name, so a project directory named `scanister` creates `scanister_data`. Only `app` is published to the host; there are no other services.
+
+Do not back up the live Docker volume directory while the app is running. Stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot. Backing up `.env` is optional but recommended: it contains secrets, so store that copy securely (`chmod 600`) and never commit or paste it into shared logs.
+
+## Environment variables
+
+Every variable is documented in [`.env.example`](../.env.example). Copy it to `.env` and adjust as needed; never commit `.env`. Memory limits are set in `docker-compose.yml`, not environment variables.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HOST_PORT` | `24751` | Host port exposed for the web app. Change this if 24751 is already in use. |
+| `SCANISTER_VERSION` | `0.0.0-dev` | App/backend/web version reported by the API and shown in the UI. Local dev default; release deploys export the version from the tag to override it. |
+| `PUBLIC_ORIGIN` | *(blank)* | Public base URL (scheme, host, and port) used for links sent in notifications or shared. Leave blank to derive from the request origin when behind a reverse proxy. |
+| `WEBAUTHN_RP_ID` | *(blank)* | Passkey relying party ID. Leave blank to derive from PUBLIC_ORIGIN or the request origin. For a reverse proxy or custom domain, set e.g. `cans.example.com`. |
+| `WEBAUTHN_ALLOWED_ORIGINS` | *(blank)* | Comma-separated allowed passkey origins, e.g. `https://cans.example.com`. Leave blank to accept the request origin. |
+| `AUTH_SESSION_TTL_HOURS` | `720` | How long a login session stays valid (hours). |
+| `AUTH_INVITE_TTL_HOURS` | `168` | How long a user invite link stays valid (hours, default 7 days). |
+| `AUTH_RECOVERY_TTL_MINUTES` | `60` | How long an admin-generated account recovery link stays valid (minutes). |
+| `AUTH_RATE_LIMIT_MAX_FAILURES` | `10` | Failed login attempts allowed per client within the window before further attempts return 429. Counters are in-memory per app instance, so this supports the single-instance self-hosted deployment. |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `300` | Rate-limit window in seconds; counters refill after this window. |
+| `AUTH_COOKIE_SECURE` | `false` | Force session cookies to include `Secure` even when the app sees plain HTTP from a TLS-terminating proxy; never enable for plain-HTTP access. |
+| `AUTH_COOKIE_TRUST_FORWARDED_HEADERS` | `false` | Trust the first `X-Forwarded-Proto` value from a reverse proxy to mark session cookies `Secure`; enable only behind a trusted reverse proxy. |
+| `DATA_DIR` | `/data` | Container path for SQLite database and photos. Compose mounts a volume/host directory here. |
+| `DB_FILE` | `/data/scanister.db` | Path to the SQLite database file inside the container. |
+| `PHOTO_MAX_BYTES` | `307200` | Maximum size of an uploaded photo in bytes (300 KiB default). |
+| `PHOTO_PREVIEW_MAX_BYTES` | `30720` | Maximum size of a generated preview thumbnail in bytes (30 KiB default). |
+| `PHOTO_MAX_DIMENSION` | `2048` | Maximum dimension (width or height) for photos; larger images are resized on the phone. |
+| `SCAN_MAX_BACKDATE_DAYS` | `30` | How many days into the past a user may backdate a find when correcting their clock. |
+| `OPEN_FOOD_FACTS_BASE_URL` | `https://world.openfoodfacts.org` | Open Food Facts API base URL. The phone sends normal lookup requests directly to this endpoint; baked into frontend build config. Server-side opt-in OFF contributions (ADR-016) use `OPEN_FOOD_FACTS_WRITE_BASE_URL` instead; app name/version are shared. |
+| `OPEN_FOOD_FACTS_APP_NAME` | `Scanister` | App name sent to Open Food Facts for attribution (via app_name query param). Shared by phone lookups and server contributions. |
+| `OPEN_FOOD_FACTS_APP_VERSION` | `1.0` | App version sent to Open Food Facts for attribution (via app_version query param). Shared by phone lookups and server contributions. |
+| `OPEN_FOOD_FACTS_WRITE_USER_ID` | *(blank)* | OFF account user id for optional member-initiated contributions through the server (ADR-016). Leave blank to disable contributions (default off). Credentials never logged or stored in the DB; never commit `.env`. |
+| `OPEN_FOOD_FACTS_WRITE_PASSWORD` | *(blank)* | OFF account password for server contributions. Blank with `OPEN_FOOD_FACTS_WRITE_USER_ID` disables contributions (default off). Never logged or stored in the DB. |
+| `OPEN_FOOD_FACTS_WRITE_BASE_URL` | `https://world.openfoodfacts.org` | Base URL used by the server for contribution preflight and writes. Manual verification must use staging `https://world.openfoodfacts.net` only, never production. |
+| `VAPID_PUBLIC_KEY` | *(required)* | VAPID public key for Web Push notifications. Generate with `npx web-push generate-vapid-keys`. Set real values in `.env`; never commit `.env`. |
+| `VAPID_PRIVATE_KEY` | *(required)* | VAPID private key for Web Push notifications. Generate with `npx web-push generate-vapid-keys`. Set real values in `.env`; never commit `.env`. |
+| `VAPID_SUBJECT` | `mailto:you@example.com` | Contact email for VAPID push service registration. |
+| `PUSH_COOLDOWN_MINUTES` | `15` | Minimum minutes between push notifications to the same user (aggregates on next mutation). |
+| `GROUP_TIME_ZONE` | `Europe/Zurich` | IANA time zone used for Wrapped year boundaries (timestamps stay UTC; DST-aware via ZoneId). |
+| `SWAGGER_UI_ENABLED` | `false` | Enable interactive Swagger UI and OpenAPI docs (`/swagger-ui.html`, `/v3/api-docs`); set `true` to enable both. |
+
+## Reverse proxy and HTTPS
+
+Scanister requires HTTPS in production for WebAuthn passkeys, camera access, and push notifications. Set up a reverse proxy (Nginx, Caddy, Traefik, etc.) that terminates TLS and forwards requests to the app on port `24751`.
+
+**Required configuration:**
+
+- **PUBLIC_ORIGIN:** set to your public base URL (e.g. `https://cans.example.com`) so links in notifications and shared content work correctly.
+- **WEBAUTHN_RP_ID:** set to your domain without scheme (e.g. `cans.example.com`). Leave blank only for localhost development.
+- **WEBAUTHN_ALLOWED_ORIGINS:** set to your full origin(s) (e.g. `https://cans.example.com`). Comma-separated for multiple origins.
+
+**⚠️ CRITICAL: RP ID/domain must be final before friends register.** Changing the passkey RP ID or allowed origins later invalidates all existing passkeys; members must re-register via recovery links. Set these values correctly before inviting your first friend.
+- **AUTH_COOKIE_SECURE:** set to `true` if the proxy does not forward the original scheme, or enable `AUTH_COOKIE_TRUST_FORWARDED_HEADERS=true` to trust `X-Forwarded-Proto`.
+- **Only app port 24751 exposed:** do not expose the SQLite database or any internal services. The reverse proxy should be the only entry point.
+- **Proxy headers:** the proxy must pass `Host` and `X-Forwarded-Proto` headers so Scanister can derive the correct origin for passkeys and cookies.
+
+**Example Nginx configuration:**
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name cans.example.com;
+    
+    ssl_certificate /path/to/cert.pem;
+    ssl_certificate_key /path/to/key.pem;
+    
+    location / {
+        proxy_pass http://localhost:24751;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+## Installable iPhone app
+
+Scanister is an installable PWA for iOS home screen (Safari 16.4+). On HTTPS deployments:
+
+1. Open the invite link in Safari.
+2. Follow install instructions (Share → Add to Home Screen).
+3. Open the installed Scanister app from your home screen.
+4. Accept the invite with the code you copied.
+
+**Warning:** Safari and the home-screen app have separate storage, so install first before scanning or accepting invites. Push notifications work only in the installed app. See [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
+
+## Memory limit and target
+
+Scanister is designed to run on a low-resource host with minimal memory usage:
+
+- **Container memory limit:** 256 MiB (set in `docker-compose.yml`)
+- **Target idle RSS:** ≤150 MiB (measured in E0-S1)
+
+Check current memory usage:
+
+```bash
+docker stats scanister-app --no-stream
+```
+
+JVM flags in the Dockerfile cap heap size to stay within the container limit. The app uses SQLite with single-writer PRAGMAs and no background jobs, so idle memory stays low. If you see out-of-memory errors, check that the container limit is set correctly and that no other processes on the host are competing for memory.
+
+## Admin runbook
+
+### First-run setup
+
+On first run, open <http://localhost:24751> (or your public URL). The setup screen prompts you to create the admin account with a passkey. After setup, the app uses the login screen for subsequent visits.
+
+### Create/revoke/rotate invite
+
+Admins create invites through **Settings → Admin → Manage users**. Each invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days). Invitees open the public `/invite/{token}` link and set up their own passkey. Invites can be revoked before use; revocation invalidates the token immediately.
+
+### Recovery link for lost phone
+
+If a member loses their phone and cannot authenticate with their passkey, an admin can generate a single-use recovery link through **Settings → Admin → Manage users → [user] → Generate recovery link**. The link is valid for `AUTH_RECOVERY_TTL_MINUTES` (default 60 minutes) and revokes all old passkeys when used. Recovery tokens are redacted in logs as `/recover/{token}`.
+
+**Admin CLI recovery:** if the only admin loses their phone, run:
+
+```bash
+docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>
+```
+
+This creates a single-use hashed recovery token for the specified admin and prints the link once to stdout (never logged). Same TTL, redaction, and single-use behavior as admin UI recovery links.
+
+### Disable/enable/delete member
+
+Admins can disable, enable, or delete members through **Settings → Admin → Manage users**:
+
+- **Disable:** user cannot log in; existing sessions are invalidated; their data (discoveries, collection, achievements) is retained.
+- **Enable:** re-enables a disabled account.
+- **Delete:** permanently removes the account, sessions, passkeys, push subscriptions, wishlist, and extra photos. Discoveries are kept as "Former member" with title photo/attribution preserved; rarity/points are recomputed; feed shows Former member; achievements rows are deleted.
+
+**Last-admin guard:** the last active admin cannot be disabled or deleted. Promote another member to admin first if needed.
+
+### Merge undo
+
+Merges are reversible. When an admin merges two editions, the earliest effective find stays discoverer/title, all collectors/photos/EANs/finds are kept, and the merge is recorded in visible merge history. **Discoverer bonus rule:** after a merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finders' bonuses in that cluster are suspended while merged. To undo a merge, use **Edition page → Merge history → Undo**. Undo restores the original editions, reassigns finds/photos/EANs to their previous owners, and restores all original discovery bonuses.
+
+### Soft-delete restore
+
+Only admins may soft-delete editions. Deleted editions are marked with `deleted_at` but not hard-deleted; all history (finds, photos, revisions) is retained. Admins can restore deleted editions through **Edition page → Restore** or via the API. Delete never hard-deletes history.
+
+### Backup/restore
+
+See [Backup](#backup) and [Restore](#restore) sections below.
+
+### Account deletion consequences
+
+When a member deletes their own account:
+
+- Discoveries are kept as "Former member" with title photo/attribution preserved.
+- Collection (finds without discovery bonus) is removed.
+- Rarity/points are recomputed for all members.
+- Sessions, passkeys, push subscriptions, wishlist, and extra photos are deleted.
+- Feed shows Former member for their discoveries.
+- Achievements rows are deleted (but feed keeps a snapshot).
+
+### Enable Open Food Facts contributions (optional)
+
+Optional opt-in contributions of missing products to Open Food Facts go through the server with one shared app account (ADR-016). Disabled by default:
+
+1. Create an Open Food Facts app account and set `OPEN_FOOD_FACTS_WRITE_USER_ID` and `OPEN_FOOD_FACTS_WRITE_PASSWORD` in `.env`. Leave either blank to keep contributions disabled (default off).
+2. Optionally set `OPEN_FOOD_FACTS_WRITE_BASE_URL` (default `https://world.openfoodfacts.org`).
+3. Restart the stack (`docker compose up -d app`). The UI action appears only when both credentials are set; missing credentials never break startup.
+
+**⚠️ Staging warning:** verify contributions manually against staging `https://world.openfoodfacts.net` only — **never production**. Contributions are create-only and never overwrite existing OFF products; contributed data (and any consented front photo) becomes public on Open Food Facts under CC BY-SA. Credentials are env-only: never logged, never stored in the database.
+
+## Open Food Facts attribution
+
+Scanister uses [Open Food Facts](https://world.openfoodfacts.org/) product data (ODbL license) and photos (CC BY-SA license). The app sends `app_name` and `app_version` query params to identify the application for attribution. Source attribution is shown per entry in the app with a badge indicating whether the data came from Scanister's own catalogue (`OURS`) or Open Food Facts (`OPEN_FOOD_FACTS`).
+
+Open Food Facts photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown. The 15 requests/min/IP rate limit is respected by caching responses locally on the phone and avoiding retry storms.
+
+Optional member-initiated contributions (planned, Epic 10) go through the server per ADR-016: whitelisted fields only (EAN, brand, product name, size, optional one front photo), one shared app account with env-only credentials, disabled without credentials, create-only (never overwrite existing products), and any consented photo becomes public on Open Food Facts under CC BY-SA. Manual verification uses staging `https://world.openfoodfacts.net` only, never production. See [Enable Open Food Facts contributions](#enable-open-food-facts-contributions-optional).
+
+Consider registering your app with Open Food Facts to get a higher rate limit: [https://wiki.openfoodfacts.org/Application](https://wiki.openfoodfacts.org/Application). Set `OPEN_FOOD_FACTS_APP_NAME` and `OPEN_FOOD_FACTS_APP_VERSION` in `.env` for proper attribution.
+
+## Backup
+
+Use a unique timestamp for each backup. The commands below create a consistent archive of the SQLite database and photos directory, plus an optional secure copy of `.env`. Stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot.
+
+```bash
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="./backups"
+DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # match DATA_DIR in .env
+
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+
+# Stop the app so SQLite checkpoints and produces a consistent snapshot.
+docker compose stop app
+
+# Archive database and photos together.
+tar -czf "$BACKUP_DIR/scanister-$STAMP.tar.gz" -C "$DATA_DIR" .
+
+# Optional: back up .env securely (contains secrets).
+cp -p .env "$BACKUP_DIR/scanister-env-$STAMP.env"
+chmod 600 "$BACKUP_DIR/scanister-env-$STAMP.env"
+
+# Restart the app.
+docker compose start app
+```
+
+**Alternative online backup:** if `sqlite3` is available in the container, you can use SQLite's `.backup` command or `VACUUM INTO` to create a consistent snapshot without stopping the app:
+
+```bash
+docker compose exec -T app sqlite3 /data/scanister.db ".backup '/tmp/scanister-backup.db'"
+docker compose cp app:/tmp/scanister-backup.db "$BACKUP_DIR/scanister-db-$STAMP.db"
+tar -czf "$BACKUP_DIR/scanister-photos-$STAMP.tar.gz" -C "$DATA_DIR/photos" .
+```
+
+Validate the artifacts before relying on them:
+
+```bash
+ls -lh "$BACKUP_DIR"
+tar -tzf "$BACKUP_DIR/scanister-$STAMP.tar.gz" | head
+```
+
+Keep backups somewhere other than the host's Docker volume, verify that the `tar` listing succeeds, and protect the `.env` copy because it contains your secrets. The backup includes both the database and photos; `.env` is separate and optional but recommended.
+
+## Restore
+
+Restoring overwrites the target SQLite database and extracts files into `DATA_DIR`. Take a backup of the target first if it contains anything you need, and use a fresh checkout/host when recovering from a disaster.
+
+1. **Prepare the target:**
+
+   ```bash
+   STAMP="replace-with-your-backup-timestamp"
+   BACKUP_DIR="./backups"
+   DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # match DATA_DIR in .env
+
+   # Recreate or restore configuration first; adjust DATA_DIR/HOST_PORT for this host
+   # if needed, and never commit .env.
+   cp "$BACKUP_DIR/scanister-env-$STAMP.env" .env
+   chmod 600 .env
+
+   # Stop anything that could write while restoring.
+   docker compose stop app 2>/dev/null || true
+   ```
+
+2. **Restore database and photos:**
+
+   ```bash
+   mkdir -p "$DATA_DIR"
+   tar -xzf "$BACKUP_DIR/scanister-$STAMP.tar.gz" -C "$DATA_DIR"
+   ```
+
+   Extract as the same host UID/GID configured by `SCANISTER_UID`/`SCANISTER_GID` (or fix ownership afterward) so the app can read and write the data directory.
+
+3. **Start and verify:**
+
+   ```bash
+   docker compose up -d --build
+   docker compose ps
+   curl -fsS http://localhost:24751/health
+   # => {"status":"ok","database":{"status":"ok"}}
+   ```
+
+   Confirm the restored metadata and files by logging in with an account from the backup. Check that a known photo loads and database counts match expectations:
+
+   ```bash
+   docker compose exec -T app sqlite3 /data/scanister.db "SELECT COUNT(*) FROM editions;"
+   find "$DATA_DIR/photos" -name '*.jpg' | wc -l
+   ```
+
+   **Test restore verification (story E1-S10):** test the restore into a temp directory/container and compare a known row/photo hash to ensure the backup is valid. If the restored database has no accounts yet (for example a backup taken before first-run setup), opening the web UI will prompt for admin setup instead of login.
+
+   Open the web UI, scan a can, check photos, and inspect `docker compose logs -f app` for errors. If the backup came from an older app version, Flyway applies any newer migrations when the app starts; if a restore fails, fix the cause and re-run the restore steps from a clean database/volume rather than editing migration tables by hand.
+
+## Upgrade
+
+Upgrades are forward-only; Flyway applies new SQL migrations automatically when the new app image starts. Always take a pre-upgrade backup so you can roll back by restoring it. Run a single instance only; do not run multiple app containers against the same database.
+
+1. **Back up first:** run the [Backup](#backup) steps and verify the archive listing.
+
+2. **Fetch the new version:** update the checkout or check out the release tag:
+
+   ```bash
+   git pull --ff-only
+   # or: git checkout <release-tag>
+   ```
+
+3. **Update configuration:** compare `.env.example` with your `.env` and add any new variables while preserving your existing secrets and host settings. `.env` is local only and must stay ignored by git.
+
+4. **Rebuild and start:**
+
+   ```bash
+   docker compose up -d --build
+   docker compose ps
+   ```
+
+   The app runs pending Flyway migrations, and restarts with the rebuilt frontend and backend.
+
+5. **Verify:**
+
+   ```bash
+   curl -fsS http://localhost:24751/health
+   docker compose logs --tail=100 app
+   ```
+
+   Check `/health` returns `{"status":"ok","database":{"status":"ok"}}`, the UI loads, and a can scans successfully. If migrations fail, check the logs for SQL errors; Flyway will not retry failed migrations automatically, so fix the cause and re-run the upgrade from a clean backup if needed.

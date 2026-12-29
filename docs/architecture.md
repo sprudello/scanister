@@ -1,0 +1,713 @@
+# Architecture and reference
+
+Architecture, data model, API reference, non-functional requirements, and assumptions. The plan and progress live in [`IMPLEMENTATION.md`](../IMPLEMENTATION.md). Read it before doing anything. When documents disagree, `IMPLEMENTATION.md` wins on *progress* and [`AGENTS.md`](../AGENTS.md) wins on *how to work*. Completed epics and milestones are in [`implementation-archive.md`](implementation-archive.md); open it only when you need the history of finished work.
+
+## Project summary
+
+Scanister is a web app for a group of friends who collect drink cans, like spotting licence plates: you have found a can or you have not. No trading. Scan the EAN on a can, pick the edition, and it's in your collection. Brand → flavour → edition hierarchy; special editions often share the EAN of the normal can, so an EAN usually finds only the flavour; some editions have their own EAN. A flavour can have several EANs (size, country). Everybody on the server is one group and sees everybody else; no friend requests. Most users have iPhones and install the web app on the home screen. Host load is the top rule: scanning, photo resizing, search and Open Food Facts lookups run on the phone; the server stores only small data and photos; no background work while nobody uses it; no websockets or polling; single container with SQLite and photos; memory limit/target.
+
+---
+
+## 1. Overview
+
+### Purpose
+
+Scanister lets a small group of friends track which drink can editions they have found, discover new editions together, and compete on points and achievements. The app is offline-first: the phone keeps a full catalogue copy and queues actions when offline, syncing exactly once when back online.
+
+### Target users
+
+- A small group of friends (5–20 people) who collect drink cans.
+- Most users have iPhones and install the web app on the home screen as a PWA.
+
+### Goals
+
+- Scan EANs with the phone camera or manual entry; look up products locally first, then Open Food Facts directly from the phone.
+- Build a shared catalogue of brands, flavours, editions, and EANs with typo corrections, merges, and revision history.
+- Track who found what (discoverer = earliest effective find with photo), where (optional place text + country), and award points/rarity based on how rare an edition is in the group.
+- Award achievements (50 data-driven definitions, 11 secret) and show a feed of discoveries, new entries, and achievements.
+- Run offline-first: catalogue delta sync, outbox with client UUID idempotency, effective time clamp against wrong clocks.
+- Keep host load minimal: single container, SQLite, no background jobs, no websockets or polling; memory limit 256 MiB, target idle RSS ≤150 MiB.
+- Invite-only accounts with passkeys only (no passwords/TOTP); admin recovery links for lost phones.
+
+### Product feature set
+
+See [`docs/features.md`](features.md) for detailed behavior. High-level features:
+
+- **Catalogue:** brand → flavour → edition hierarchy; EANs map to flavours or editions; known editions can exist without owner (grey placeholder).
+- **Scanning:** camera scanner (ZXing WASM local), manual EAN entry, search fallback; lookup order local EAN first then Open Food Facts v3 direct from phone. Planned optional feature (Epic 10): opt-in contributions of missing products to Open Food Facts through the server per ADR-016 (whitelisted fields only, disabled without credentials, never overwrite).
+- **Editions and finds:** discoverer = earliest effective find with photo; others add own photos; place optional free text + ISO country, no GPS.
+- **Duplicates, corrections, merges:** similar-name warning while typing; merges keep all data, reversible undo, visible merge history; typo corrections with revision history; permissions: any member may correct/merge/undo, admin-only delete.
+- **Offline and sync:** phone keeps catalogue copy (IndexedDB), delta sync cursor, search on phone offline; offline outbox for scans/photos/new entries with client UUID idempotency exactly-once; effective time clamp against wrong clock; pending items always visible.
+- **Catalogue browse:** brand → flavour → edition with progress "34 of 52"; one search field (typo-tolerant, on-device/offline); filters/sort; wish list; compare collections.
+- **Points and ranking:** rarity 1–5 + fixed 10-point discoverer bonus; score = sum current rarity of owned canonical editions + discoverer bonuses (ADR-011 merge exception); ranking tie-break points desc, discoveries desc, account created earliest, user id.
+- **Achievements:** 50 data-driven definitions in [`docs/achievements.md`](achievements.md), 11 secret hidden until earned, bronze/silver/gold, rules data not code, evaluated synchronously on mutations and on read, earned rows never revoked on merge/undo.
+- **Feed and push:** feed events (new discoveries, new collection entries, achievements, first-place takeover); endpoint pagination, no websocket/polling; push opt-in off by default per category, iOS home-screen only, permission after tap, bundled with 15-min cooldown aggregating on next mutation, generic payload, 404/410 pruning.
+- **Wrapped:** completed year swipeable cards: cans owned, discoveries, rarest can, favourite brand, best place, achievements earned, rank in group; computed lazily into immutable `wrapped_snapshots` on first request after year ends, no background job.
+- **Accounts and privacy:** invite-only, admin invite single-use hashed token 7d default; first-run admin; passkeys only (no passwords/TOTP), registration/login/management, admin recovery link single-use short TTL revokes old passkeys; sessions cookie; roles ADMIN/MEMBER; member self-delete policy (discoveries kept as Former member); admin disable/enable/delete, last-admin guard.
+
+---
+
+## 2. Components
+
+| Component | Responsibility |
+|---|---|
+| **Phone browser/PWA** | Camera scanning (ZXing WASM), photo resizing/compression, on-device search (IndexedDB catalogue copy), Open Food Facts lookups (direct from phone), offline outbox, delta sync, WebAuthn passkeys, Web Push subscriptions. |
+| **App container (Spring Boot)** | Serve API + embedded React SPA + photos; SQLite database; validate uploads (type, size, dimensions, no location metadata); enforce permissions; compute rarity/points/achievements; generate feed events; send push notifications; serve `/health`. |
+| **SQLite file** | Single-writer database storing all metadata: users, sessions, passkeys, invites, recovery tokens, brands, flavours, editions, EANs, content revisions, edition merges, photos metadata, finds, wishlist items, push subscriptions, notification preferences, achievements, user achievements, feed events, client mutations, sync changes, wrapped snapshots. |
+| **Photos volume** | Host directory storing full-size and preview images; private to logged-in users; never trusted by filename. |
+| **Reverse proxy** | Terminate HTTPS; forward requests to the app host port 24751 (container 8080); pass `Host` and `X-Forwarded-Proto` headers. |
+| **Push services (Apple/Google/Mozilla)** | Deliver Web Push notifications to iOS home-screen apps; Scanister sends generic payloads with event type and id. |
+
+**No other services.** Single container, no database container, no background workers, no message queues.
+
+---
+
+## 3. Communication diagram
+
+```mermaid
+graph LR
+    Phone[Phone/PWA] -->|HTTPS/JSON| App[App container :8080 (host :24751)]
+    Phone -->|Direct HTTPS| OFF[Open Food Facts API]
+    App -->|Opt-in contributions only (ADR-016)| OFF
+    App --> SQLite[(SQLite file)]
+    App --> Photos[/Photos volume/]
+    App -->|Web Push| PushServices[Push services]
+    Proxy[Reverse proxy] -->|HTTP| App
+    
+    style Phone fill:#141C30,stroke:#F5A623,color:#fff
+    style App fill:#1F2A47,stroke:#F5A623,color:#fff
+    style OFF fill:#1F2A47,stroke:#A0AEC0,color:#fff
+    style SQLite fill:#1F2A47,stroke:#A0AEC0,color:#fff
+    style Photos fill:#1F2A47,stroke:#A0AEC0,color:#fff
+    style PushServices fill:#1F2A47,stroke:#A0AEC0,color:#fff
+    style Proxy fill:#1F2A47,stroke:#A0AEC0,color:#fff
+```
+
+**Key points:**
+
+- Phone calls Open Food Facts **directly** for normal lookups; the app server never calls OFF for lookups. The only exception: optional member-initiated contributions are proxied through the server per ADR-016 (whitelisted fields only, env-only credentials, disabled without credentials, never overwrite existing products).
+- No websockets or polling; all communication is request/response.
+- Mutations trigger synchronous evaluation (rarity, achievements) and push notifications.
+- Reverse proxy terminates HTTPS and forwards to the app host port 24751 (container port 8080).
+
+---
+
+## 4. Request/response principles
+
+- **No background jobs:** all work happens synchronously during request handling or on the phone.
+- **No websockets or polling:** client initiates all requests; server never pushes data except Web Push notifications (opt-in, bundled with cooldown).
+- **Mutations trigger evaluation:** when a find is created, rarity/points are recomputed immediately; achievements are evaluated synchronously; feed events are generated; push notifications are sent if enabled and cooldown has passed.
+- **Idempotency:** offline outbox uses client UUID idempotency keys; server deduplicates by key to ensure exactly-once processing.
+
+---
+
+## 5. Tech stack
+
+| Technology | Version | Reason |
+|---|---|---|
+| Java | 25 (Temurin) | Long-term support, modern language features, Spring Boot compatibility. |
+| Maven | 3.9+ | Build tool; wrapper (`mvnw`) ensures consistent builds. |
+| Spring Boot | 4.2.1 | Web framework; embedded server simplifies deployment; Flyway integration for migrations. |
+| SQLite | 3.x | Single-file database; no separate DB container; single-writer PRAGMAs enforce consistency. |
+| JDBC | — | Direct SQL access; no JPA/Hibernate to keep memory footprint small and queries explicit. |
+| Flyway | 10+ | Database migrations; versioned SQL scripts applied automatically on startup. |
+| React | 19 | UI framework; functional components, hooks, concurrent rendering. |
+| Vite | 6+ | Build tool; fast dev server, optimized production builds. |
+| TypeScript | 5.x | Type safety; strict mode enabled. |
+| Tailwind CSS | 4 | Utility-first CSS; design tokens in `@theme` for consistent theming. |
+| Vitest | 2+ | Test runner; fast, Vite-native, compatible with Jest API. |
+| ESLint | 9+ | Linting; enforces code style and catches bugs. |
+| Prettier | 3+ | Code formatting; consistent style across the codebase. |
+| ZXing WASM | — | Barcode scanning in the browser; served locally from app origin, lazy loaded. |
+| WebAuthn | — | Passkey authentication; no passwords/TOTP; Face ID/Touch ID/security keys. |
+| Web Push | — | Push notifications for iOS home-screen apps; opt-in per category, bundled with cooldown. |
+| Docker Compose | v2 | Single-container deployment; port 24751 exposed to host. |
+
+---
+
+## 6. Data model
+
+All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are stored as `TEXT`. Booleans are `INTEGER` (0/1). Foreign keys enforce referential integrity. **IMPLEMENTATION.md section 4 and Flyway migrations are authoritative if anything differs.**
+
+### users
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| display_name | TEXT | Unique, case-insensitive |
+| role | TEXT | `ADMIN` or `MEMBER` |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| disabled_at | TEXT | Nullable; set when admin disables account |
+| deleted_at | TEXT | Nullable; set when member self-deletes or admin deletes account |
+
+### user_sessions
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| user_id | TEXT | Foreign key to `users.id` |
+| token_hash | TEXT | SHA-256 hash of session token; unique |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| expires_at | TEXT | ISO-8601 UTC timestamp; TTL from `AUTH_SESSION_TTL_HOURS` |
+
+**Note:** Session tokens are stored in HttpOnly SameSite=Lax cookies.
+
+### passkeys
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| user_id | TEXT | Foreign key to `users.id` |
+| credential_id | TEXT | Unique WebAuthn credential ID (base64url) |
+| public_key | TEXT | Base64-encoded public key |
+| algorithm | TEXT | Signature algorithm (e.g. ES256) |
+| label | TEXT | User-friendly name for the passkey |
+| sign_count | INTEGER | Signature counter for replay protection |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| last_used_at | TEXT | Nullable; updated on successful authentication |
+
+### webauthn_challenges
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| user_id | TEXT | Foreign key to `users.id`; nullable for registration |
+| invite_id | TEXT | Nullable; foreign key to `user_invites.id` when challenge is for invite acceptance |
+| recovery_id | TEXT | Nullable; foreign key to `recovery_tokens.id` when challenge is for account recovery |
+| challenge_hash | TEXT | SHA-256 hash of WebAuthn challenge (never store raw challenge) |
+| kind | TEXT | `REGISTRATION` or `AUTHENTICATION` |
+| consumed_at | TEXT | Nullable; set when challenge is used |
+| attempts | INTEGER | Number of verification attempts (default 0) |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| expires_at | TEXT | ISO-8601 UTC timestamp; short TTL (5 minutes) |
+
+### user_invites
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| token_hash | TEXT | SHA-256 hash of invite token (never store raw token) |
+| created_by | TEXT | Foreign key to `users.id` (admin who created invite) |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| expires_at | TEXT | ISO-8601 UTC timestamp; TTL from `AUTH_INVITE_TTL_HOURS` |
+| used_at | TEXT | Nullable; set when invitee accepts invite |
+| revoked_at | TEXT | Nullable; set when admin revokes invite |
+
+### recovery_tokens
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| user_id | TEXT | Foreign key to `users.id` |
+| token_hash | TEXT | SHA-256 hash of recovery token |
+| created_by | TEXT | Foreign key to `users.id` (admin who generated link) |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| expires_at | TEXT | ISO-8601 UTC timestamp; TTL from `AUTH_RECOVERY_TTL_MINUTES` |
+| used_at | TEXT | Nullable; set when recovery link is used |
+
+### brands
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| name | TEXT | Display name |
+| normalized_name | TEXT | Lowercase, trimmed for duplicate detection; exact normalized duplicates rejected |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| created_by | TEXT | Foreign key to `users.id` |
+| deleted_at | TEXT | Nullable; set when admin soft-deletes (admin-only) |
+| deleted_by | TEXT | Nullable; foreign key to `users.id` who deleted |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| updated_at | TEXT | ISO-8601 UTC timestamp |
+
+### flavours
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| brand_id | TEXT | Foreign key to `brands.id` |
+| name | TEXT | Display name; multiple flavours can have same name under different brands |
+| normalized_name | TEXT | Lowercase, trimmed for duplicate detection within brand; exact normalized duplicates rejected |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| created_by | TEXT | Foreign key to `users.id` |
+| deleted_at | TEXT | Nullable; set when admin soft-deletes (admin-only) |
+| deleted_by | TEXT | Nullable; foreign key to `users.id` who deleted |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| updated_at | TEXT | ISO-8601 UTC timestamp |
+
+### editions
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| flavour_id | TEXT | Foreign key to `flavours.id` |
+| name | TEXT | Display name; multiple editions can have same name under different flavours |
+| normalized_name | TEXT | Lowercase, trimmed for duplicate detection within flavour; exact normalized duplicates rejected |
+| merged_into_id | TEXT | Nullable; foreign key to `editions.id` when this edition was merged into another |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| created_by | TEXT | Foreign key to `users.id` |
+| deleted_at | TEXT | Nullable; set when admin soft-deletes (admin-only) |
+| deleted_by | TEXT | Nullable; foreign key to `users.id` who deleted |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| updated_at | TEXT | ISO-8601 UTC timestamp |
+
+### eans
+
+| Column | Type | Notes |
+|---|---|---|
+| code | TEXT | Primary key; EAN string (e.g. "4006381333931") |
+| flavour_id | TEXT | Foreign key to `flavours.id`; nullable if EAN maps directly to edition |
+| edition_id | TEXT | Foreign key to `editions.id`; nullable if EAN maps to flavour |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| created_by | TEXT | Foreign key to `users.id` |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+
+**Constraint:** exactly one of `flavour_id` or `edition_id` must be set.
+
+### content_revisions
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| entity_type | TEXT | `BRAND`, `FLAVOUR`, `EDITION` |
+| entity_id | TEXT | Foreign key to the entity being revised |
+| field_name | TEXT | Field that was changed (e.g. `name`) |
+| old_value | TEXT | Previous value |
+| new_value | TEXT | New value |
+| changed_by | TEXT | Foreign key to `users.id` |
+| changed_at | TEXT | ISO-8601 UTC timestamp |
+
+### edition_merges
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| source_edition_id | TEXT | Foreign key to `editions.id` (the edition being merged away) |
+| target_edition_id | TEXT | Foreign key to `editions.id` (the edition that survives) |
+| merged_by | TEXT | Foreign key to `users.id` |
+| merged_at | TEXT | ISO-8601 UTC timestamp |
+| undone_at | TEXT | Nullable; set when merge is reversed |
+
+### photos
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| edition_id | TEXT | Foreign key to `editions.id` |
+| user_id | TEXT | Foreign key to `users.id` (uploader) |
+| find_id | TEXT | Nullable; foreign key to `finds.id` when photo is attached to a specific find |
+| file_key | TEXT | Random UUID filename on disk; never trust client filename |
+| preview_key | TEXT | Random UUID filename for preview thumbnail |
+| bytes | INTEGER | File size in bytes (JPEG only, max PHOTO_MAX_BYTES) |
+| preview_bytes | INTEGER | Preview thumbnail size in bytes (max PHOTO_PREVIEW_MAX_BYTES) |
+| width | INTEGER | Image width in pixels (max PHOTO_MAX_DIMENSION) |
+| height | INTEGER | Image height in pixels (max PHOTO_MAX_DIMENSION) |
+| is_title_photo | INTEGER (0/1) | 1 if this is the discoverer's first photo (title photo for edition) |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+| deleted_at | TEXT | Nullable; set when photo is soft-deleted |
+
+**Note:** Open Food Facts photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown. JPEG only; limits enforced by PHOTO_MAX_BYTES, PHOTO_PREVIEW_MAX_BYTES, and PHOTO_MAX_DIMENSION.
+
+### finds
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| edition_id | TEXT | Foreign key to `editions.id` |
+| user_id | TEXT | Foreign key to `users.id` |
+| photo_id | TEXT | Nullable; foreign key to `photos.id` for the primary photo of this find |
+| client_found_at | TEXT | ISO-8601 UTC timestamp from phone (may be wrong clock) |
+| effective_found_at | TEXT | ISO-8601 UTC timestamp clamped against server time |
+| received_at | TEXT | ISO-8601 UTC timestamp (server time when mutation arrived) |
+| place_text | TEXT | Nullable; optional free text (e.g. "Berlin, Germany") |
+| place_country | TEXT | Nullable; ISO 3166-1 alpha-2 country code (e.g. "DE") |
+| discovery_bonus | INTEGER | Default 0; set to 10 when this find awarded the discoverer bonus (earliest effective find with photo). On merge only earliest effective find in canonical cluster keeps it; other cluster bonuses suspended while merged. Undo restores all original bonuses. Account deletion removes from active ranking. |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+
+**Unique constraint:** active finds (`edition_id`, `user_id`) — one active find per user per edition. Idempotency is handled by `client_mutations` table, not stored in finds.
+
+**Effective time clamp:** `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS, received_at)`.
+
+### wishlist_items
+
+| Column | Type | Notes |
+|---|---|---|
+| user_id | TEXT | Foreign key to `users.id`; composite primary key with edition_id |
+| edition_id | TEXT | Foreign key to `editions.id`; composite primary key with user_id |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+
+**Primary key:** (`user_id`, `edition_id`).
+
+### push_subscriptions
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| user_id | TEXT | Foreign key to `users.id` |
+| endpoint | TEXT | Unique Web Push endpoint URL |
+| p256dh | TEXT | Base64-encoded P-256 DH public key |
+| auth | TEXT | Base64-encoded auth secret |
+| failure_count | INTEGER | Number of consecutive failures (default 0); reset on success |
+| disabled_at | TEXT | Nullable; set when subscription is pruned after too many failures |
+| last_success_at | TEXT | Nullable; updated on successful push delivery |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+
+### notification_preferences
+
+| Column | Type | Notes |
+|---|---|---|
+| user_id | TEXT | Foreign key to `users.id`; primary key |
+| discoveries | INTEGER (0/1) | Default 0 (opt-in off) |
+| finds | INTEGER (0/1) | Default 0 |
+| achievements | INTEGER (0/1) | Default 0 |
+| ranking | INTEGER (0/1) | Default 0 |
+| updated_at | TEXT | ISO-8601 UTC timestamp |
+
+### achievements
+
+| Column | Type | Notes |
+|---|---|---|
+| code | TEXT | Primary key; unique identifier (e.g. `first-discovery`) |
+| name | TEXT | Display name |
+| description | TEXT | Description shown in UI |
+| icon | TEXT | Icon identifier or path |
+| tier | TEXT | `BRONZE`, `SILVER`, `GOLD` |
+| secret | INTEGER (0/1) | 1 if secret (hidden until earned) |
+| rule_type | TEXT | Rule type (e.g. `count`, `streak`) |
+| rule_config | TEXT | JSON data defining the rule (e.g. `{"target": 1}`) |
+| active | INTEGER (0/1) | 1 if achievement is active; inactive achievements are not evaluated |
+| sort_order | INTEGER | Display order in UI |
+
+### user_achievements
+
+| Column | Type | Notes |
+|---|---|---|
+| user_id | TEXT | Foreign key to `users.id`; composite primary key with achievement_code |
+| achievement_code | TEXT | Foreign key to `achievements.code`; composite primary key with user_id |
+| earned_at | TEXT | ISO-8601 UTC timestamp |
+| trigger_event_id | TEXT | Nullable; foreign key to `feed_events.id` that triggered the achievement |
+
+**Primary key:** (`user_id`, `achievement_code`). Earned rows are never revoked on merge/undo.
+
+### feed_events
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| type | TEXT | `DISCOVERY`, `FIND`, `ACHIEVEMENT`, or `FIRST_PLACE_TAKEOVER` |
+| actor_user_id | TEXT | Nullable; foreign key to `users.id` (actor); null when Former member |
+| actor_name_snapshot | TEXT | Snapshot of actor's display name at event time |
+| edition_id | TEXT | Nullable; foreign key to `editions.id` |
+| edition_name_snapshot | TEXT | Snapshot of edition name at event time |
+| meta_json | TEXT | JSON payload with event details (e.g. achievement tier, points) |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+
+### client_mutations
+
+| Column | Type | Notes |
+|---|---|---|
+| user_id | TEXT | Foreign key to `users.id`; composite primary key with client_mutation_id |
+| client_mutation_id | TEXT | Client UUID idempotency key; composite primary key with user_id |
+| result_json | TEXT | JSON payload with mutation result (null if not yet processed) |
+| created_at | TEXT | ISO-8601 UTC timestamp (server time when mutation arrived) |
+
+**Primary key:** (`user_id`, `client_mutation_id`). This is the outer idempotency layer; server deduplicates by this key to ensure exactly-once processing.
+
+### sync_changes
+
+| Column | Type | Notes |
+|---|---|---|
+| seq | INTEGER | Primary key autoincrement; delta sync cursor |
+| entity_type | TEXT | `BRAND`, `FLAVOUR`, `EDITION`, `EAN` |
+| entity_id | TEXT | Foreign key to the entity |
+| changed_at | TEXT | ISO-8601 UTC timestamp |
+
+### wrapped_snapshots
+
+| Column | Type | Notes |
+|---|---|---|
+| user_id | TEXT | Foreign key to `users.id`; composite primary key with year |
+| year | INTEGER | Year (e.g. 2026); composite primary key with user_id |
+| payload_json | TEXT | JSON payload with Wrapped stats (cans owned, discoveries, rarest can, etc.) |
+| created_at | TEXT | ISO-8601 UTC timestamp; computed lazily on first request after year ends |
+
+**Primary key:** (`user_id`, `year`). Immutable once created. Year boundaries computed in group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`); timestamps stored as UTC instants.
+
+### app_metadata
+
+| Column | Type | Notes |
+|---|---|---|
+| key | TEXT | Primary key (e.g. `schema_version`, `last_sync_cursor`) |
+| value | TEXT | JSON or string value |
+| updated_at | TEXT | ISO-8601 UTC timestamp |
+
+**Note:** For optional OFF contributions (ADR-016), `app_metadata` may hold `off_app_uuid_salt`: a random install salt used to derive the per-member `app_uuid` via HMAC-SHA256 over the user id (or a random per-member UUID is stored instead). No new table required unless the implementation chooses; OFF write credentials live only in `.env`, never here.
+
+---
+
+## 7. API summary
+
+All endpoints return JSON. Error responses use the shape `{"error":{"code":"...","message":"..."}}`. Public endpoints are marked with 🔓; all others require a session cookie or passkey authentication.
+
+### Auth
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/auth/status` | 🔓 Returns `{authenticated: boolean, user?: {...}}` |
+| POST | `/api/auth/setup` | 🔓 First-run admin setup; creates first admin with passkey |
+| POST | `/api/auth/passkeys/options` | 🔓 Generate WebAuthn registration/authentication options |
+| POST | `/api/auth/passkeys/complete` | 🔓 Complete WebAuthn registration/authentication |
+| POST | `/api/auth/logout` | Revoke current session |
+| GET | `/api/auth/me` | Get current user profile |
+
+### Account
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/account` | Get own account details |
+| PATCH | `/api/account` | Update own account (display_name, notification preferences) |
+| DELETE | `/api/account` | Self-delete account (discoveries kept as Former member) |
+| GET | `/api/account/passkeys` | List own passkeys |
+| POST | `/api/account/passkeys/options` | Generate WebAuthn registration options for new passkey |
+| POST | `/api/account/passkeys/complete` | Complete WebAuthn registration for new passkey |
+| PATCH | `/api/account/passkeys/{id}` | Rename passkey label |
+| DELETE | `/api/account/passkeys/{id}` | Delete a passkey |
+
+### Admin
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/admin/users` | List all users |
+| POST | `/api/admin/users/invites` | Create invite (returns token) |
+| DELETE | `/api/admin/users/{id}/invite` | Revoke user's pending invite |
+| POST | `/api/admin/users/{id}/recovery` | Generate recovery link for user (returns token) |
+| PUT | `/api/admin/users/{id}` | Update user (`{disabled: boolean, role: "ADMIN"|"MEMBER"}`) |
+| DELETE | `/api/admin/users/{id}` | Delete user permanently |
+| POST | `/api/admin/editions/{id}/delete` | Soft-delete edition (admin only) |
+| POST | `/api/admin/editions/{id}/restore` | Restore soft-deleted edition (admin only) |
+
+### Catalogue
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/catalog/brands` | List all brands with edition counts |
+| GET | `/api/catalog/brands/{id}` | Get brand details with flavours |
+| POST | `/api/catalog/brands` | Create brand (any member) |
+| PATCH | `/api/catalog/brands/{id}` | Correct brand name (creates content revision) |
+| GET | `/api/catalog/flavours/{id}` | Get flavour details with editions |
+| POST | `/api/catalog/flavours` | Create flavour (any member) |
+| PATCH | `/api/catalog/flavours/{id}` | Correct flavour name (creates content revision) |
+| GET | `/api/catalog/editions/{id}` | Get edition details (photo, discoverer, owners, places, points) |
+| POST | `/api/catalog/editions` | Create edition (any member) |
+| PATCH | `/api/catalog/editions/{id}` | Correct edition name (creates content revision) |
+| GET | `/api/catalog/editions/{id}/revisions` | Get revision history for edition |
+| POST | `/api/catalog/editions/{id}/merge` | Merge two editions (any member; reversible) |
+| POST | `/api/catalog/merges/{mergeId}/undo` | Undo a merge (any member) |
+| GET | `/api/catalog/merges` | List merge history |
+
+### EANs
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/eans/{code}` | Look up EAN; returns flavour or edition |
+| POST | `/api/eans` | Create EAN mapping (any member); conflict returns existing target |
+
+### Open Food Facts contribution (optional)
+
+Optional, opt-in contributions of missing products to Open Food Facts through the server (ADR-016). Disabled by default; enabled only when `OPEN_FOOD_FACTS_WRITE_USER_ID` and `OPEN_FOOD_FACTS_WRITE_PASSWORD` are set. Both endpoints require authentication.
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/catalog/editions/{id}/off-contribution` | Returns `{enabled, eligible, reason}` (eligibility / already-exists / disabled) |
+| POST | `/api/catalog/editions/{id}/off-contribution` | Body `{size, includePhoto, photoId?, photoConsent?}`; returns status `sent` / `already-exists` / `failed` / `disabled`; create-only, never overwrites existing OFF data |
+
+### Photos
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| POST | `/api/photos` | Upload photo (multipart/form-data); validates type, size, dimensions, no location metadata |
+| GET | `/api/photos/{id}` | Get full-size photo (authenticated only) |
+| GET | `/api/photos/{id}/preview` | Get preview thumbnail (authenticated only) |
+
+### Collections / finds
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| POST | `/api/finds` | Create find (edition_id, client_found_at, place_text?, place_country?) |
+| GET | `/api/collections/me` | Get own collection (editions I own) |
+| GET | `/api/collections/{userId}` | Get user's collection |
+
+### Sync
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/sync/catalog?cursor=<cursor>` | Delta sync catalogue changes since cursor |
+| POST | `/api/sync/mutations` | Submit offline outbox mutations (client UUID idempotency) |
+
+### Wish list
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/wishlist` | Get own wish list |
+| PUT | `/api/wishlist/{editionId}` | Add edition to wish list |
+| DELETE | `/api/wishlist/{editionId}` | Remove edition from wish list |
+
+### Search
+
+**No server search endpoint.** Search is client-side only, running against the local IndexedDB catalogue copy.
+
+### Points / ranking
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/points/me` | Get own points and rank |
+| GET | `/api/ranking` | Get group ranking (all active members) |
+
+### Achievements
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/achievements` | List all achievements (secret ones hidden until earned) |
+| GET | `/api/achievements/me` | Get own earned achievements |
+
+### Feed
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/feed?before=<cursor>&limit=20` | Get feed events (paginated) |
+
+### Push
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/push/preferences` | Get notification preferences |
+| PATCH | `/api/push/preferences` | Update notification preferences |
+| POST | `/api/push/subscriptions` | Register push subscription (endpoint, keys) |
+| DELETE | `/api/push/subscriptions/{id}` | Unregister push subscription |
+| POST | `/api/push/test` | Send test push notification |
+
+### Wrapped
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/api/wrapped/years` | List completed years with Wrapped snapshots |
+| GET | `/api/wrapped/{year}` | Get Wrapped snapshot for year (computed lazily on first request) |
+
+### Health
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/health` | 🔓 Returns `{"status":"ok","database":{"status":"ok"}}` or 503 degraded |
+
+### Invite (public)
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/invite/{token}` | 🔓 Public invite page; returns invite details or error if expired/revoked |
+| POST | `/invite/{token}/accept` | 🔓 Accept invite; creates account with passkey |
+
+### Recovery (public)
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| GET | `/recover/{token}` | 🔓 Public recovery page; returns user details or error if expired/used |
+| POST | `/recover/{token}/complete` | 🔓 Complete recovery; revokes old passkeys, allows new passkey registration |
+
+---
+
+## 8. Non-functional requirements
+
+### Security
+
+- **Passkeys only:** no passwords or TOTP; WebAuthn for all authentication. Passkey RP ID/domain must be final before friends register (changing it invalidates passkeys).
+- **Invite-only accounts:** admin creates single-use hashed invite tokens (7d default TTL).
+- **Recovery links:** admin-generated, single-use, short TTL (60min default), revokes old passkeys when used. Admin CLI command `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` prints link once to stdout and never logs it.
+- **Sessions:** HttpOnly `SameSite=Lax` cookies (`Secure` for HTTPS; configurable behind trusted proxies).
+- **Rate limiting:** failed login attempts rate-limited per client (`AUTH_RATE_LIMIT_MAX_FAILURES` per `AUTH_RATE_LIMIT_WINDOW_SECONDS`).
+- **Upload validation:** type, size, dimensions, no location metadata; never trust filenames from clients.
+- **SQLite single-writer PRAGMAs:** enforce consistency; no public photo endpoints (photos served only to authenticated users).
+- **Redact tokens in logs:** `/invite/{token}` and `/recover/{token}` paths redacted as `/invite/{token}` and `/recover/{token}`.
+- **CSRF protection:** SameSite cookies; reverse proxy must pass Host/X-Forwarded-Proto headers.
+
+### Performance / host load
+
+- **Single container:** no database container, no background workers, no message queues.
+- **Memory limit:** 256 MiB container limit (set in `docker-compose.yml`); target idle RSS ≤150 MiB (measured in E0-S1).
+- **No background jobs:** all work happens synchronously during request handling or on the phone.
+- **No websockets or polling:** client initiates all requests; server never pushes data except Web Push notifications (opt-in, bundled with cooldown).
+- **SQLite single-writer:** no concurrent writes; reads are fast for small datasets (5–20 users).
+
+### Offline
+
+- **Catalogue delta sync:** phone keeps full catalogue copy in IndexedDB; delta cursor requests only changes since last sync.
+- **Outbox with client UUID idempotency:** offline actions queued with idempotency keys; server deduplicates by key to ensure exactly-once processing.
+- **Effective time clamp:** `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS, received_at)` handles wrong clocks on phones.
+- **Pending items always visible:** offline actions not yet synced shown in UI with "Waiting to sync" badge.
+
+### Compatibility
+
+- **iOS Safari 16.4+:** PWA installable on home screen; WebAuthn passkeys (Face ID/Touch ID); Web Push notifications.
+- **Home-screen PWA only:** push works only in installed app, not in Safari.
+- **Desktop:** centred phone-width column (max ~480px) on navy background; mobile-first layout preserved.
+
+### Logging
+
+- **ECS JSON:** console logs are ECS JSON (`logging.structured.format.console=ecs`).
+- **Request logs:** include method, path, status, duration, and `correlation_id` (from `X-Correlation-ID`/MDC).
+- **Redact tokens:** public invite/recovery token paths redacted as `/invite/{token}` and `/recover/{token}`.
+- **Never log secrets:** passwords, passkey assertions, recovery tokens, invite tokens never logged. OFF contribution app account credentials are env-only and never logged or stored in the DB.
+
+### Error shape
+
+All error responses use the JSON shape:
+
+```json
+{
+  "error": {
+    "code": "EDITION_NOT_FOUND",
+    "message": "Edition with id abc-123 not found"
+  }
+}
+```
+
+### Testing
+
+- **Backend tests:** temp SQLite file per test context; no shared database state between tests.
+- **Mock external services:** mock Open Food Facts and Web Push fetch calls in tests; OFF contribution writes use a fake HTTP server (WireMock/MockWebServer); never hit external services during automated testing; manual OFF checks use staging `https://world.openfoodfacts.net` only, never production.
+- **No `Thread.sleep`:** wait for actual condition with bounded timeout (Awaitility); use injectable `Clock` or fake timer for time-dependent code.
+
+### Accessibility
+
+- **Contrast:** WCAG AA minimum (4.5:1 for body text, 3:1 for large text/UI components).
+- **Focus-visible:** visible focus ring (2px gold outline) for keyboard navigation.
+- **Reduced motion:** respect `prefers-reduced-motion`; disable animations and transitions when set.
+- **Labels:** all interactive elements have accessible labels (`aria-label`, `<label>` for inputs, alt text for images).
+
+### i18n
+
+- **All strings in one module:** `frontend/src/i18n/en.ts`.
+- **English only for now;** German can be added later by creating `de.ts` and switching based on user preference or device locale.
+- **No concatenated sentences where avoidable;** use interpolation (`Hello, ${name}!`) instead of string concatenation.
+
+### Backups
+
+- **Backup includes DB and photos:** stop app container before copying to ensure consistent snapshot.
+- **Restore procedure:** documented in [`docs/operations.md`](operations.md#restore); test restore into temp dir/container and compare known row/photo hash.
+- **Single instance only:** do not run multiple app containers against the same database.
+
+---
+
+## 9. Assumptions / open questions
+
+### Assumptions
+
+- **Small group size:** 5–20 active members; SQLite single-writer is sufficient for this scale.
+- **Low host resources:** target host has <1 GiB free RAM; memory limit 256 MiB enforced in Compose.
+- **HTTPS required in production:** WebAuthn passkeys, camera access, and push notifications require HTTPS.
+- **iOS home-screen PWA primary target:** most users have iPhones and install the app on the home screen; Android support is best-effort but not a priority.
+- **Open Food Facts rate limit:** 15 requests/min/IP respected by caching responses locally on the phone and avoiding retry storms.
+- **Open Food Facts contribution exception (ADR-016):** normal lookups stay phone-direct; only opt-in, member-initiated contributions are proxied through the server. App account credentials env-only (`OPEN_FOOD_FACTS_WRITE_USER_ID`/`OPEN_FOOD_FACTS_WRITE_PASSWORD`, optional `OPEN_FOOD_FACTS_WRITE_BASE_URL`), never logged or stored in DB; payload whitelisted fields only (EAN, brand, product name, size, optional one front photo); photo requires owner check + explicit CC BY-SA consent and metadata stripping; create-only, never overwrite existing products; disabled without credentials; manual checks against staging `https://world.openfoodfacts.net` only, never production.
+- **Group time zone for Wrapped year boundaries:** configurable via `GROUP_TIME_ZONE` (default `Europe/Zurich`, IANA zone validated); all timestamps stored/transported as UTC instants; year boundaries computed in group time zone (DST-aware via ZoneId); no per-request timezone parameter.
+
+### Open questions
+
+Currently none; owner questions resolved in IMPLEMENTATION §9.

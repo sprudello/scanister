@@ -1,0 +1,6 @@
+## ADR-002 — Spring Boot 4.2.1 and React + Vite + TypeScript + Tailwind
+
+- **Status:** Accepted
+- **Context:** Scanister uses the same stack as Radial to reduce maintenance burden and leverage proven patterns. Spring Boot provides a mature backend framework with embedded server support. React + Vite + TypeScript + Tailwind deliver a modern, type-safe frontend with fast development iteration. The application must work offline-first on mobile devices and deploy as a single static artifact.
+- **Decision:** Use Spring Boot 4.2.1 with web and JDBC (no JPA) for the backend. The frontend uses React 19 + Vite + TypeScript + Tailwind v4, embedded in the jar via multi-stage build and served by Spring. Testing uses Vitest + Testing Library on the frontend and JUnit 5 on the backend. ESLint and Prettier enforce frontend code quality. The application is mobile-first with a single static deployment. `springdoc-openapi` is optional and only included if kept small; Swagger UI is disabled by default.
+- **Consequences:** The stack matches Radial, enabling shared knowledge and tooling. The multi-stage Docker build produces a single jar containing both backend and frontend assets. TypeScript catches type errors at compile time. Tailwind provides utility-first styling without custom CSS. Vitest offers fast test execution with hot module replacement.
