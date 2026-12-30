@@ -185,12 +185,6 @@ export const en = {
     deviceChecklistLink: 'Open the iPhone test checklist',
     skip: 'Skip for now',
     back: 'Back',
-    screenshotsTitle: 'Screenshots:',
-    screenshotSafariAddToHome: 'Safari Add to Home Screen',
-    screenshotInviteCodeCopy: 'Copy invite code',
-    screenshotPasskeyRegistration: 'Passkey registration',
-    screenshotPushPermission: 'Push notification permission',
-    placeholderNotice: 'Placeholder screenshot — will be replaced after real iPhone testing.',
     inAppBrowserTitle: 'Open this link in Safari first',
     inAppBrowserMessage:
       'You opened this link in an in-app browser. Tap the menu (… or Share) and choose "Open in Safari", then follow the steps below to add Scanister to your Home Screen.',

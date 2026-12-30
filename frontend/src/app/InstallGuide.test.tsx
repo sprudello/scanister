@@ -148,11 +148,11 @@ describe('InstallGuide', () => {
     ).toBeInTheDocument()
   })
 
-  it('does not show placeholder screenshots', () => {
+  it('renders written steps without images', () => {
     render(<InstallGuide />)
     const images = screen.queryAllByRole('img')
     expect(images).toHaveLength(0)
-    expect(screen.queryByText(/Placeholder screenshot/)).not.toBeInTheDocument()
+    expect(screen.getByText('Installation steps:')).toBeInTheDocument()
   })
 
   it('shows in-app browser warning when isInAppBrowser returns true', () => {

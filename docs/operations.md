@@ -113,7 +113,7 @@ Scanister is an installable PWA for iOS home screen (Safari 16.4+). On HTTPS dep
 
 **Warning:** Safari and the home-screen app have separate storage, so install first before scanning or accepting invites. Push notifications work only in the installed app. See [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
 
-The in-app install guide is accessible from **Me → Install guide** after sign-in. It shows step-by-step instructions. It currently hides placeholder screenshots until real iPhone captures are available; see [`docs/device-testing.md`](device-testing.md#capturing-install-screenshots-for-docsimagesinstall) for the checklist to capture real screenshots on a physical device.
+The in-app install guide is accessible from **Me → Install guide** after sign-in. It shows written step-by-step instructions (no install screenshots); see [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
 
 ## Memory limit and target
 

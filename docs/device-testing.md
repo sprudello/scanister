@@ -1,6 +1,6 @@
 # Device testing — iPhone checklist
 
-This checklist is for testing Scanister on a real iPhone. It is used by early stories (e.g. E0-S10) and will be expanded with screenshots later. The goal is to verify that the PWA works correctly on iOS home screen, including camera scanning, passkeys, push notifications, and offline behavior.
+This checklist is for testing Scanister on a real iPhone. It is used by early stories (e.g. E0-S10). The goal is to verify that the PWA works correctly on iOS home screen, including camera scanning, passkeys, push notifications, and offline behavior.
 
 ---
 
@@ -34,8 +34,9 @@ This checklist is for testing Scanister on a real iPhone. It is used by early st
 
 **Expected result:** App installs correctly, invite is accepted, passkey is created, login works.
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 2. Device check page
 
@@ -53,8 +54,9 @@ Open the device check page: tap **Me → Device check**, or go directly to `/dev
 
 **Expected result:** All checks pass or show expected behavior (e.g. BarcodeDetector missing is expected on iOS). Camera indicator turns off after torch check.
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 3. Scanner test
 
@@ -76,8 +78,9 @@ The scanner is currently a clearly marked **TEST PAGE** (`TEST PAGE: Scanner tes
 
 **Expected result:** Scanner shows a live picture on first open, works online and offline, manual entry works, torch toggles if supported and reflects real state, camera indicator turns off after leaving/background, returning from background restarts the camera with a single stream, debug panel shows healthy values, camera-only notice always visible, offline scan test page accessible via service worker shell.
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 4. Offline startup and cached user
 
@@ -92,8 +95,9 @@ After one successful sign-in, the app caches the last known user in localStorage
 
 **Expected result:** App starts offline with last signed-in user and offline hint, no logout/crash/raw error, scan test page accessible via service worker shell, sign out clears cache, server still rejects requests with 401 when session invalid.
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 5. Push test
 
@@ -105,8 +109,9 @@ _____________________________________________________________________
 
 **Expected result:** Push notifications arrive in the installed app only, tapping opens the app, permission denial is handled gracefully.
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 6. Install/passkey recovery (optional)
 
@@ -117,8 +122,9 @@ _____________________________________________________________________
 
 **Expected result:** Recovery link works, old passkeys are revoked, new passkey can be used to login.
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 7. Report form
 
@@ -133,62 +139,55 @@ Fill out the report form (or create a GitHub issue) with:
 - **Whether push arrived:** yes/no
 - **Whether offline scanner loaded:** yes/no
 
-**Notes:**  
-_____________________________________________________________________
+**Notes:**
+
+---
 
 ### 8. Invite link in messenger in-app browser
 
 When an invite link is opened in a messenger in-app browser (WhatsApp, Instagram, Facebook, etc.), the app shows guidance to open it in Safari first. Verify:
 
 - [ ] **Open invite in WhatsApp/Instagram/Facebook/messenger:** tap the invite link from the message; verify the page loads in the in-app browser and shows prominent guidance: "Open this link in Safari first" with instructions (tap menu/Share → Open in Safari, then add to Home Screen).
-- [ ] **Placeholder screenshots hidden:** verify that placeholder install screenshots are not shown in the in-app InstallGuide until real screenshots exist.
+- [ ] **Install guide written steps only:** verify the InstallGuide shows the written step-by-step instructions and no install screenshots/images.
 
-**Expected result:** In-app browser shows clear guidance to open in Safari first; placeholder screenshots are hidden from the InstallGuide.
+**Expected result:** In-app browser shows clear guidance to open in Safari first; install guide shows written steps only (no images).
 
-**Notes:**  
-_____________________________________________________________________
-
----
-
-## Capturing install screenshots for docs/images/install/
-
-Capture the following screenshots and save them in `docs/images/install/`:
-
-1. **safari-add-to-home.png** — Safari share sheet showing "Add to Home Screen" option.
-2. **invite-code-copy.png** — Invite code copy interface (from admin or invite email).
-3. **passkey-registration.png** — Face ID/Touch ID passkey registration prompt.
-4. **push-permission.png** — Push notification permission dialog in the installed app.
-
-Use the iPhone's built-in screenshot feature (Side button + Volume Up, or Home button + Side button depending on model). Crop screenshots to remove status bar if desired, but keep enough context to show the UI clearly.
-
-**Current status:** The files under `docs/images/install/` are **placeholders** (generated with Pillow showing "PLACEHOLDER" banners and replacement instructions). They remain in the repository but are **hidden from the in-app InstallGuide** until real screenshots exist. The placeholder files must be replaced with real iPhone screenshots captured during device testing. See the checklist below for outstanding real-device verification tasks.
+**Notes:**
 
 ---
 
-## E0-S10/E0-S11 real-device checks not yet executed
+---
 
-The following checks remain **OPEN** and have not been verified on a real iPhone:
+## Remaining real-device checks not separately reported
 
-- [ ] **Torch availability:** verify torch control appears/hides correctly based on device support (Device check → Check camera and torch).
-- [ ] **First-open preview after black-preview fix:** open `/device-check/scan` fresh; verify the live picture appears immediately without backgrounding the app (this was broken on iPhone iOS 26 installed + Safari and Android before the fix).
-- [ ] **Torch state real:** toggle torch on/off on the test page; verify the button reflects the actual torch state.
+The following items were not individually reported in the latest retest and remain optional checks. Never claim they passed without testing:
+
+- [ ] **Torch toggle/state on test page:** if torch control is shown, toggle it on/off; verify it works and that the button reflects the actual torch state.
 - [ ] **Background stop / return restart:** background the app while scanning (camera stops), return; verify the picture restarts automatically and detection works again.
 - [ ] **Debug panel values:** verify the debug panel shows healthy values while live (non-zero video size, readyState 4, track live, Open streams 1, Frames decoded increasing, Last error none) and Open streams drops to 0 after stopping.
 - [ ] **No-frame timeout + Try again:** if the no-frame message with `Try again` ever appears on a real device, report it (it should not appear on healthy hardware).
-- [ ] **Camera-only notice:** verify the exact notice `The camera is only used to read the barcode. Nothing is recorded.` is always shown; also note whether iOS shows a red camera indicator icon for the installed app (research was inconclusive — see Results below; do not assume it does or does not).
-- [ ] **Offline WASM loading:** turn on airplane mode, open scanner; verify it still loads and works (WASM and scanner assets are precached).
-- [ ] **Face ID/Touch ID passkey:** register a new passkey using biometric authentication; verify it works for login.
+- [ ] **Camera-only notice and red camera indicator observation:** verify the exact notice `The camera is only used to read the barcode. Nothing is recorded.` is always shown; also note whether iOS shows a red camera indicator icon for the installed app (research was inconclusive — see Results below; do not assume it does or does not).
+- [ ] **Offline WASM loading while scanning:** turn on airplane mode, open scanner; verify it still loads and works (WASM and scanner assets are precached).
 - [ ] **Push notification delivery:** enable notifications in the installed app, lock phone, trigger an event; verify push arrives on lock screen and tapping opens the app.
-- [ ] **Offline startup behavior:** sign in once, turn on airplane mode, reopen installed app; verify last user + offline hint shown, no logout/crash/raw error, scan test page accessible via service worker shell (section 4 above).
-- [ ] **Camera indicator off after torch check and leaving scanner page:** verify camera tracks stop after torch check completes and when leaving the scanner page or backgrounding the app; camera indicator turns off.
+- [ ] **Camera indicator off after torch check/leaving scanner page:** verify camera tracks stop after torch check completes and when leaving the scanner page or backgrounding the app; camera indicator turns off.
 - [ ] **Safari-first guidance in messenger in-app browser:** open invite link from WhatsApp/Instagram/Facebook/messenger; verify prominent "Open this link in Safari first" guidance shown (section 8 above).
-- [ ] **Real screenshots capture:** replace all placeholder files under `docs/images/install/` with real iPhone screenshots as described above.
 
 **Never claim these checks passed without actual device testing.** Report results in the report form (section 7) or create a GitHub issue with iOS version, iPhone model, and detailed observations.
 
 ---
 
 ## Results
+
+### Real-device retest after black-preview fix (E0-S10) — PASSED (2026-12-30)
+
+Devices: iPhone (iOS 26) and Android.
+
+- ✅ **First-open live preview:** the live camera preview shows immediately on first open of `/device-check/scan`; no black preview and no background switch needed.
+- ✅ **EAN detection:** EAN codes are detected reliably in poor light.
+- ✅ **Offline startup:** the installed app starts in airplane mode.
+- ✅ **No external call on scan test page:** no external call is made on the scan test page, as intended.
+
+Note: other checklist items (torch toggle, background return, debug values, timeout, camera notice, push delivery) were not separately reported in this retest.
 
 ### Real iPhone test (iPhone 15 Pro Max, iOS 26) — PASSED items
 
@@ -202,14 +201,13 @@ The following was tested on a real iPhone 15 Pro Max running iOS 26 with the ins
 - ✅ **WASM loaded from own origin:** ZXing WASM served locally, not from CDN.
 - ✅ **Torch detected:** torch control shown (device supports torch).
 
-**Not tested or failed earlier (now fixed with test page):** barcode scanning and torch toggle were not testable because no scanner page was reachable before the E0-S10/E0-S11 fixes added the `/device-check/scan` test page. The following still need re-testing on a real iPhone:
+**Previously untested items after the test page fixes:** barcode scanning and torch toggle were not testable before the E0-S10/E0-S11 fixes added the `/device-check/scan` test page. Current status:
 
-- ⏳ **Barcode scanning:** scan EAN-13/EAN-8/UPC using the new test page (section 3 above).
+- ✅ **Barcode scanning:** EAN codes are detected reliably (see retest above).
 - ⏳ **Torch toggle:** verify torch toggles on/off correctly using the new test page.
-- ⏳ **Offline startup behavior:** sign in once, airplane mode, reopen app; verify last user + offline hint shown, no logout/crash/raw error, scan test page accessible (section 4 above).
+- ✅ **Offline startup behavior:** installed app starts in airplane mode (see retest above).
 - ⏳ **Camera indicator off:** verify camera tracks stop after torch check and when leaving scanner page or backgrounding the app.
 - ⏳ **Safari-first guidance in messenger in-app browser:** open invite link from WhatsApp/Instagram/Facebook/messenger; verify prominent "Open this link in Safari first" guidance shown (section 8 above).
-- ⏳ **Real install screenshots:** replace placeholder files under `docs/images/install/` with real iPhone captures.
 
 ### Automated browser verification (headless Chromium and WebKit) — E0-S10/E0-S11
 
@@ -229,7 +227,7 @@ Automated tests were run in headless browsers (Chromium and WebKit via Playwrigh
 - ✅ Back online clears offline hint.
 - ✅ Clearing session cookie gives `/api/admin/users` 401 and clears cached user → passkey login required.
 - ✅ Offline logout clears cached user.
-- ✅ WhatsApp in-app browser `/invite/...` shows Safari-first guidance and 0 `<img>` tags (no placeholder notice).
+- ✅ WhatsApp in-app browser `/invite/...` shows Safari-first guidance and 0 `<img>` tags (no install images).
 
 **WebKit results (Playwright WebKitGTK/WPE container with software ECDSA P-256 passkey authenticator shim, server-verified):**
 
@@ -268,8 +266,8 @@ Before the fix, the same test reproduced the bug in real Chromium: first open ha
 **Caveats:**
 
 - Headless Chromium with a fake camera is **not a real iPhone**; it verifies the fix in a browser environment only.
-- **Red camera icon research was inconclusive:** no reliable source could confirm that iOS shows the red camera indicator for every installed web app using the camera (WebKit bug 252465 discusses the indicator with PWA camera failures; Apple docs describe the green camera indicator generally). The scan page therefore always shows the camera-only notice. Whether a red icon appears on a real iPhone still needs verification and must not be claimed as resolved.
-- **Real-device re-check is OPEN:** the fix has not yet been re-tested on a real iPhone or Android device; E0-S10/E0-S11 remain `[~]`.
+- **Red camera icon research was inconclusive:** no reliable source could confirm that iOS shows the red camera indicator for every installed web app using the camera (WebKit bug 252465 discusses the indicator with PWA camera failures; Apple docs describe the green camera indicator generally). The scan page therefore always shows the camera-only notice. Whether a red icon appears on a real iPhone was not independently confirmed and must not be claimed as resolved.
+- **Real-device retest passed (2026-12-30):** the fix was re-tested on a real iPhone (iOS 26) and Android device; first-open preview, EAN detection in poor light, airplane-mode startup, and no external call on the scan test page all passed (see Results above). E0-S10/E0-S11 are done.
 
 ---
 

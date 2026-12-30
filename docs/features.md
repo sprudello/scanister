@@ -213,9 +213,9 @@ Safari and the home-screen app have separate storage (IndexedDB, service worker 
 3. Copy the invite code from the email/message.
 4. Accept the invite in the installed app.
 
-Install instructions are shown during onboarding; real screenshots will be shown once captured (placeholder images are hidden in the app for now). See [`docs/device-testing.md`](device-testing.md) for detailed testing steps.
+Install instructions are shown during onboarding and in the in-app InstallGuide as written step-by-step instructions (no install screenshots). See [`docs/device-testing.md`](device-testing.md) for detailed testing steps.
 
-**In-app browser guidance:** when an invite link is opened in a messenger in-app browser (WhatsApp, Instagram, Facebook, etc.), the app shows prominent guidance to open it in Safari first: "Open this link in Safari first" with instructions (tap menu/Share → Open in Safari, then add to Home Screen). Placeholder install screenshots are hidden from the in-app InstallGuide until real iPhone captures exist; the placeholder files remain under `docs/images/install/` but are not shown in the app.
+**In-app browser guidance:** when an invite link is opened in a messenger in-app browser (WhatsApp, Instagram, Facebook, etc.), the app shows prominent guidance to open it in Safari first: "Open this link in Safari first" with instructions (tap menu/Share → Open in Safari, then add to Home Screen).
 
 ## Catalogue, search, wish list, compare
 
