@@ -154,6 +154,21 @@ public class EditionRepository {
   }
 
   /**
+   * Clears the merge alias of an edition (E3-S4 undo): sets {@code merged_into_id} to NULL and
+   * updates {@code updated_at}, but only while the row still points at the expected target. Returns
+   * the number of affected rows; 0 means the row is gone or its alias changed since it was read, so
+   * the caller must treat the undo as stale (the transaction rolls back on the thrown error).
+   */
+  public int clearMerged(String sourceId, String targetId, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE editions SET merged_into_id = NULL, updated_at = ? WHERE id = ?"
+            + " AND merged_into_id = ?",
+        Timestamps.format(now),
+        sourceId,
+        targetId);
+  }
+
+  /**
    * Active edition ids under the given brand (all active flavours of the brand), ordered by id.
    * Deleted and merged-away editions are excluded, and editions under a soft-deleted flavour are
    * also excluded: they no longer exist for clients, so a rename fan-out must not emit change rows

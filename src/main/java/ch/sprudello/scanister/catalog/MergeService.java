@@ -17,7 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Reversible edition merges (E3-S3): a merged edition keeps its row and all finds, but resolves to
  * the canonical edition cluster. Every member may merge; merges are recorded in {@code
- * edition_merges} for audit and future undo.
+ * edition_merges} for audit and can be undone again (E3-S4), with the full history exposed via
+ * {@link #history()}.
  */
 @Service
 public class MergeService {
@@ -105,6 +106,68 @@ public class MergeService {
     return mergeRepository.findAllHistory().stream().map(this::mergeMap).toList();
   }
 
+  /**
+   * Undoes a merge (E3-S4): clears the source's alias so both clusters become canonical again and
+   * recomputes discoverer, title photo and bonuses for each resulting cluster. The undo is only
+   * allowed when the merge is still the latest active link in its chain: the record is not undone
+   * yet, both editions exist and are not deleted, the source still points at this target and the
+   * target is still canonical. Side merges into the same target do not block an undo; earlier
+   * merges that point at the source stay active.
+   */
+  @Transactional
+  public Map<String, Object> undo(String mergeId, String undoneBy) {
+    EditionMergeRepository.MergeRecord record =
+        mergeRepository
+            .findById(mergeId)
+            .orElseThrow(
+                () -> new ApiException(HttpStatus.NOT_FOUND, "MERGE_NOT_FOUND", "Merge not found"));
+
+    if (record.undoneAt() != null) {
+      throw new ApiException(
+          HttpStatus.CONFLICT, "MERGE_ALREADY_UNDONE", "Merge has already been undone");
+    }
+
+    EditionRepository.EditionRecord source =
+        editionRepository
+            .findById(record.sourceEditionId())
+            .filter(e -> e.deletedAt() == null)
+            .orElseThrow(() ->
+                notLatestException(canonicalResolver.resolveCanonicalId(record.targetEditionId())));
+    EditionRepository.EditionRecord target =
+        editionRepository
+            .findById(record.targetEditionId())
+            .filter(e -> e.deletedAt() == null)
+            .orElseThrow(() ->
+                notLatestException(canonicalResolver.resolveCanonicalId(record.targetEditionId())));
+
+    // Undoable only while this merge is the latest active link of its chain: the source's alias
+    // still points at this exact target and the target is still canonical.
+    if (!record.targetEditionId().equals(source.mergedIntoId()) || target.mergedIntoId() != null) {
+      throw notLatestException(canonicalResolver.resolveCanonicalId(target.id()));
+    }
+
+    Instant now = clock.instant();
+    int marked = mergeRepository.markUndone(mergeId, undoneBy, now);
+    if (marked == 0) {
+      // Race: another request undid this merge between the check and the update.
+      throw new ApiException(
+          HttpStatus.CONFLICT, "MERGE_ALREADY_UNDONE", "Merge has already been undone");
+    }
+
+    int cleared = editionRepository.clearMerged(source.id(), target.id(), now);
+    if (cleared == 0) {
+      // Race: the source's alias changed between the check and the update. The transaction rolls
+      // back, so markUndone above is reverted too.
+      throw notLatestException(canonicalResolver.resolveCanonicalId(target.id()));
+    }
+
+    // Both clusters are disjoint after the split: recompute each from stored effective times.
+    recomputeCluster(source.id());
+    recomputeCluster(target.id());
+
+    return mergeMap(mergeRepository.findById(mergeId).orElseThrow());
+  }
+
   // --- Helpers ---
 
   private EditionRepository.EditionRecord requireActiveEdition(String id) {
@@ -122,6 +185,16 @@ public class MergeService {
         HttpStatus.CONFLICT,
         "EDITION_MERGED",
         "Edition has been merged into another edition",
+        details);
+  }
+
+  private ApiException notLatestException(String canonicalEditionId) {
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("canonicalEditionId", canonicalEditionId);
+    return ApiException.withDetails(
+        HttpStatus.CONFLICT,
+        "MERGE_NOT_LATEST",
+        "Only the latest active merge in the chain can be undone",
         details);
   }
 
@@ -170,6 +243,31 @@ public class MergeService {
     map.put("mergedByName", record.mergedByName());
     map.put("mergedAt", Timestamps.format(record.mergedAt()));
     map.put("undoneAt", record.undoneAt() != null ? Timestamps.format(record.undoneAt()) : null);
+    map.put("undoable", isUndoable(record));
     return map;
+  }
+
+  /**
+   * True when the merge record can still be undone: not undone yet, both editions exist and are not
+   * soft-deleted, the source's active alias still points at this exact target and the target is
+   * still canonical (not merged into another edition). Side merges into the same target do not
+   * block; earlier merges that point at the source stay active and do not block either.
+   */
+  private boolean isUndoable(EditionMergeRepository.MergeRecord record) {
+    if (record.undoneAt() != null) {
+      return false;
+    }
+    Optional<EditionRepository.EditionRecord> source =
+        editionRepository.findById(record.sourceEditionId());
+    Optional<EditionRepository.EditionRecord> target =
+        editionRepository.findById(record.targetEditionId());
+    if (source.isEmpty() || source.get().deletedAt() != null) {
+      return false;
+    }
+    if (target.isEmpty() || target.get().deletedAt() != null) {
+      return false;
+    }
+    return record.targetEditionId().equals(source.get().mergedIntoId())
+        && target.get().mergedIntoId() == null;
   }
 }

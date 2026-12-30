@@ -16,6 +16,7 @@ import {
   getEditionRevisions,
   mergeEditions,
   getMerges,
+  undoMerge,
 } from './catalog'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -836,5 +837,63 @@ describe('getMerges', () => {
       headers: {},
       credentials: 'include',
     })
+  })
+})
+
+describe('undoMerge', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/catalog/merges/{id}/undo and returns the updated MergeRecord', async () => {
+    const record = {
+      id: 'm1',
+      sourceEditionId: 'e1',
+      sourceEditionName: '330ml',
+      targetEditionId: 'e2',
+      targetEditionName: '500ml',
+      canonicalEditionId: 'e2',
+      mergedBy: 'u1',
+      mergedByName: 'Alice',
+      mergedAt: '2026-09-01T12:00:00.000Z',
+      undoneAt: '2026-09-02T12:00:00.000Z',
+      undoable: false,
+    }
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(record))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await undoMerge('m1')
+
+    expect(result.id).toBe('m1')
+    expect(result.undoneAt).toBe('2026-09-02T12:00:00.000Z')
+    expect(result.undoable).toBe(false)
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/merges/m1/undo')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('URL-encodes special characters in the merge id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'm/special',
+        sourceEditionId: 'e1',
+        sourceEditionName: '330ml',
+        targetEditionId: 'e2',
+        targetEditionName: '500ml',
+        canonicalEditionId: 'e2',
+        mergedBy: 'u1',
+        mergedByName: 'Alice',
+        mergedAt: '2026-09-01T12:00:00.000Z',
+        undoneAt: '2026-09-02T12:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await undoMerge('m/special')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/catalog/merges/m%2Fspecial/undo')
   })
 })

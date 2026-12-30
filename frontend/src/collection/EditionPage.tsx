@@ -8,6 +8,7 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import MergeDialog from '../catalog/MergeDialog'
+import MergeHistory from '../catalog/MergeHistory'
 import NameEditor from '../catalog/NameEditor'
 import RevisionHistory from '../catalog/RevisionHistory'
 import { navigate } from '../app/router'
@@ -280,6 +281,9 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
 
       {/* Revision history (E3-S2) */}
       <RevisionHistory entityType="EDITION" entityId={edition.id} refreshKey={reloadKey} />
+
+      {/* Merge history with undo (E3-S4) */}
+      <MergeHistory editionId={edition.id} refreshKey={reloadKey} onUndone={retry} />
 
       {/* Merge dialog (E3-S3) */}
       {showMergeDialog && (

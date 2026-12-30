@@ -88,7 +88,7 @@ Brand list → flavour list → edition list navigation on the catalogue tab (`/
 
 - **Progress:** each brand, flavour and edition level shows progress text "{owned} of {total}" (my owned editions out of known editions), optionally with a progress bar.
 - **Tappable rows:** brand and flavour rows are full-width buttons ≥44px tall with accessible labels ("Open brand {name}", "Open flavour {name}").
-- **Back navigation:** back button top-left on the brand, flavour, and edition pages. The edition page uses the canonical `edition.id` for name edits and revision history when a merged alias resolves to canonical detail (E3-S3).
+- **Back navigation:** back button top-left on the brand, flavour, and edition pages. The edition page uses the canonical `edition.id` for name edits, revision history and merge history when a merged alias resolves to canonical detail (E3-S3/E3-S4).
 - **Placeholder cards:** editions without a title photo use the grey placeholder card (can outline); editions owned by someone else still show their title photo.
 - **"Yours" button:** omitted on editions the current user already owns (per-edition `owned` flag) — they open the edition page via the card, which shows "I have it".
 - **States:** loading, error with retry, and empty states at every level; the flavour page's empty state uses neutral text ("No editions yet for this flavour.") because adding happens from the create wizard/scan flow.
@@ -318,7 +318,28 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 
 - **Entry point:** a secondary "Merge edition" button on the edition page for active editions (hidden when the edition is merged away); opens `MergeDialog` as a bottom sheet/centered modal with backdrop, `role="dialog"` + `aria-modal`, following the sheets-and-modals rules.
 - **Flow:** candidates load via `getFlavour` (same flavour, current edition excluded) with loading/error+retry/empty states; selecting a target loads the `getEdition` detail preview (loading/error+retry) showing collectors moving (`ownerCount`), photos moving (`photoCount`), EAN codes (`eans`) or none, and the discoverer change (none/becomes/stays/changes) computed from source/target discoverer names and `discovererEffectiveFoundAt`. The preview compares discoverer effective timestamps only; on exact effective-time ties the server recomputes using `received_at`/id, so the preview is best-effort in that rare case. Confirm stays disabled until the preview loaded; confirming shows a merging state and calls `mergeEditions(source, target)`; on success the page navigates to the returned `canonicalEditionId` (fallback: target id). Server errors show in an alert and the dialog stays open; Cancel closes; close button and Escape also close unless merging (both disabled while merging).
-- **Tokens:** standard card tokens (`--color-card`, radius 12px sheet / 8px modal), gold primary confirm button, tap targets ≥44px, all strings under the `merge` i18n block. The merge-history list UI on the edition page lands with E3-S4.
+- **Tokens:** standard card tokens (`--color-card`, radius 12px sheet / 8px modal), gold primary confirm button, tap targets ≥44px, all strings under the `merge` i18n block. The merge-history list UI on the edition page is implemented in E3-S4 (see below).
+
+### Merge history card (E3-S4)
+
+```
+┌───────────────────────────────────────┐
+│ Merge history                         │  ← card heading (after Revision history)
+│                                       │
+│ Summer Edition → Call of Duty         │  ← sourceEditionName → targetEditionName
+│ Merged by Jane Doe on 30.12.2026      │
+│ Active                     [Undo merge]│  ← status + undo button (undoable rows only)
+│                                       │
+│ Undo this merge? The editions will be │  ← inline confirmation (revealed on tap)
+│ split again and all data is kept.     │
+│ [Cancel]            [Confirm undo]    │  ← ≥44px; "Undoing…" while in flight
+│ ⚠ Could not undo the merge…           │  ← error alert (server message or generic)
+└───────────────────────────────────────┘
+```
+
+- **Card (`MergeHistory`):** on the edition page after RevisionHistory; loads `getMerges()` with keyed loading/error+retry/empty states (loading text, error, empty "No merges recorded for this edition yet."); filters rows relevant to the edition (`sourceEditionId`, `targetEditionId` or `canonicalEditionId` matches) and keeps server newest-first order. Uses the canonical `edition.id`, a refreshKey from page reload, and `onUndone` triggers a parent retry (reloads edition detail/revision history).
+- **Rows:** `sourceEditionName → targetEditionName`, "Merged by {name} on DD.MM.YYYY", status Active or "Undone on DD.MM.YYYY". Active rows with `undoable === true` show an "Undo merge" button revealing inline confirmation ("Undo this merge? The editions will be split again and all data is kept." with "Confirm undo" and "Cancel"); active non-undoable rows show the hint "Only the latest active merge in a chain can be undone." Confirm shows "Undoing…" and disables undo/cancel buttons while in flight; success reloads history and parent edition detail/revision history; failure shows the server ApiError message or generic "Could not undo the merge. Please try again." in an alert and keeps confirmation open.
+- **Tokens:** standard card tokens (`--color-card`, radius 8px), tap targets ≥44px, styles consistent with RevisionHistory, all strings under the existing `merge` i18n block (`history*` keys).
 
 ### Points chip
 

@@ -140,6 +140,8 @@ export type MergeRecord = {
   mergedByName: string
   mergedAt: string
   undoneAt: string | null
+  /** True when this merge is the latest active one and can be undone (E3-S4). */
+  undoable?: boolean
 }
 
 export type FlavourDetail = Flavour & {
@@ -298,9 +300,16 @@ export function mergeEditions(
   )
 }
 
-/** List all recorded merges (E3-S3). */
+/** List all recorded merges, newest first (E3-S3). */
 export function getMerges(): Promise<MergeRecord[]> {
   return apiFetch<MergeRecord[]>('/api/catalog/merges')
+}
+
+/** Undo a merge by splitting the editions again; keeps all data (E3-S4). Returns the updated record. */
+export function undoMerge(mergeId: string): Promise<MergeRecord> {
+  return apiJson<MergeRecord>(`/api/catalog/merges/${encodeURIComponent(mergeId)}/undo`, {
+    method: 'POST',
+  })
 }
 
 /**

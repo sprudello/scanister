@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import EditionPage from './EditionPage'
 import * as catalogApi from '../api/catalog'
-import type { ContentRevision, EditionDetail } from '../api/catalog'
+import type { ContentRevision, EditionDetail, MergeRecord } from '../api/catalog'
 import { en } from '../i18n/en'
 
 vi.mock('../api/catalog')
@@ -44,8 +44,10 @@ const mockEdition: EditionDetail = {
 describe('EditionPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    // RevisionHistory renders on load; keep its fetch resolved so existing tests stay green.
+    // RevisionHistory and MergeHistory render on load; keep their fetches resolved
+    // so existing tests stay green.
     vi.mocked(catalogApi.getEditionRevisions).mockResolvedValue([])
+    vi.mocked(catalogApi.getMerges).mockResolvedValue([])
     vi.mocked(catalogApi.updateEditionName).mockImplementation(
       async (id: string, name: string) => ({
         ...mockEdition,
@@ -503,6 +505,53 @@ describe('EditionPage', () => {
     // Dialog should appear.
     await waitFor(() => {
       expect(screen.getByRole('dialog')).toBeInTheDocument()
+    })
+  })
+
+  it('renders merge history and reloads edition after undoing a merge', async () => {
+    const merges: MergeRecord[] = [
+      {
+        id: 'm1',
+        sourceEditionId: 'e2',
+        sourceEditionName: '500ml',
+        targetEditionId: 'e1',
+        targetEditionName: '330ml',
+        canonicalEditionId: 'e1',
+        mergedBy: 'u2',
+        mergedByName: 'Bob',
+        mergedAt: '2026-09-01T12:00:00.000Z',
+        undoneAt: null,
+        undoable: true,
+      },
+    ]
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(catalogApi.getMerges).mockResolvedValue(merges)
+    vi.mocked(catalogApi.undoMerge).mockResolvedValue({
+      ...merges[0],
+      undoneAt: '2026-09-02T12:00:00.000Z',
+      undoable: false,
+    })
+
+    render(<EditionPage editionId="e1" />)
+
+    // Merge history card renders the relevant merge.
+    const history = await screen.findByTestId('merge-history')
+    await waitFor(() => {
+      expect(within(history).getByText('Merged by Bob on 01.09.2026')).toBeInTheDocument()
+    })
+    expect(catalogApi.getEdition).toHaveBeenCalledTimes(1)
+
+    // Undo -> confirm -> undoMerge called and the edition reloads (retry bumps reloadKey).
+    fireEvent.click(within(history).getByRole('button', { name: /^Undo merge: / }))
+    const confirmButton = await within(history).findByRole('button', { name: /^Confirm undo: / })
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => {
+      expect(catalogApi.undoMerge).toHaveBeenCalledWith('m1')
+    })
+    // The edition detail is refetched after the undo (onUndone -> retry).
+    await waitFor(() => {
+      expect(catalogApi.getEdition).toHaveBeenCalledTimes(2)
     })
   })
 

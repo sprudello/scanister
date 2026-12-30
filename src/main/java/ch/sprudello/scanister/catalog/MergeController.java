@@ -14,7 +14,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Reversible edition merge endpoints (E3-S3). Any member may merge. */
+/**
+ * Reversible edition merge endpoints (E3-S3) plus merge history and undo (E3-S4). Any member may
+ * merge, list the merge history and undo a merge.
+ */
 @RestController
 @RequestMapping("/api/catalog")
 public class MergeController {
@@ -42,5 +45,12 @@ public class MergeController {
   public ResponseEntity<List<Map<String, Object>>> history(HttpServletRequest request) {
     AuthContext.require(request);
     return ResponseEntity.ok(mergeService.history());
+  }
+
+  @PostMapping("/merges/{mergeId}/undo")
+  public ResponseEntity<Map<String, Object>> undo(
+      @PathVariable String mergeId, HttpServletRequest request) {
+    AuthUser user = AuthContext.require(request);
+    return ResponseEntity.ok(mergeService.undo(mergeId, user.id()));
   }
 }

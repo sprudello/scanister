@@ -82,6 +82,18 @@ public class EditionMergeRepository {
     return jdbcTemplate.query(SELECT_ALL_HISTORY, ROW_MAPPER);
   }
 
+  /**
+   * Marks a merge record as undone (E3-S4): sets {@code undone_by} and {@code undone_at}. Returns
+   * the number of affected rows; 0 when the record is already undone or missing (race).
+   */
+  public int markUndone(String id, String undoneBy, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE edition_merges SET undone_by = ?, undone_at = ? WHERE id = ? AND undone_at IS NULL",
+        undoneBy,
+        Timestamps.format(now),
+        id);
+  }
+
   private static final String SELECT_ACTIVE_BY_SOURCE =
       "SELECT m.id, m.source_edition_id, s.name AS source_name,"
           + " m.target_edition_id, t.name AS target_name,"
