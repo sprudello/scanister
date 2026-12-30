@@ -3,6 +3,10 @@ server:
 spring:
   application:
     name: scanister
+  servlet:
+    multipart:
+      max-file-size: ${PHOTO_MAX_BYTES:307200}
+      max-request-size: 524288
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -25,6 +29,14 @@ scanister:
     vapid-public-key: ${VAPID_PUBLIC_KEY:}
     vapid-private-key: ${VAPID_PRIVATE_KEY:}
     vapid-subject: ${VAPID_SUBJECT:mailto:you@example.com}
+  scan:
+    max-backdate-days: ${SCAN_MAX_BACKDATE_DAYS:30}
+  photos:
+    max-bytes: ${PHOTO_MAX_BYTES:307200}
+    preview-max-bytes: ${PHOTO_PREVIEW_MAX_BYTES:30720}
+    max-dimension: ${PHOTO_MAX_DIMENSION:2048}
+    min-dimension: 64
+    dir: ${DATA_DIR:/data}/photos
 logging:
   structured:
     format:
