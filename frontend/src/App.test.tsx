@@ -95,6 +95,9 @@ vi.mock('./collection/EditionPage', () => ({
 vi.mock('./collection/MyCollection', () => ({
   default: () => <div data-testid="my-collection">my-collection</div>,
 }))
+vi.mock('./collection/WishList', () => ({
+  default: () => <div data-testid="wish-list">wish-list</div>,
+}))
 vi.mock('./catalog/BrandList', () => ({
   default: () => <div data-testid="brand-list">brand-list</div>,
 }))
@@ -1128,6 +1131,85 @@ describe('App', () => {
     })
     // Should show AuthScreen, not MyCollection
     expect(screen.queryByTestId('my-collection')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders WishList when path is /wishlist', async () => {
+    window.history.replaceState({}, '', '/wishlist')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('wish-list')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /wishlist navigates to /', async () => {
+    window.history.replaceState({}, '', '/wishlist')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('wish-list')).toBeInTheDocument()
+    })
+    // Click back button (aria-label from en.wishlist.back = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+  })
+
+  it('shows Wish list button in Me tab that navigates to /wishlist', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const wishlistButton = await screen.findByRole('button', { name: 'Wish list' })
+    fireEvent.click(wishlistButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/wishlist')
+    })
+    expect(screen.getByTestId('wish-list')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /wishlist', async () => {
+    window.history.replaceState({}, '', '/wishlist')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not WishList
+    expect(screen.queryByTestId('wish-list')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 

@@ -33,7 +33,8 @@ public class PageController {
     "/pending-scans",
     "/scan",
     "/catalog",
-    "/search"
+    "/search",
+    "/wishlist"
   })
   public ResponseEntity<Resource> page() {
     return spaPageService.index();

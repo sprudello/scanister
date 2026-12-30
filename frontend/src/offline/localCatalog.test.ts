@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { describe, it, expect } from 'vitest'
+import type { WishlistItem } from '../api/wishlist'
 import { openCatalogueStore } from './CatalogueStore'
 import type { SyncCatalogResponse } from './schema'
 import {
@@ -10,6 +11,10 @@ import {
   readLocalFlavour,
   readLocalEdition,
   readLocalCollection,
+  readLocalWishlist,
+  applyPendingWishlistOverlay,
+  isEditionWished,
+  editionWishState,
 } from './localCatalog'
 
 // ---------------------------------------------------------------------------
@@ -126,6 +131,35 @@ function find(
     placeCountry: null,
     discoveryBonus: 0,
     isDiscoverer: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    ...overrides,
+  }
+}
+
+/** A wishlist item as delivered by the sync response (loosely typed there). */
+function wishlistItem(editionId: string, overrides: Record<string, unknown> = {}): unknown {
+  return { editionId, createdAt: '2026-01-01T00:00:00Z', ...overrides }
+}
+
+/** A server wishlist item for the online overlay helper. */
+function serverWishlistItem(
+  editionId: string,
+  overrides: Partial<WishlistItem> = {},
+): WishlistItem {
+  return {
+    editionId,
+    editionType: 'SPECIAL',
+    editionName: `Name ${editionId}`,
+    brandId: 'b1',
+    brandName: 'Brand',
+    flavourId: 'f1',
+    flavourName: 'Flavour',
+    titlePhotoId: null,
+    discovererId: null,
+    discovererName: null,
+    ownerCount: 0,
+    owners: [],
+    places: [],
     createdAt: '2026-01-01T00:00:00Z',
     ...overrides,
   }
@@ -992,5 +1026,782 @@ describe('localCatalog adapters', () => {
       await deleteDatabase(dbName)
       localStorage.removeItem(`scanister.dataEpoch:${dbName}`)
     }
+  })
+
+  // -------------------------------------------------------------------------
+  // Wishlist read adapters (E5-S3)
+  // -------------------------------------------------------------------------
+
+  it('readLocalWishlist maps stored items to edition data', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 260,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e1', 'f1', 'Edition One', {
+            ownerCount: 2,
+            discovererId: 'u2',
+            discovererName: 'Bob',
+            titlePhotoId: 'photo-1',
+            places: [
+              {
+                userId: 'u2',
+                displayName: 'Bob',
+                placeText: 'Berlin',
+                placeCountry: 'Germany',
+                foundAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+          }),
+        ],
+        wishlist: [wishlistItem('e1', { createdAt: '2026-01-05T00:00:00Z' })],
+      }),
+    )
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(1)
+    expect(items[0].editionId).toBe('e1')
+    expect(items[0].editionName).toBe('Edition One')
+    expect(items[0].brandName).toBe('Brand')
+    expect(items[0].flavourName).toBe('Flavour')
+    expect(items[0].editionType).toBe('SPECIAL')
+    expect(items[0].titlePhotoId).toBe('photo-1')
+    expect(items[0].discovererName).toBe('Bob')
+    expect(items[0].ownerCount).toBe(2)
+    // Offline limitation: owner names are not synced, so owners stays empty.
+    expect(items[0].owners).toEqual([])
+    expect(items[0].places).toHaveLength(1)
+    expect(items[0].places[0].placeText).toBe('Berlin')
+    expect(items[0].createdAt).toBe('2026-01-05T00:00:00Z')
+    expect(items[0].pending).toBeUndefined()
+
+    store.close()
+  })
+
+  it('readLocalWishlist defaults missing editionType to SPECIAL', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    const legacyRaw = {
+      id: 'e-legacy',
+      flavourId: 'f1',
+      name: 'Legacy Edition',
+      normalizedName: 'legacy edition',
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      mergedIntoId: null,
+      deleted: false,
+      deletedAt: null,
+      canonicalId: 'e-legacy',
+      eans: [],
+      ownerCount: 0,
+      discovererId: null,
+      discovererName: null,
+      titlePhotoId: null,
+      places: [],
+    } as unknown as SyncCatalogResponse['editions'][number]
+
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 261,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-std', 'f1', 'Standard Edition', { editionType: 'STANDARD' }),
+          legacyRaw,
+        ],
+        wishlist: [wishlistItem('e-std'), wishlistItem('e-legacy')],
+      }),
+    )
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(2)
+    expect(items.find((i) => i.editionId === 'e-std')?.editionType).toBe('STANDARD')
+    expect(items.find((i) => i.editionId === 'e-legacy')?.editionType).toBe('SPECIAL')
+
+    store.close()
+  })
+
+  it('readLocalWishlist hides items whose canonical edition is deleted', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 262,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e-gone', 'f1', 'Gone', { deleted: true })],
+        wishlist: [wishlistItem('e-gone')],
+      }),
+    )
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(0)
+
+    store.close()
+  })
+
+  it('readLocalWishlist canonicalizes merged aliases and dedupes to earliest createdAt', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 263,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-alias', 'f1', 'Alias', {
+            mergedIntoId: 'e-canonical',
+            canonicalId: 'e-canonical',
+          }),
+          edition('e-canonical', 'f1', 'Canonical'),
+        ],
+        wishlist: [
+          wishlistItem('e-alias', { createdAt: '2026-01-03T00:00:00Z' }),
+          wishlistItem('e-canonical', { createdAt: '2026-01-02T00:00:00Z' }),
+        ],
+      }),
+    )
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(1)
+    // Canonical id, not the alias; earliest createdAt kept.
+    expect(items[0].editionId).toBe('e-canonical')
+    expect(items[0].editionName).toBe('Canonical')
+    expect(items[0].createdAt).toBe('2026-01-02T00:00:00Z')
+
+    store.close()
+  })
+
+  it('readLocalWishlist sorts by createdAt desc then editionId asc', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 264,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2'), edition('e3', 'f1', 'E3')],
+        wishlist: [
+          wishlistItem('e1', { createdAt: '2026-01-01T00:00:00Z' }),
+          wishlistItem('e2', { createdAt: '2026-01-03T00:00:00Z' }),
+          wishlistItem('e3', { createdAt: '2026-01-03T00:00:00Z' }),
+        ],
+      }),
+    )
+
+    const items = await readLocalWishlist(store)
+    expect(items.map((i) => i.editionId)).toEqual(['e2', 'e3', 'e1'])
+
+    store.close()
+  })
+
+  it('readLocalWishlist applies pending WISHLIST_ADD as a pending overlay', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 265,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-06T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(1)
+    expect(items[0].editionId).toBe('e2')
+    expect(items[0].editionName).toBe('Edition Two')
+    expect(items[0].pending).toBe(true)
+
+    store.close()
+  })
+
+  it('readLocalWishlist pending add for an already-wished edition marks pending without duplicate', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 266,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One')],
+        wishlist: [wishlistItem('e1', { createdAt: '2026-01-04T00:00:00Z' })],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-add-dup',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-07T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(1)
+    expect(items[0].editionId).toBe('e1')
+    // Original createdAt kept; the pending marker reflects the queued add.
+    expect(items[0].createdAt).toBe('2026-01-04T00:00:00Z')
+    expect(items[0].pending).toBe(true)
+
+    store.close()
+  })
+
+  it('readLocalWishlist applies pending WISHLIST_REMOVE and removes the entry', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 267,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+        wishlist: [wishlistItem('e1'), wishlistItem('e2')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-remove',
+      type: 'WISHLIST_REMOVE',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-08T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(1)
+    expect(items[0].editionId).toBe('e2')
+
+    store.close()
+  })
+
+  it('readLocalWishlist pending remove also removes a merged alias entry', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 268,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-alias', 'f1', 'Alias', {
+            mergedIntoId: 'e-canonical',
+            canonicalId: 'e-canonical',
+          }),
+          edition('e-canonical', 'f1', 'Canonical'),
+        ],
+        // Stored under the alias id; resolves to the canonical edition.
+        wishlist: [wishlistItem('e-alias')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-remove-canonical',
+      type: 'WISHLIST_REMOVE',
+      payload: { editionId: 'e-canonical' },
+      status: 'pending',
+      createdAt: '2026-01-09T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(0)
+
+    store.close()
+  })
+
+  it('readLocalWishlist applies pending mutations in sequence order (add then remove)', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 269,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    // Add e1 first, then remove it again: the later mutation wins.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-add-then-remove',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      sequence: 1,
+      createdAt: '2026-01-10T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-remove-then-add',
+      type: 'WISHLIST_REMOVE',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      sequence: 2,
+      createdAt: '2026-01-10T00:01:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(0)
+
+    store.close()
+  })
+
+  it('readLocalWishlist overlays failed and sending records too', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 270,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-sending',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e1' },
+      status: 'sending',
+      createdAt: '2026-01-11T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-failed',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e2' },
+      status: 'failed',
+      createdAt: '2026-01-12T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items.map((i) => i.editionId).sort()).toEqual(['e1', 'e2'])
+    expect(items.every((i) => i.pending === true)).toBe(true)
+
+    store.close()
+  })
+
+  it('readLocalWishlist ignores pending adds for editions not in the local catalogue', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 271,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-add-unknown',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e-not-local' },
+      status: 'pending',
+      createdAt: '2026-01-13T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    expect(items).toHaveLength(0)
+
+    store.close()
+  })
+
+  it('applyPendingWishlistOverlay overlays server items with pending mutations', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 272,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-overlay-remove',
+      type: 'WISHLIST_REMOVE',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-14T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-overlay-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-15T00:00:00Z',
+    })
+
+    const serverItems = [
+      serverWishlistItem('e1', { createdAt: '2026-01-02T00:00:00Z' }),
+      serverWishlistItem('e3', { editionName: 'Server Only', createdAt: '2026-01-01T00:00:00Z' }),
+    ]
+
+    const items = await applyPendingWishlistOverlay(serverItems, store)
+    // e1 removed by the pending mutation; e3 kept from the server list even
+    // though its edition is not in the local catalogue (server is authoritative);
+    // e2 added as a pending overlay.
+    expect(items).toHaveLength(2)
+    const ids = items.map((i) => i.editionId)
+    expect(ids).toContain('e3')
+    expect(ids).toContain('e2')
+    expect(ids).not.toContain('e1')
+
+    const e2 = items.find((i) => i.editionId === 'e2')
+    expect(e2?.pending).toBe(true)
+    expect(e2?.editionName).toBe('Edition Two')
+
+    // Server items carry no pending marker.
+    const e3 = items.find((i) => i.editionId === 'e3')
+    expect(e3?.pending).toBeUndefined()
+    expect(e3?.editionName).toBe('Server Only')
+
+    store.close()
+  })
+
+  it('applyPendingWishlistOverlay keeps a server item when a pending add duplicates it', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 273,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-overlay-dup-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-16T00:00:00Z',
+    })
+
+    const serverItems = [
+      serverWishlistItem('e1', { editionName: 'Server Name', createdAt: '2026-01-05T00:00:00Z' }),
+    ]
+
+    const items = await applyPendingWishlistOverlay(serverItems, store)
+    expect(items).toHaveLength(1)
+    // The server item wins; no duplicate, but marked pending so the next toggle
+    // queues through outbox instead of calling the API directly.
+    expect(items[0].editionName).toBe('Server Name')
+    expect(items[0].pending).toBe(true)
+
+    store.close()
+  })
+
+  it('isEditionWished checks the server list online', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 274,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    const serverItems = [serverWishlistItem('e1')]
+    await expect(isEditionWished('e1', serverItems, store)).resolves.toBe(true)
+    await expect(isEditionWished('e2', serverItems, store)).resolves.toBe(false)
+
+    store.close()
+  })
+
+  it('isEditionWished resolves merge aliases against the server list', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 275,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-alias', 'f1', 'Alias', {
+            mergedIntoId: 'e-canonical',
+            canonicalId: 'e-canonical',
+          }),
+          edition('e-canonical', 'f1', 'Canonical'),
+        ],
+      }),
+    )
+
+    // Server list carries the alias id; asking for the canonical id matches.
+    const serverItems = [serverWishlistItem('e-alias')]
+    await expect(isEditionWished('e-canonical', serverItems, store)).resolves.toBe(true)
+    // And vice versa: asking for the alias matches the canonical entry.
+    await expect(isEditionWished('e-alias', serverItems, store)).resolves.toBe(true)
+
+    store.close()
+  })
+
+  it('isEditionWished falls back to the local store with pending overlays', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 276,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    // Not wished yet.
+    await expect(isEditionWished('e1', null, store)).resolves.toBe(false)
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-check-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-17T00:00:00Z',
+    })
+
+    // The pending overlay counts as wished.
+    await expect(isEditionWished('e2', null, store)).resolves.toBe(true)
+    await expect(isEditionWished('e1', null, store)).resolves.toBe(false)
+
+    store.close()
+  })
+
+  it('readLocalWishlist works in IDB mode', async () => {
+    const dbName = uniqueDbName('test-local-wishlist')
+    localStorage.removeItem(`scanister.dataEpoch:${dbName}`)
+    const store = await openCatalogueStore({ name: dbName })
+
+    try {
+      await store.applySyncResponse(
+        baseResponse({
+          cursor: 277,
+          brands: [brand('b1', 'IDB Brand')],
+          flavours: [flavour('f1', 'b1', 'Flavour')],
+          editions: [edition('e1', 'f1', 'Edition')],
+          wishlist: [wishlistItem('e1', { createdAt: '2026-01-18T00:00:00Z' })],
+        }),
+      )
+
+      const items = await readLocalWishlist(store)
+      expect(items).toHaveLength(1)
+      expect(items[0].editionId).toBe('e1')
+      expect(items[0].editionName).toBe('Edition')
+      expect(items[0].createdAt).toBe('2026-01-18T00:00:00Z')
+
+      await store.putOutboxItem({
+        clientMutationId: 'mut-wish-idb-remove',
+        type: 'WISHLIST_REMOVE',
+        payload: { editionId: 'e1' },
+        status: 'pending',
+        createdAt: '2026-01-19T00:00:00Z',
+      })
+
+      const afterRemove = await readLocalWishlist(store)
+      expect(afterRemove).toHaveLength(0)
+    } finally {
+      store.close()
+      await deleteDatabase(dbName)
+      localStorage.removeItem(`scanister.dataEpoch:${dbName}`)
+    }
+  })
+
+  it('editionWishState returns wished and pending flags from local store', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 278,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+        wishlist: [wishlistItem('e1', { createdAt: '2026-01-20T00:00:00Z' })],
+      }),
+    )
+
+    // e1 is wished, not pending.
+    const state1 = await editionWishState('e1', null, store)
+    expect(state1).toEqual({ wished: true, pending: false })
+
+    // e2 is not wished.
+    const state2 = await editionWishState('e2', null, store)
+    expect(state2).toEqual({ wished: false, pending: false })
+
+    store.close()
+  })
+
+  it('editionWishState returns pending flag when outbox has pending add', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 279,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-state-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-21T00:00:00Z',
+    })
+
+    // e2 is wished and pending (from outbox overlay).
+    const state = await editionWishState('e2', null, store)
+    expect(state).toEqual({ wished: true, pending: true })
+
+    store.close()
+  })
+
+  it('editionWishState applies pending overlay when serverItems provided', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 280,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-state-remove',
+      type: 'WISHLIST_REMOVE',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-22T00:00:00Z',
+    })
+
+    // Server says e1 is wished, but pending remove overlay hides it. The
+    // pending mutation still counts so the next toggle queues through outbox.
+    const serverItems = [serverWishlistItem('e1', { createdAt: '2026-01-19T00:00:00Z' })]
+    const state = await editionWishState('e1', serverItems, store)
+    expect(state).toEqual({ wished: false, pending: true })
+
+    store.close()
+  })
+
+  it('editionWishState resolves merge aliases for pending adds', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 281,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-alias', 'f1', 'Alias', {
+            mergedIntoId: 'e-canonical',
+            canonicalId: 'e-canonical',
+          }),
+          edition('e-canonical', 'f1', 'Canonical'),
+        ],
+      }),
+    )
+
+    // Pending add for the alias id.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-state-alias-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e-alias' },
+      status: 'pending',
+      createdAt: '2026-01-23T00:00:00Z',
+    })
+
+    // Asking for the canonical id should find the pending add via alias resolution.
+    const state = await editionWishState('e-canonical', null, store)
+    expect(state).toEqual({ wished: true, pending: true })
+
+    store.close()
+  })
+
+  it('readLocalWishlist sorts pending adds by record createdAt (newest first)', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 282,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2'), edition('e3', 'f1', 'E3')],
+        wishlist: [wishlistItem('e1', { createdAt: '2026-01-01T00:00:00Z' })],
+      }),
+    )
+
+    // Pending add for e2 with a newer createdAt than the stored e1.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-sort-e2',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-03T00:00:00Z',
+    })
+
+    // Pending add for e3 with an even newer createdAt.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-sort-e3',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e3' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+
+    const items = await readLocalWishlist(store)
+    // Newest first: e3 (Jan 4), e2 (Jan 3), e1 (Jan 1).
+    expect(items.map((i) => i.editionId)).toEqual(['e3', 'e2', 'e1'])
+
+    store.close()
+  })
+
+  it('editionWishState returns pending true for a pending remove (online path)', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 283,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-state-pending-remove',
+      type: 'WISHLIST_REMOVE',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-24T00:00:00Z',
+    })
+
+    // Server says e1 is wished; pending remove hides it but still counts as pending.
+    const serverItems = [serverWishlistItem('e1', { createdAt: '2026-01-20T00:00:00Z' })]
+    const state = await editionWishState('e1', serverItems, store)
+    expect(state).toEqual({ wished: false, pending: true })
+
+    store.close()
+  })
+
+  it('editionWishState returns pending true for a duplicate add on already-wished item (online path)', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 284,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-wish-state-dup-add',
+      type: 'WISHLIST_ADD',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-25T00:00:00Z',
+    })
+
+    // Server says e1 is wished; duplicate add marks it pending.
+    const serverItems = [serverWishlistItem('e1', { createdAt: '2026-01-21T00:00:00Z' })]
+    const state = await editionWishState('e1', serverItems, store)
+    expect(state).toEqual({ wished: true, pending: true })
+
+    store.close()
   })
 })

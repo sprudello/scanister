@@ -10,6 +10,7 @@ import ch.sprudello.scanister.catalog.EanRepository;
 import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.catalog.FlavourRepository;
 import ch.sprudello.scanister.collection.FindRepository;
+import ch.sprudello.scanister.collection.WishlistService;
 import ch.sprudello.scanister.points.PointsService;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -48,6 +49,7 @@ public class SyncService {
   private final CanonicalResolver canonicalResolver;
   private final Clock clock;
   private final PointsService pointsService;
+  private final WishlistService wishlistService;
 
   public SyncService(
       SyncRepository syncRepository,
@@ -59,7 +61,8 @@ public class SyncService {
       UserRepository userRepository,
       CanonicalResolver canonicalResolver,
       Clock clock,
-      PointsService pointsService) {
+      PointsService pointsService,
+      WishlistService wishlistService) {
     this.syncRepository = syncRepository;
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
@@ -70,6 +73,7 @@ public class SyncService {
     this.canonicalResolver = canonicalResolver;
     this.clock = clock;
     this.pointsService = pointsService;
+    this.wishlistService = wishlistService;
   }
 
   /**
@@ -122,7 +126,7 @@ public class SyncService {
     body.put("editions", editionMaps(editions, eans));
     body.put("eans", eanMaps(eans));
     body.put("myFinds", myFindMaps(user.id()));
-    body.put("wishlist", List.of());
+    body.put("wishlist", wishlistService.syncWishlist(user.id()));
     return body;
   }
 
@@ -140,7 +144,7 @@ public class SyncService {
       body.put("editions", List.of());
       body.put("eans", List.of());
       body.put("myFinds", myFindMaps(user.id()));
-      body.put("wishlist", List.of());
+      body.put("wishlist", wishlistService.syncWishlist(user.id()));
       return body;
     }
 
@@ -167,7 +171,7 @@ public class SyncService {
     body.put("editions", editionMaps(editions, eanRepository.findByEditionIds(editionIds)));
     body.put("eans", eanMaps(eans));
     body.put("myFinds", myFindMaps(user.id()));
-    body.put("wishlist", List.of());
+    body.put("wishlist", wishlistService.syncWishlist(user.id()));
     return body;
   }
 

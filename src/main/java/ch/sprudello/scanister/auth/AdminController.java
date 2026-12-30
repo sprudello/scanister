@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.collection.WishlistRepository;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
@@ -29,6 +30,7 @@ public class AdminController {
   private final InviteRepository inviteRepository;
   private final InviteService inviteService;
   private final RecoveryTokenService recoveryTokenService;
+  private final WishlistRepository wishlistRepository;
   private final Clock clock;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
@@ -39,6 +41,7 @@ public class AdminController {
       InviteRepository inviteRepository,
       InviteService inviteService,
       RecoveryTokenService recoveryTokenService,
+      WishlistRepository wishlistRepository,
       Clock clock) {
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
@@ -46,6 +49,7 @@ public class AdminController {
     this.inviteRepository = inviteRepository;
     this.inviteService = inviteService;
     this.recoveryTokenService = recoveryTokenService;
+    this.wishlistRepository = wishlistRepository;
     this.clock = clock;
   }
 
@@ -217,6 +221,7 @@ public class AdminController {
     userRepository.markDeleted(id, now);
     sessionRepository.deleteByUserId(id);
     passkeyRepository.deleteByUserId(id);
+    wishlistRepository.deleteByUserId(id);
 
     return ResponseEntity.noContent().build();
   }

@@ -12,7 +12,7 @@ import type { EditionType } from '../api/catalog'
 export const CATALOGUE_DB_NAME = 'scanister-catalogue'
 
 /** Schema version; bump only together with an onupgradeneeded migration. */
-export const CATALOGUE_DB_VERSION = 1
+export const CATALOGUE_DB_VERSION = 2
 
 /** All object stores created by the catalogue schema, in creation order. */
 export const CATALOGUE_STORE_NAMES = [
@@ -185,6 +185,16 @@ export type StoredFind = SyncFind & { pending?: boolean }
 export type StoredEan = SyncEan & { pending?: boolean }
 
 /**
+ * One barcode's complete target set as stored in the grouped `eans` object
+ * store (keyPath `code`, E11-S5). A code can link to several editions or
+ * flavours, so every response row for a code is collected into one group.
+ */
+export type StoredEanGroup = {
+  code: string
+  targets: SyncEan[]
+}
+
+/**
  * A wishlist item as stored locally and delivered by the sync response. The
  * `wishlist` object store uses inline keyPath `editionId`, so every item must
  * carry a string `editionId`; the sync response types it loosely (`unknown[]`)
@@ -198,11 +208,15 @@ export type PendingMutationType =
   | 'CREATE_FLAVOUR'
   | 'CREATE_EDITION'
   | 'ATTACH_EAN'
+  /** Replace every target of one code with a single target (E11-S5). */
+  | 'REASSIGN_EAN'
   | 'CREATE_FIND'
   /** Atomic edition + photo + find (E11-S2); carries `fullBlob`/`previewBlob`. */
   | 'CREATE_EDITION_FIND'
   | 'WISHLIST_ADD'
   | 'WISHLIST_REMOVE'
+  /** Edition photo upload queued for an existing edition (E11-S5). */
+  | 'ADD_EDITION_PHOTO'
 
 /** Outbox lifecycle status; every non-sent status still overlays local reads. */
 export type OutboxStatus = 'pending' | 'sending' | 'failed'

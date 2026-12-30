@@ -13,10 +13,17 @@ import type {
   FlavourWithCounts,
 } from '../api/catalog'
 import type { CollectionItem } from '../api/collection'
+import type { WishlistItem } from '../api/wishlist'
 import { localRarity } from '../search/SearchEngine'
 import type { CatalogueStore } from './CatalogueStore'
 import { getCatalogueStore } from './CatalogueStore'
-import type { CatalogueMeta, StoredEdition, StoredFind } from './schema'
+import type {
+  CatalogueMeta,
+  OutboxRecord,
+  StoredEdition,
+  StoredFind,
+  StoredWishlistItem,
+} from './schema'
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -53,6 +60,9 @@ export type LocalEditionDetail = EditionDetail & {
   /** True when the edition itself is a not-yet-sent outbox overlay. */
   editionPending?: boolean
 }
+
+/** A wishlist item as read locally; `pending` marks an unsent outbox overlay. */
+export type LocalWishlistItem = WishlistItem & { pending?: boolean }
 
 // ---------------------------------------------------------------------------
 // Store resolution
@@ -451,4 +461,309 @@ export async function readLocalCollection(store?: CatalogueStore): Promise<Local
   })
 
   return items
+}
+
+// ---------------------------------------------------------------------------
+// Wishlist read adapters (E5-S3)
+// ---------------------------------------------------------------------------
+
+/** True when an outbox record still overlays local reads (same rule as the store). */
+function isPendingWishlistRecord(record: OutboxRecord): boolean {
+  return record.status === 'pending' || record.status === 'sending' || record.status === 'failed'
+}
+
+/** Read `createdAt` defensively; stored wishlist items are loosely typed. */
+function storedWishlistCreatedAt(item: StoredWishlistItem): string {
+  return typeof item.createdAt === 'string' ? item.createdAt : ''
+}
+
+/** Read the `editionId` from a wishlist outbox payload; null when missing. */
+function wishlistPayloadEditionId(record: OutboxRecord): string | null {
+  const value = record.payload?.editionId
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+/** Deterministic order for pending wishlist records (same rule as the outbox). */
+function byWishlistMutationOrder(a: OutboxRecord, b: OutboxRecord): number {
+  const seqA = a.sequence ?? Number.MAX_SAFE_INTEGER
+  const seqB = b.sequence ?? Number.MAX_SAFE_INTEGER
+  if (seqA !== seqB) return seqA - seqB
+
+  const createdA = a.createdAt ?? ''
+  const createdB = b.createdAt ?? ''
+  if (createdA !== createdB) return createdA.localeCompare(createdB)
+
+  return a.clientMutationId.localeCompare(b.clientMutationId)
+}
+
+/**
+ * Build a local wishlist item from a stored edition. Owner names are not part
+ * of the synced catalogue rows, so `owners` is always empty offline (the same
+ * limitation as {@link readLocalEdition}'s owners list); `ownerCount` and the
+ * discoverer fields still come from the stored edition.
+ */
+function wishlistItemFromEdition(
+  canonicalId: string,
+  edition: StoredEdition,
+  createdAt: string,
+  flavourBrandIndex: Map<string, string>,
+): LocalWishlistItem {
+  return {
+    editionId: canonicalId,
+    // E11-S3: old cached rows may lack the field; default to SPECIAL.
+    editionType: edition.editionType ?? 'SPECIAL',
+    editionName: edition.name,
+    brandId: flavourBrandIndex.get(edition.flavourId) ?? '',
+    brandName: edition.brandName,
+    flavourId: edition.flavourId,
+    flavourName: edition.flavourName,
+    titlePhotoId: edition.titlePhotoId,
+    discovererId: edition.discovererId,
+    discovererName: edition.discovererName,
+    ownerCount: edition.ownerCount,
+    // Offline limitation: synced rows carry no owner names (privacy), so the
+    // list cannot be built locally; ownerCount still shows how many own it.
+    owners: [],
+    places: edition.places.map((place) => ({
+      userId: place.userId,
+      displayName: place.displayName,
+      placeText: place.placeText,
+      placeCountry: place.placeCountry,
+      foundAt: place.foundAt,
+    })),
+    createdAt,
+  }
+}
+
+/**
+ * Read the current user's wishlist from the local store with pending outbox
+ * overlays applied. Items are canonicalized through merge chains, deduped per
+ * canonical edition (earliest `createdAt` wins), and hidden when their
+ * canonical edition is missing, deleted or merged away. Sorted by
+ * `createdAt` descending, then `editionId` ascending for determinism.
+ */
+export async function readLocalWishlist(store?: CatalogueStore): Promise<LocalWishlistItem[]> {
+  const s = await resolveStore(store)
+  const [storedItems, editions, flavours, outboxRecords] = await Promise.all([
+    s.listWishlist(),
+    s.listEditions(),
+    s.listFlavours(),
+    s.listOutboxItems(),
+  ])
+
+  // Active edition map (never contains deleted/merged rows); includes pending
+  // CREATE_EDITION overlays so offline-created editions can be wished.
+  const activeMap = new Map<string, StoredEdition>()
+  for (const edition of editions) {
+    activeMap.set(edition.id, edition)
+  }
+
+  const flavourBrandIndex = buildFlavourBrandIndex(flavours)
+
+  // Resolve stored items to canonical ids; keep the earliest createdAt per
+  // canonical id and skip items whose canonical edition is not active.
+  const kept = new Map<string, { item: LocalWishlistItem }>()
+  for (const stored of storedItems) {
+    const canonicalId = await s.resolveCanonicalEditionId(stored.editionId)
+    const edition = activeMap.get(canonicalId)
+    if (!edition) continue
+
+    const createdAt = storedWishlistCreatedAt(stored)
+    const existing = kept.get(canonicalId)
+    if (existing && existing.item.createdAt.localeCompare(createdAt) <= 0) continue
+    // Pending markers are overlay state, not stored data: never copy them in.
+    kept.set(canonicalId, {
+      item: wishlistItemFromEdition(canonicalId, edition, createdAt, flavourBrandIndex),
+    })
+  }
+
+  const pending = outboxRecords.filter(isPendingWishlistRecord).sort(byWishlistMutationOrder)
+  for (const record of pending) {
+    if (record.type !== 'WISHLIST_ADD' && record.type !== 'WISHLIST_REMOVE') continue
+    const rawEditionId = wishlistPayloadEditionId(record)
+    if (rawEditionId === null) continue
+
+    // A remove deletes the canonical entry (and any raw-id duplicate) even when
+    // the edition itself is no longer in the local catalogue.
+    if (record.type === 'WISHLIST_REMOVE') {
+      const canonicalId = await s.resolveCanonicalEditionId(rawEditionId)
+      kept.delete(canonicalId)
+      kept.delete(rawEditionId)
+      continue
+    }
+
+    // An add only creates an entry when the edition exists locally; otherwise
+    // there is nothing to show and the server resolves it on flush.
+    const canonicalId = await s.resolveCanonicalEditionId(rawEditionId)
+    const edition = activeMap.get(canonicalId)
+    if (!edition) continue
+
+    const existing = kept.get(canonicalId)
+    if (existing) {
+      // Already wished: keep the earlier createdAt, mark as pending overlay.
+      existing.item.pending = true
+      continue
+    }
+    kept.set(canonicalId, {
+      item: {
+        ...wishlistItemFromEdition(canonicalId, edition, record.createdAt ?? '', flavourBrandIndex),
+        pending: true,
+      },
+    })
+  }
+
+  const items = [...kept.values()].map((entry) => entry.item)
+
+  // Sort: newest createdAt first, then editionId ascending for determinism.
+  items.sort((a, b) => {
+    const timeCompare = b.createdAt.localeCompare(a.createdAt)
+    if (timeCompare !== 0) return timeCompare
+    return a.editionId.localeCompare(b.editionId)
+  })
+
+  return items
+}
+
+/**
+ * Overlay pending wishlist outbox mutations onto a server wishlist list (the
+ * online path: the API response is authoritative, local pending adds/removes
+ * adjust it). Server items are canonicalized through merge chains and deduped
+ * per canonical id (earliest `createdAt` wins); the result keeps the server
+ * order (`createdAt` descending, then `editionId` ascending) with the pending
+ * markers applied.
+ */
+export async function applyPendingWishlistOverlay(
+  items: WishlistItem[],
+  store?: CatalogueStore,
+): Promise<LocalWishlistItem[]> {
+  const s = await resolveStore(store)
+  const [editions, flavours, outboxRecords] = await Promise.all([
+    s.listEditions(),
+    s.listFlavours(),
+    s.listOutboxItems(),
+  ])
+
+  const activeMap = new Map<string, StoredEdition>()
+  for (const edition of editions) {
+    activeMap.set(edition.id, edition)
+  }
+
+  const flavourBrandIndex = buildFlavourBrandIndex(flavours)
+
+  // Canonicalize the server list; keep the earliest createdAt per canonical id.
+  const kept = new Map<string, LocalWishlistItem>()
+  for (const item of items) {
+    const canonicalId = await s.resolveCanonicalEditionId(item.editionId)
+    const existing = kept.get(canonicalId)
+    if (existing && existing.createdAt.localeCompare(item.createdAt) <= 0) continue
+    kept.set(canonicalId, { ...item, editionId: canonicalId })
+  }
+
+  const pending = outboxRecords.filter(isPendingWishlistRecord).sort(byWishlistMutationOrder)
+  for (const record of pending) {
+    if (record.type !== 'WISHLIST_ADD' && record.type !== 'WISHLIST_REMOVE') continue
+    const rawEditionId = wishlistPayloadEditionId(record)
+    if (rawEditionId === null) continue
+
+    if (record.type === 'WISHLIST_REMOVE') {
+      const canonicalId = await s.resolveCanonicalEditionId(rawEditionId)
+      kept.delete(canonicalId)
+      kept.delete(rawEditionId)
+      continue
+    }
+
+    // Pending add: only when the edition exists locally; a server item that is
+    // still present stays as-is but gets marked pending so the next toggle
+    // queues through outbox instead of calling the API directly.
+    const canonicalId = await s.resolveCanonicalEditionId(rawEditionId)
+    if (kept.has(canonicalId)) {
+      kept.get(canonicalId)!.pending = true
+      continue
+    }
+    const edition = activeMap.get(canonicalId)
+    if (!edition) continue
+
+    kept.set(canonicalId, {
+      ...wishlistItemFromEdition(canonicalId, edition, record.createdAt ?? '', flavourBrandIndex),
+      pending: true,
+    })
+  }
+
+  const result = [...kept.values()]
+  result.sort((a, b) => {
+    const timeCompare = b.createdAt.localeCompare(a.createdAt)
+    if (timeCompare !== 0) return timeCompare
+    return a.editionId.localeCompare(b.editionId)
+  })
+
+  return result
+}
+
+/**
+ * Get the wish state for an edition, including pending outbox overlays.
+ * Returns both whether the edition is wished and whether a pending mutation
+ * exists for it. Online, pass the server list from `getWishlist()`; offline
+ * (or as a fallback), omit it and the local store with pending overlays is
+ * consulted. Merge aliases resolve to their canonical id before comparison.
+ */
+export async function editionWishState(
+  editionId: string,
+  serverItems?: WishlistItem[] | null,
+  store?: CatalogueStore,
+): Promise<{ wished: boolean; pending: boolean }> {
+  const s = await resolveStore(store)
+  const canonicalId = await s.resolveCanonicalEditionId(editionId)
+
+  // Compute effective items with pending overlays applied.
+  const effective =
+    serverItems !== undefined && serverItems !== null
+      ? await applyPendingWishlistOverlay(serverItems, s)
+      : await readLocalWishlist(s)
+
+  // Check for any pending outbox mutation targeting this edition (by canonical
+  // id or alias). This catches pending removes (which delete the item from the
+  // effective list) and duplicate adds (which mark the existing item pending).
+  const outboxRecords = await s.listOutboxItems()
+  let hasPendingMutation = false
+  for (const record of outboxRecords) {
+    if (!isPendingWishlistRecord(record)) continue
+    if (record.type !== 'WISHLIST_ADD' && record.type !== 'WISHLIST_REMOVE') continue
+    const rawEditionId = wishlistPayloadEditionId(record)
+    if (rawEditionId === null) continue
+    // Match by canonical resolution, or defensively by raw id equality.
+    if (rawEditionId === editionId || rawEditionId === canonicalId) {
+      hasPendingMutation = true
+      break
+    }
+    const resolved = await s.resolveCanonicalEditionId(rawEditionId)
+    if (resolved === canonicalId) {
+      hasPendingMutation = true
+      break
+    }
+  }
+
+  // Find the entry matching the canonical id (or any alias that resolves to it).
+  for (const item of effective) {
+    const itemCanonical = await s.resolveCanonicalEditionId(item.editionId)
+    if (itemCanonical === canonicalId) {
+      return { wished: true, pending: item.pending === true || hasPendingMutation }
+    }
+  }
+
+  return { wished: false, pending: hasPendingMutation }
+}
+
+/**
+ * True when the edition is on the current user's wishlist. Online, pass the
+ * server list from `getWishlist()`; offline (or as a fallback), omit it and
+ * the local store with pending overlays is consulted. Merge aliases resolve to
+ * their canonical id before comparison.
+ */
+export async function isEditionWished(
+  editionId: string,
+  serverItems?: WishlistItem[] | null,
+  store?: CatalogueStore,
+): Promise<boolean> {
+  const state = await editionWishState(editionId, serverItems, store)
+  return state.wished
 }

@@ -7,6 +7,7 @@ import {
   getEdition,
   createEdition,
   lookupEan,
+  reassignEan,
   createEan,
   updateBrandName,
   updateFlavourName,
@@ -373,6 +374,134 @@ describe('lookupEan', () => {
       body: undefined,
       headers: {},
       credentials: 'include',
+    })
+  })
+})
+
+describe('reassignEan', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/eans/{code}/reassign with JSON body and returns EanLookup', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: '4006381333931',
+        targets: [
+          {
+            flavourId: 'f2',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            flavour: {
+              id: 'f2',
+              brandId: 'b1',
+              brandName: 'Red Bull',
+              name: 'Tropical',
+              normalizedName: 'tropical',
+            },
+            edition: null,
+          },
+        ],
+        flavourId: 'f2',
+        editionId: null,
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: true,
+        flavour: {
+          id: 'f2',
+          brandId: 'b1',
+          brandName: 'Red Bull',
+          name: 'Tropical',
+          normalizedName: 'tropical',
+        },
+        edition: null,
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await reassignEan('4006381333931', { flavourId: 'f2' })
+
+    expect(result.code).toBe('4006381333931')
+    expect(result.targets).toHaveLength(1)
+    expect(result.targets[0].flavour?.name).toBe('Tropical')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/eans/4006381333931/reassign')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(JSON.parse(String(init.body))).toEqual({ flavourId: 'f2' })
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('URL-encodes special characters in the code', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 'a b/c',
+        targets: [],
+        flavourId: null,
+        editionId: null,
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: false,
+        flavour: null,
+        edition: null,
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await reassignEan('a b/c', { editionId: 'e1' })
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/eans/a%20b%2Fc/reassign')
+  })
+
+  it('includes only the provided fields in the body', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: '12345678',
+        targets: [],
+        flavourId: null,
+        editionId: 'e1',
+        source: 'OPEN_FOOD_FACTS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: true,
+        flavour: null,
+        edition: {
+          id: 'e1',
+          flavourId: 'f1',
+          brandId: 'b1',
+          brandName: 'Test',
+          flavourName: 'Flavour',
+          name: 'Edition',
+          normalizedName: 'edition',
+        },
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await reassignEan('12345678', { editionId: 'e1', source: 'OPEN_FOOD_FACTS' })
+
+    const call = mockFetch.mock.calls[0]
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(JSON.parse(String(init.body))).toEqual({ editionId: 'e1', source: 'OPEN_FOOD_FACTS' })
+  })
+
+  it('propagates API errors from the server', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse({ error: { code: 'EAN_NOT_FOUND', message: 'Not found' } }, 404),
+      )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await expect(reassignEan('99999999', { flavourId: 'f1' })).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 404,
+      code: 'EAN_NOT_FOUND',
     })
   })
 })

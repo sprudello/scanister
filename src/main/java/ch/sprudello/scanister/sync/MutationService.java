@@ -4,6 +4,8 @@ import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.catalog.CatalogService;
 import ch.sprudello.scanister.collection.FindService;
+import ch.sprudello.scanister.collection.WishlistService;
+import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.common.JsonBody;
 import ch.sprudello.scanister.photos.PhotoRepository;
 import ch.sprudello.scanister.photos.PhotoService;
@@ -37,8 +39,12 @@ public class MutationService {
           "CREATE_FLAVOUR",
           "CREATE_EDITION",
           "ATTACH_EAN",
+          "REASSIGN_EAN",
           "CREATE_FIND",
-          "CREATE_EDITION_FIND");
+          "CREATE_EDITION_FIND",
+          "ADD_EDITION_PHOTO",
+          "WISHLIST_ADD",
+          "WISHLIST_REMOVE");
 
   /** Base64 length bound for one photo variant; decoded bytes are bounded by PhotoService. */
   private static final int MAX_PHOTO_BASE64_LENGTH = 500_000;
@@ -47,6 +53,7 @@ public class MutationService {
   private final CatalogService catalogService;
   private final FindService findService;
   private final PhotoService photoService;
+  private final WishlistService wishlistService;
   private final Clock clock;
   private final TransactionTemplate transactionTemplate;
   private final ObjectConverter objectConverter = new ObjectConverter();
@@ -56,12 +63,14 @@ public class MutationService {
       CatalogService catalogService,
       FindService findService,
       PhotoService photoService,
+      WishlistService wishlistService,
       PlatformTransactionManager transactionManager,
       Clock clock) {
     this.mutationRepository = mutationRepository;
     this.catalogService = catalogService;
     this.findService = findService;
     this.photoService = photoService;
+    this.wishlistService = wishlistService;
     this.transactionTemplate = new TransactionTemplate(transactionManager);
     this.clock = clock;
   }
@@ -120,9 +129,9 @@ public class MutationService {
     // are written below.
     final StoredResult[] replayInside = new StoredResult[1];
 
-    // For CREATE_FIND and CREATE_EDITION_FIND: validate the photo shape, decode and prepare the
-    // files OUTSIDE the DB transaction. Errors before this point write no files; errors after do
-    // are cleaned up below.
+    // For CREATE_FIND, CREATE_EDITION_FIND and ADD_EDITION_PHOTO: validate the photo shape, decode
+    // and prepare the files OUTSIDE the DB transaction. Errors before this point write no files;
+    // errors after do are cleaned up below.
     PhotoRepository.PhotoRecord preparedPhoto = null;
     String editionId = null;
     String flavourId = null;
@@ -185,6 +194,29 @@ public class MutationService {
 
       preparedPhoto =
           photoService.prepareUploadBytesForNewEdition(fullBytes, previewBytes, user.id());
+    } else if ("ADD_EDITION_PHOTO".equals(type)) {
+      Object photoValue = body.get("photo");
+      if (!(photoValue instanceof Map<?, ?>)) {
+        throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "photo is required for ADD_EDITION_PHOTO");
+      }
+      @SuppressWarnings("unchecked")
+      Map<String, Object> photo = (Map<String, Object>) photoValue;
+      String fullBase64 = requireNonEmptyString(photo, "fullBase64");
+      String previewBase64 = requireNonEmptyString(photo, "previewBase64");
+
+      byte[] fullBytes = decodePhoto(fullBase64);
+      byte[] previewBytes = decodePhoto(previewBase64);
+
+      editionId = JsonBody.strictString(payload, "editionId");
+      if (editionId == null || editionId.isBlank()) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "editionId is required");
+      }
+
+      preparedPhoto =
+          photoService.prepareUploadBytes(editionId, fullBytes, previewBytes, user.id());
     }
 
     final PhotoRepository.PhotoRecord finalPreparedPhoto = preparedPhoto;
@@ -220,6 +252,12 @@ public class MutationService {
                   case "CREATE_FLAVOUR" -> createFlavour(payload, user.id());
                   case "CREATE_EDITION" -> createEdition(payload, user.id());
                   case "ATTACH_EAN" -> attachEan(payload, user.id());
+                  case "REASSIGN_EAN" -> reassignEan(payload, user.id());
+                  case "WISHLIST_ADD" ->
+                      wishlistService.addWish(user.id(), JsonBody.strictString(payload, "editionId"));
+                  case "WISHLIST_REMOVE" ->
+                      wishlistService.removeWish(
+                          user.id(), JsonBody.strictString(payload, "editionId"));
                   case "CREATE_FIND" -> {
                     photoService.savePreparedPhoto(finalPreparedPhoto);
                     yield findService.createFind(
@@ -266,6 +304,15 @@ public class MutationService {
                     Map<String, Object> combined = new LinkedHashMap<>(edition);
                     combined.put("find", find);
                     yield combined;
+                  }
+                  case "ADD_EDITION_PHOTO" -> {
+                    photoService.savePreparedPhoto(finalPreparedPhoto);
+                    Map<String, Object> photoResult = new LinkedHashMap<>();
+                    photoResult.put("id", finalPreparedPhoto.id());
+                    photoResult.put("editionId", finalPreparedPhoto.editionId());
+                    photoResult.put("userId", finalPreparedPhoto.userId());
+                    photoResult.put("createdAt", Timestamps.format(finalPreparedPhoto.createdAt()));
+                    yield photoResult;
                   }
                   default ->
                       throw new ApiException(
@@ -371,6 +418,14 @@ public class MutationService {
     String editionId = JsonBody.strictString(payload, "editionId");
     String source = JsonBody.strictString(payload, "source");
     return catalogService.createEan(code, flavourId, editionId, source, userId);
+  }
+
+  private Map<String, Object> reassignEan(Map<String, Object> payload, String userId) {
+    String code = JsonBody.strictString(payload, "code");
+    String flavourId = JsonBody.strictString(payload, "flavourId");
+    String editionId = JsonBody.strictString(payload, "editionId");
+    String source = JsonBody.strictString(payload, "source");
+    return catalogService.reassignEan(code, flavourId, editionId, source, userId);
   }
 
   private String requireNonEmptyString(Map<String, Object> map, String key) {

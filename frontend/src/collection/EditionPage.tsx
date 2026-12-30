@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getEdition, updateEditionName } from '../api/catalog'
 import { photoUrl } from '../api/photos'
 import { ApiError } from '../api/client'
+import { addToWishlist, getWishlist, removeFromWishlist } from '../api/wishlist'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
@@ -19,9 +20,9 @@ import { formatDate } from '../lib/formatDate'
 import useOnlineStatus from '../lib/useOnlineStatus'
 import { isNetworkError } from '../lib/errors'
 import type { LocalEditionDetail } from '../offline/localCatalog'
-import { isLocalCatalogueSynced, readLocalEdition } from '../offline/localCatalog'
+import { isLocalCatalogueSynced, readLocalEdition, editionWishState } from '../offline/localCatalog'
 import { CATALOGUE_UPDATED_EVENT, notifyCatalogueMutation } from '../offline/SyncManager'
-import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
+import { OUTBOX_CHANGED_EVENT, enqueueOutboxMutation } from '../offline/Outbox'
 import { editionDisplayName, editionTypeOf } from '../catalog/editionDisplay'
 import FindForm from './FindForm'
 
@@ -81,6 +82,14 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
   const [findQueued, setFindQueued] = useState(false)
   const [showMergeDialog, setShowMergeDialog] = useState(false)
   const [titlePhotoFailedId, setTitlePhotoFailedId] = useState<string | null>(null)
+  // Wish list toggle (E5-S3).
+  const [wished, setWished] = useState(false)
+  const [wishSaving, setWishSaving] = useState(false)
+  const [wishPending, setWishPending] = useState(false)
+  const [wishError, setWishError] = useState<string | null>(null)
+  // Edition id for which wish state has finished loading; the toggle stays
+  // disabled until it matches so a quick tap cannot race the async load.
+  const [wishLoadedFor, setWishLoadedFor] = useState<string | null>(null)
 
   // Reload silently when the catalogue or outbox changes elsewhere (E2-S7).
   useEffect(() => {
@@ -165,6 +174,44 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
     }
   }, [editionId, reloadKey, online])
 
+  // Load wish state when edition loads or online/offline changes (E5-S3).
+  useEffect(() => {
+    if (!edition) return
+    let cancelled = false
+
+    const loadWishState = async () => {
+      try {
+        if (online) {
+          // Online: fetch server wishlist and check against it. Any failure
+          // (network or API) falls back to the local store with pending overlay.
+          const serverItems = await getWishlist().catch(() => null)
+          if (cancelled) return
+          const state = await editionWishState(edition.id, serverItems)
+          if (!cancelled) {
+            setWished(state.wished)
+            setWishPending(state.pending)
+            setWishLoadedFor(edition.id)
+          }
+        } else {
+          // Offline: check local store with pending overlays.
+          const state = await editionWishState(edition.id, null)
+          if (!cancelled) {
+            setWished(state.wished)
+            setWishPending(state.pending)
+            setWishLoadedFor(edition.id)
+          }
+        }
+      } catch {
+        // Wish state load failure should not break the page; leave wished as-is.
+      }
+    }
+
+    loadWishState()
+    return () => {
+      cancelled = true
+    }
+  }, [edition, online, reloadKey])
+
   const retry = () => {
     setLoading(true)
     setError(null)
@@ -177,6 +224,63 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
     setFindQueued(false)
     notifyCatalogueMutation()
     retry()
+  }
+
+  /** Toggle wish list state (E5-S3). */
+  const handleWishToggle = async () => {
+    if (!edition || wishSaving || wishLoadedFor !== edition.id) return
+    setWishSaving(true)
+    setWishError(null)
+
+    const next = !wished
+    const displayName = editionDisplayName(edition, edition.flavourName)
+
+    try {
+      // If offline OR a pending wishlist mutation exists for this edition,
+      // queue through outbox instead of direct API call. This prevents a pending
+      // ADD then online REMOVE from bypassing the outbox and being reversed by
+      // a late flush.
+      if (!online || wishPending) {
+        await enqueueOutboxMutation({
+          type: next ? 'WISHLIST_ADD' : 'WISHLIST_REMOVE',
+          payload: { editionId: edition.id },
+          name: displayName,
+        })
+        setWished(next)
+        setWishPending(true)
+      } else {
+        // Online and not pending: call API directly.
+        if (next) {
+          await addToWishlist(edition.id)
+        } else {
+          await removeFromWishlist(edition.id)
+        }
+        setWished(next)
+        setWishPending(false)
+        notifyCatalogueMutation()
+      }
+    } catch (err: unknown) {
+      if (isNetworkError(err)) {
+        // Network error while online: fall back to outbox.
+        try {
+          await enqueueOutboxMutation({
+            type: next ? 'WISHLIST_ADD' : 'WISHLIST_REMOVE',
+            payload: { editionId: edition.id },
+            name: displayName,
+          })
+          setWished(next)
+          setWishPending(true)
+        } catch {
+          // Enqueue failed: show error, leave state unchanged.
+          setWishError(en.editionPage.wishErrors.toggleFailed)
+        }
+      } else {
+        // Other error (e.g. 500): show error, leave state unchanged.
+        setWishError(en.editionPage.wishErrors.toggleFailed)
+      }
+    } finally {
+      setWishSaving(false)
+    }
   }
 
   if (loading) {
@@ -283,6 +387,29 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
           )}
         </div>
       )}
+
+      {/* Wish list toggle (E5-S3) */}
+      <div className="flex flex-col gap-2">
+        <Button
+          variant={wished ? 'secondary' : 'primary'}
+          onClick={handleWishToggle}
+          disabled={wishSaving || wishLoadedFor !== edition.id}
+          aria-pressed={wished}
+          className="min-h-11"
+        >
+          {wished ? en.editionPage.wishlisted : en.editionPage.wishButton}
+        </Button>
+        {wishPending && (
+          <p role="status" className="m-0 text-sm text-yellow-200">
+            {en.pending.itemWaiting}
+          </p>
+        )}
+        {wishError && (
+          <p role="alert" className="m-0 text-sm text-red-400">
+            {wishError}
+          </p>
+        )}
+      </div>
 
       {/* Title photo or placeholder */}
       {edition.titlePhotoId && titlePhotoFailedId !== edition.id ? (

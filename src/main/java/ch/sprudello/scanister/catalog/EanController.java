@@ -48,8 +48,23 @@ public class EanController {
       throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "code is required");
     }
 
-    Map<String, Object> ean =
-        catalogService.createEan(code, flavourId, editionId, source, user.id());
+    Map<String, Object> ean = catalogService.createEan(code, flavourId, editionId, source, user.id());
+    return ResponseEntity.ok(ean);
+  }
+
+  @PostMapping("/{code}/reassign")
+  public ResponseEntity<Map<String, Object>> reassignEan(
+      @PathVariable String code,
+      @RequestBody(required = false) String rawBody,
+      HttpServletRequest request) {
+    AuthUser user = AuthContext.require(request);
+    Map<String, Object> body = JsonBody.parse(rawBody);
+
+    String flavourId = JsonBody.strictString(body, "flavourId");
+    String editionId = JsonBody.strictString(body, "editionId");
+    String source = JsonBody.strictString(body, "source");
+
+    Map<String, Object> ean = catalogService.reassignEan(code, flavourId, editionId, source, user.id());
     return ResponseEntity.ok(ean);
   }
 }

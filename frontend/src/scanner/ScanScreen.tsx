@@ -5,13 +5,13 @@ import ManualEntry from './ManualEntry'
 import Button from '../components/ui/Button'
 import LoadingState from '../components/ui/LoadingState'
 import ErrorState from '../components/ui/ErrorState'
+import KnownBarcodeScreen from './KnownBarcodeScreen'
 import { resolveEan } from './EanLookup'
 import type { EanLookupOutcome, OffProduct } from './EanLookup'
 import { isValidEanCode } from './eanCode'
 import { navigate } from '../app/router'
 import { getCatalogueStore } from '../offline/CatalogueStore'
 import { deletePendingScan, savePendingScan } from '../offline/PendingScans'
-import { editionDisplayName } from '../catalog/editionDisplay'
 
 type Mode = 'camera' | 'manual'
 
@@ -263,66 +263,13 @@ export default function ScanScreen({ onClose }: Props) {
 
       {/* Result panel: shown when the local catalogue has the code */}
       {localResult && (
-        <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-[60] bg-card/95 p-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
-          <div className="flex flex-col gap-3">
-            {/* Source badge */}
-            <div
-              role="status"
-              className="inline-block self-start rounded-full bg-accent px-3 py-1 text-sm font-bold text-[#141C30]"
-            >
-              {localResult.source === 'OURS' ? en.scanScreen.sourceOurs : en.scanScreen.sourceOff}
-            </div>
-
-            {/* Target info */}
-            <div className="flex flex-col gap-1">
-              {localResult.edition && (
-                <>
-                  <p className="m-0 text-lg font-bold">
-                    {editionDisplayName(localResult.edition, localResult.edition.flavourName)}
-                  </p>
-                  <p className="m-0 text-sm text-text-muted">
-                    {localResult.edition.brandName} · {localResult.edition.flavourName}
-                  </p>
-                </>
-              )}
-              {!localResult.edition && localResult.flavour && (
-                <>
-                  <p className="m-0 text-lg font-bold">{localResult.flavour.name}</p>
-                  <p className="m-0 text-sm text-text-muted">{localResult.flavour.brandName}</p>
-                </>
-              )}
-            </div>
-
-            {/* Action buttons */}
-            <div className="flex flex-col gap-2">
-              {localResult.edition && (
-                <Button
-                  onClick={() =>
-                    navigate(`/editions/${encodeURIComponent(localResult.edition!.id)}`)
-                  }
-                >
-                  {en.scanScreen.openEdition}
-                </Button>
-              )}
-              {!localResult.edition && localResult.flavour && (
-                <Button
-                  onClick={() =>
-                    navigate(`/catalog/flavours/${encodeURIComponent(localResult.flavour!.id)}`)
-                  }
-                >
-                  {en.scanScreen.chooseEdition}
-                </Button>
-              )}
-              <Button variant="secondary" onClick={handleScanAnother}>
-                {en.scanScreen.scanAnother}
-              </Button>
-            </div>
-
-            {/* Attribution link */}
-            <Button variant="ghost" onClick={() => navigate('/about')}>
-              {en.scanScreen.aboutLink}
-            </Button>
-          </div>
+        <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-[60] max-h-[85vh] overflow-y-auto bg-card/95 pb-[calc(16px+env(safe-area-inset-bottom))]">
+          <KnownBarcodeScreen
+            code={localResult.code}
+            lookup={localResult}
+            onScanAnother={handleScanAnother}
+            onReload={() => void performLookup(lastAttemptedCode)}
+          />
         </div>
       )}
 

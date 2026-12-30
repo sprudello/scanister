@@ -30,6 +30,7 @@ import ScanScreen from './scanner/ScanScreen'
 import SearchScreen from './search/SearchScreen'
 import EditionPage from './collection/EditionPage'
 import MyCollection from './collection/MyCollection'
+import WishList from './collection/WishList'
 import PointsBreakdown from './points/PointsBreakdown'
 import Leaderboard from './points/Leaderboard'
 import BrandList from './catalog/BrandList'
@@ -668,6 +669,26 @@ export default function App() {
     )
   }
 
+  // Wish list route: /wishlist (E5-S3), reachable from the Me tab.
+  // Authenticated member route like /collection.
+  if (path === '/wishlist') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button variant="ghost" onClick={() => navigate('/')} aria-label={en.wishlist.back}>
+              ← {en.wishlist.back}
+            </Button>
+          </header>
+          <WishList />
+        </main>
+      </div>
+    )
+  }
+
   // Leaderboard route: /leaderboard (E4-S3), reachable from the Me tab.
   // Authenticated member route like /collection.
   if (path === '/leaderboard') {
@@ -784,6 +805,9 @@ export default function App() {
         <PointsBreakdown />
         <Button variant="secondary" onClick={() => navigate('/collection')}>
           {en.collection.title}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/wishlist')}>
+          {en.wishlist.button}
         </Button>
         <Button variant="secondary" onClick={() => navigate('/leaderboard')}>
           {en.points.leaderboardButton}

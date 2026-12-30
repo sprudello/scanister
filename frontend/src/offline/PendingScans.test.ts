@@ -43,6 +43,7 @@ async function deleteDatabase(name: string): Promise<void> {
 function fakeEanLookup(code: string) {
   return {
     code,
+    targets: [],
     flavourId: null,
     editionId: null,
     source: 'OURS' as const,

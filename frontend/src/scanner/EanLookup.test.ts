@@ -21,6 +21,25 @@ async function flushMicrotasks(): Promise<void> {
 
 const localResult: EanLookup = {
   code: '4006381333931',
+  targets: [
+    {
+      flavourId: 'flavour-1',
+      editionId: 'edition-1',
+      source: 'OURS',
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      flavour: null,
+      edition: {
+        id: 'edition-1',
+        flavourId: 'flavour-1',
+        brandId: 'brand-1',
+        brandName: 'Test Brand',
+        flavourName: 'Test Flavour',
+        name: 'Test Edition',
+        normalizedName: 'test edition',
+      },
+    },
+  ],
   flavourId: null,
   editionId: 'edition-1',
   source: 'OURS',

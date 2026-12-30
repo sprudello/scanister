@@ -26,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,21 @@ class AdminUsersIntegrationTest {
         MockMvcBuilders.webAppContextSetup(webApplicationContext)
             .addFilters(requestLoggingFilter, authFilter)
             .build();
+    // Clear tables in FK-safe child-first order (same as WishlistIntegrationTest): the wishlist
+    // and catalog tests leave rows referencing users, so all children go before users.
+    jdbcTemplate.update("DELETE FROM wishlist_items");
+    jdbcTemplate.update("UPDATE photos SET find_id = NULL");
+    jdbcTemplate.update("DELETE FROM catalog_admin_audit");
+    jdbcTemplate.update("DELETE FROM edition_merges");
+    jdbcTemplate.update("DELETE FROM finds");
+    jdbcTemplate.update("DELETE FROM photos");
+    jdbcTemplate.update("DELETE FROM eans");
+    jdbcTemplate.update("DELETE FROM editions");
+    jdbcTemplate.update("DELETE FROM flavours");
+    jdbcTemplate.update("DELETE FROM brands");
+    jdbcTemplate.update("DELETE FROM content_revisions");
+    jdbcTemplate.update("DELETE FROM client_mutations");
+    jdbcTemplate.update("DELETE FROM push_subscriptions");
     jdbcTemplate.update("DELETE FROM webauthn_challenges");
     jdbcTemplate.update("DELETE FROM recovery_tokens");
     jdbcTemplate.update("DELETE FROM user_invites");
@@ -688,6 +704,125 @@ class AdminUsersIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.token").isNotEmpty())
         .andExpect(jsonPath("$.url").isNotEmpty());
+  }
+
+  // --- Test 5: Admin delete removes the user's wishlist rows but leaves others' untouched ---
+
+  @Test
+  void adminDeleteRemovesDeletedUsersWishlistRows() throws Exception {
+    AuthTestSupport.TestSession alice = setupAdmin("Alice");
+
+    // Create Bob via invite and register his passkey.
+    MvcResult createInvite =
+        mockMvc
+            .perform(
+                post("/api/admin/users/invites")
+                    .cookie(AuthTestSupport.sessionCookie(alice.token())))
+            .andExpect(status().isOk())
+            .andReturn();
+    String inviteToken = JsonPath.read(createInvite.getResponse().getContentAsString(), "$.token");
+
+    MvcResult acceptResult =
+        mockMvc
+            .perform(
+                post("/invite/" + inviteToken + "/accept")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"displayName\":\"Bob\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    NoneAttestationAuthenticator bobAuth = new NoneAttestationAuthenticator();
+    String bobCredJson =
+        AuthTestSupport.registrationJson(bobAuth, acceptResult.getResponse().getContentAsString());
+
+    MvcResult completeResult =
+        mockMvc
+            .perform(
+                post("/api/auth/passkeys/complete")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"credential\":" + bobCredJson + ",\"displayName\":\"Bob\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    String bobId = JsonPath.read(completeResult.getResponse().getContentAsString(), "$.user.id");
+    String aliceId = alice.userId();
+
+    // Insert catalog data (brand, flavour, edition) for the wishlist test.
+    String brandId = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO brands (id, name, normalized_name, source, created_by, created_at, updated_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?, ?)",
+        brandId,
+        "Test Brand",
+        "test brand",
+        aliceId,
+        Timestamps.format(clock.instant()),
+        Timestamps.format(clock.instant()));
+
+    String flavourId = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO flavours (id, brand_id, name, normalized_name, source, created_by,"
+            + " created_at, updated_at)"
+            + " VALUES (?, ?, ?, ?, 'OURS', ?, ?, ?)",
+        flavourId,
+        brandId,
+        "Test Flavour",
+        "test flavour",
+        aliceId,
+        Timestamps.format(clock.instant()),
+        Timestamps.format(clock.instant()));
+
+    String editionId = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO editions (id, flavour_id, edition_type, name, normalized_name, source,"
+            + " created_by, created_at, updated_at)"
+            + " VALUES (?, ?, 'SPECIAL', ?, ?, 'OURS', ?, ?, ?)",
+        editionId,
+        flavourId,
+        "Test Edition",
+        "test edition",
+        aliceId,
+        Timestamps.format(clock.instant()),
+        Timestamps.format(clock.instant()));
+
+    // Both users wish the same edition.
+    jdbcTemplate.update(
+        "INSERT INTO wishlist_items (user_id, edition_id, created_at) VALUES (?, ?, ?)",
+        bobId,
+        editionId,
+        Timestamps.format(clock.instant()));
+    jdbcTemplate.update(
+        "INSERT INTO wishlist_items (user_id, edition_id, created_at) VALUES (?, ?, ?)",
+        aliceId,
+        editionId,
+        Timestamps.format(clock.instant()));
+
+    // Verify both rows exist before deletion.
+    Integer bobRowsBefore =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM wishlist_items WHERE user_id = ?", Integer.class, bobId);
+    assertThat(bobRowsBefore).isEqualTo(1);
+    Integer aliceRowsBefore =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM wishlist_items WHERE user_id = ?", Integer.class, aliceId);
+    assertThat(aliceRowsBefore).isEqualTo(1);
+
+    // Delete Bob by Alice.
+    mockMvc
+        .perform(
+            delete("/api/admin/users/" + bobId)
+                .cookie(AuthTestSupport.sessionCookie(alice.token())))
+        .andExpect(status().isNoContent());
+
+    // Bob's wishlist rows are removed; Alice's remain untouched.
+    Integer bobRowsAfter =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM wishlist_items WHERE user_id = ?", Integer.class, bobId);
+    assertThat(bobRowsAfter).isEqualTo(0);
+    Integer aliceRowsAfter =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM wishlist_items WHERE user_id = ?", Integer.class, aliceId);
+    assertThat(aliceRowsAfter).isEqualTo(1);
   }
 
   // --- Helpers ---

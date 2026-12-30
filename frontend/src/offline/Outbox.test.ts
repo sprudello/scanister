@@ -1516,6 +1516,424 @@ describe('Outbox', () => {
       expect(okMock.mock.calls[0][0].clientMutationId).toBe(recordB.clientMutationId)
       expect(await listOutboxItems(store)).toHaveLength(0)
     })
+
+    // -------------------------------------------------------------------------
+    // E11-S5: REASSIGN_EAN and ADD_EDITION_PHOTO flush support
+    // -------------------------------------------------------------------------
+
+    it('flushes a REASSIGN_EAN with payload code, flavourId, editionId and source', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'REASSIGN_EAN',
+          payload: {
+            code: '1234567890123',
+            flavourId: 'f-server',
+            editionId: 'e-server',
+            source: 'OURS',
+          },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        expect(body.type).toBe('REASSIGN_EAN')
+        expect(body.payload.code).toBe('1234567890123')
+        expect(body.payload.flavourId).toBe('f-server')
+        expect(body.payload.editionId).toBe('e-server')
+        expect(body.payload.source).toBe('OURS')
+
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: '1234567890123' },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(1)
+      expect(summary.replayed).toBe(0)
+      expect(summary.pending).toBe(0)
+      expect(summary.failed).toBe(0)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
+
+    it('reconciles REASSIGN_EAN editionId after CREATE_EDITION_FIND and records alias', async () => {
+      // Barcode reassigned to a new special edition created offline.
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e',
+            flavourId: 'f-server',
+            name: 'Atomic Edition',
+            source: 'OURS',
+            clientFoundAt: '2026-12-30T12:00:00Z',
+          },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'REASSIGN_EAN',
+          payload: { code: '1234567890123', editionId: 'local-e' },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        if (body.type === 'CREATE_EDITION_FIND') {
+          expect(body.payload.localId).toBe('local-e')
+          expect(body.photo?.fullBase64).toBeTruthy()
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'e-server', find: { id: 'find-server' } },
+          }
+        }
+        if (body.type === 'REASSIGN_EAN') {
+          // The REASSIGN_EAN payload should have been reconciled to use e-server.
+          expect(body.payload.editionId).toBe('e-server')
+          expect(body.payload.code).toBe('1234567890123')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: '1234567890123' },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(2)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+
+      // Alias recorded for the atomic edition+find.
+      expect(await resolveLocalId('local-e', store)).toBe('e-server')
+    })
+
+    it('reconciles REASSIGN_EAN flavourId after CREATE_FLAVOUR and records alias', async () => {
+      // Barcode reassigned to a new flavour created offline.
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FLAVOUR', payload: { localId: 'local-f', brandId: 'b-server', name: 'F' } },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'REASSIGN_EAN',
+          payload: { code: '1234567890123', flavourId: 'local-f' },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        if (body.type === 'CREATE_FLAVOUR') {
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'f-server' },
+          }
+        }
+        if (body.type === 'REASSIGN_EAN') {
+          // The REASSIGN_EAN payload should have been reconciled to use f-server.
+          expect(body.payload.flavourId).toBe('f-server')
+          expect(body.payload.code).toBe('1234567890123')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: '1234567890123' },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(2)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+
+      // Alias recorded for the flavour.
+      expect(await resolveLocalId('local-f', store)).toBe('f-server')
+    })
+
+    it('replays a REASSIGN_EAN with the same clientMutationId after lost response', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'REASSIGN_EAN',
+          payload: { code: '1234567890123', editionId: 'e-server' },
+          clientMutationId: 'reassign-cmid-123',
+        },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          // Simulate server applied but response lost.
+          throw new NetworkError('offline')
+        }
+        // Second attempt: server replays with the original result.
+        return {
+          status: 'replayed',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: '1234567890123' },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].clientMutationId).toBe('reassign-cmid-123')
+      expect(items[0].type).toBe('REASSIGN_EAN')
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+
+      // Flush again with force to bypass nextRetryAt.
+      const summary2 = await flushOutbox({ store, submit: submitMock, force: true })
+
+      expect(summary2.replayed).toBe(1)
+      expect(summary2.applied).toBe(0)
+      expect(summary2.pending).toBe(0)
+      expect(summary2.failed).toBe(0)
+
+      // Both submits used the same clientMutationId.
+      expect(submitMock.mock.calls[0][0].clientMutationId).toBe('reassign-cmid-123')
+      expect(submitMock.mock.calls[1][0].clientMutationId).toBe('reassign-cmid-123')
+
+      const remaining = await listOutboxItems(store)
+      expect(remaining).toHaveLength(0)
+    })
+
+    it('marks REASSIGN_EAN as failed on non-retryable error', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'REASSIGN_EAN',
+          payload: { code: '1234567890123', editionId: 'e-server' },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Bad request')
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.failed).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('VALIDATION_ERROR')
+    })
+
+    it('flushes an ADD_EDITION_PHOTO with photo body and deletes the item', async () => {
+      const fullBlob = testBlob('full edition photo')
+      const previewBlob = testBlob('preview edition photo')
+
+      await enqueueOutboxMutation(
+        {
+          type: 'ADD_EDITION_PHOTO',
+          payload: { editionId: 'e-server' },
+          name: 'Add photo',
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        expect(body.type).toBe('ADD_EDITION_PHOTO')
+        expect(body.payload.editionId).toBe('e-server')
+        expect(body.photo).toBeDefined()
+        expect(body.photo?.fullBase64).toBeTruthy()
+        expect(body.photo?.previewBase64).toBeTruthy()
+
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'photo-server' },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(1)
+      expect(summary.replayed).toBe(0)
+      expect(summary.pending).toBe(0)
+      expect(summary.failed).toBe(0)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
+
+    it('marks ADD_EDITION_PHOTO as failed when blobs are missing', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'ADD_EDITION_PHOTO',
+          payload: { editionId: 'e-server' },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn()
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.failed).toBe(1)
+      expect(submitMock).not.toHaveBeenCalled()
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('VALIDATION_ERROR')
+    })
+
+    it('retries an ADD_EDITION_PHOTO with the same clientMutationId after network error', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        {
+          type: 'ADD_EDITION_PHOTO',
+          payload: { editionId: 'e-server' },
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          throw new NetworkError('offline')
+        }
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'photo-server' },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+      // Blob retained for retry.
+      expect(items[0].fullBlob).toBeDefined()
+      expect(items[0].previewBlob).toBeDefined()
+
+      // Flush again after nextRetryAt; the same clientMutationId is reused so
+      // the server idempotency key stays stable across retries.
+      const later = now + 10000
+      const summary2 = await flushOutbox({ store, submit: submitMock, now: () => later })
+
+      expect(summary2.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+      // Both submits used the same clientMutationId.
+      expect(submitMock.mock.calls[0][0].clientMutationId).toBe(
+        submitMock.mock.calls[1][0].clientMutationId,
+      )
+
+      const remaining = await listOutboxItems(store)
+      expect(remaining).toHaveLength(0)
+    })
+
+    it('marks ADD_EDITION_PHOTO as failed on non-retryable error', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'ADD_EDITION_PHOTO',
+          payload: { editionId: 'e-server' },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Bad request')
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.failed).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('VALIDATION_ERROR')
+      // Blob retained on failure.
+      expect(items[0].fullBlob).toBeDefined()
+    })
+
+    it('flushes ATTACH_EAN with multiple targets per code', async () => {
+      // E11-S5: one barcode can link to several editions or flavours. The outbox
+      // submits the payload unchanged (no per-code restriction).
+      await enqueueOutboxMutation(
+        {
+          type: 'ATTACH_EAN',
+          payload: {
+            code: '1234567890123',
+            targets: [
+              { flavourId: 'f-server-1', editionId: null },
+              { flavourId: 'f-server-2', editionId: 'e-server' },
+            ],
+          },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        expect(body.type).toBe('ATTACH_EAN')
+        expect(body.payload.code).toBe('1234567890123')
+        expect(body.payload.targets).toEqual([
+          { flavourId: 'f-server-1', editionId: null },
+          { flavourId: 'f-server-2', editionId: 'e-server' },
+        ])
+
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: '1234567890123' },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
   })
 
   describe('OUTBOX_CHANGED_EVENT', () => {

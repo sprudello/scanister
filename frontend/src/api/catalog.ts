@@ -216,8 +216,26 @@ export type EanTargetEdition = {
   editionType?: EditionType
 }
 
+/**
+ * One target of a barcode (E11-S5). A code can be linked to several editions,
+ * so the server returns one entry per link. The nested summaries reuse the
+ * existing EanLookup shapes.
+ */
+export type EanTarget = {
+  flavourId: string | null
+  editionId: string | null
+  source: Source
+  createdBy: string
+  createdAt: string
+  flavour: EanTargetFlavour | null
+  edition: EanTargetEdition | null
+}
+
 export type EanLookup = {
   code: string
+  /** All links for this code (E11-S5); the new UI uses targets only. */
+  targets: EanTarget[]
+  // Legacy single-target fields kept for existing callers; the new UI ignores them.
   flavourId: string | null
   editionId: string | null
   source: Source
@@ -336,6 +354,25 @@ export function getEditionRevisions(id: string): Promise<ContentRevision[]> {
 /** Look up an EAN code. Returns the mapping with target details. */
 export function lookupEan(code: string): Promise<EanLookup> {
   return apiFetch<EanLookup>(`/api/eans/${encodeURIComponent(code)}`)
+}
+
+/**
+ * Reassign a barcode to another flavour or edition (E11-S5). Only the fields
+ * provided in `target` are sent; the server returns the updated lookup with
+ * all targets for the code.
+ */
+export function reassignEan(
+  code: string,
+  target: { flavourId?: string | null; editionId?: string | null; source?: Source },
+): Promise<EanLookup> {
+  const body: Record<string, unknown> = {}
+  if (target.flavourId !== undefined) body.flavourId = target.flavourId
+  if (target.editionId !== undefined) body.editionId = target.editionId
+  if (target.source !== undefined) body.source = target.source
+  return apiJson<EanLookup>(`/api/eans/${encodeURIComponent(code)}/reassign`, {
+    method: 'POST',
+    body,
+  })
 }
 
 /** Merge a source edition into a target edition (E3-S3). Returns the merge record. */

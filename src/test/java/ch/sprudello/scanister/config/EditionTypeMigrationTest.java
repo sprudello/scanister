@@ -79,9 +79,13 @@ class EditionTypeMigrationTest {
                       + " WHERE normalized_name = 'standard' OR lower(trim(name)) = 'standard'"))
           .isEqualTo(4);
 
-      // Migrate to 13.
+      // Migrate to 13 only (V14 and later must not run in this V13-specific test).
       Flyway latest =
-          Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
+          Flyway.configure()
+              .locations("classpath:db/migration")
+              .dataSource(dataSource)
+              .target("13")
+              .load();
       assertThat(latest.migrate().migrationsExecuted).isEqualTo(1);
 
       // Conversion: every matching row (any case/whitespace, soft-deleted and merged included)
@@ -179,7 +183,7 @@ class EditionTypeMigrationTest {
 
       Flyway flyway =
           Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
-      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(13);
+      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(15);
 
       assertThat(columnExists(dataSource, "editions", "edition_type")).isTrue();
       assertThat(indexExists(dataSource, "idx_editions_flavour_type")).isTrue();

@@ -33,6 +33,25 @@ vi.mock('../app/router', () => ({
   usePath: vi.fn(() => '/scan'),
 }))
 
+// Mock KnownBarcodeScreen to render a simple testid with the code.
+vi.mock('./KnownBarcodeScreen', () => ({
+  default: ({
+    code,
+    onScanAnother,
+  }: {
+    code: string
+    lookup: EanLookup
+    onScanAnother: () => void
+    onClose?: () => void
+    onReload?: () => void | Promise<void>
+  }) => (
+    <div data-testid="mock-known-barcode-screen">
+      <span data-testid="known-barcode-code">{code}</span>
+      <button onClick={onScanAnother}>{en.scanScreen.scanAnother}</button>
+    </div>
+  ),
+}))
+
 // Mock CatalogueStore with a lookupEan function that returns null by default.
 const mockLookupEan = vi.fn(async (): Promise<EanLookup | null> => null)
 vi.mock('../offline/CatalogueStore', () => ({
@@ -65,6 +84,25 @@ function createDeferred(): Deferred {
 
 const localEditionResult = {
   code: '4006381333931',
+  targets: [
+    {
+      flavourId: null,
+      editionId: 'edition-1',
+      source: 'OURS' as const,
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      flavour: null,
+      edition: {
+        id: 'edition-1',
+        flavourId: 'flavour-1',
+        brandId: 'brand-1',
+        brandName: 'Test Brand',
+        flavourName: 'Test Flavour',
+        name: 'Test Edition',
+        normalizedName: 'test edition',
+      },
+    },
+  ],
   flavourId: null,
   editionId: 'edition-1',
   source: 'OURS' as const,
@@ -85,6 +123,23 @@ const localEditionResult = {
 
 const localFlavourResult = {
   code: '4006381333931',
+  targets: [
+    {
+      flavourId: 'flavour-1',
+      editionId: null,
+      source: 'OPEN_FOOD_FACTS' as const,
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      flavour: {
+        id: 'flavour-1',
+        brandId: 'brand-1',
+        brandName: 'Test Brand',
+        name: 'Test Flavour',
+        normalizedName: 'test flavour',
+      },
+      edition: null,
+    },
+  ],
   flavourId: 'flavour-1',
   editionId: null,
   source: 'OPEN_FOOD_FACTS' as const,
@@ -169,12 +224,13 @@ describe('ScanScreen', () => {
       )
     })
 
+    // KnownBarcodeScreen is rendered for local results.
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
   })
 
-  it('shows result panel with edition info and Open edition button', async () => {
+  it('renders KnownBarcodeScreen with the code for a local edition result', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
       status: 'local',
       ean: localEditionResult,
@@ -185,107 +241,13 @@ describe('ScanScreen', () => {
     detectAndConfirm()
 
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
 
-    expect(screen.getByText('Test Brand · Test Flavour')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
+    expect(screen.getByTestId('known-barcode-code')).toHaveTextContent('4006381333931')
   })
 
-  it('navigates to edition when Open edition is clicked', async () => {
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: localEditionResult,
-    })
-
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.openEdition }))
-
-    expect(routerModule.navigate).toHaveBeenCalledWith('/editions/edition-1')
-  })
-
-  it('encodes edition id when navigating to Open edition', async () => {
-    const resultWithSpecialId = {
-      ...localEditionResult,
-      edition: { ...localEditionResult.edition!, id: 'edition/special?chars' },
-    }
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: resultWithSpecialId,
-    })
-
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.openEdition }))
-
-    expect(routerModule.navigate).toHaveBeenCalledWith('/editions/edition%2Fspecial%3Fchars')
-  })
-
-  it('shows the flavour name for a Standard local edition result', async () => {
-    const standardEditionResult = {
-      ...localEditionResult,
-      edition: {
-        ...localEditionResult.edition!,
-        name: 'Test Edition',
-        editionType: 'STANDARD' as const,
-      },
-    }
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: standardEditionResult,
-    })
-
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
-
-    await waitFor(() => {
-      // Standard edition shows the flavour name as title.
-      expect(screen.getByText('Test Flavour')).toBeInTheDocument()
-      expect(screen.queryByText('Test Edition')).not.toBeInTheDocument()
-    })
-
-    // Brand · flavour subtitle is still shown.
-    expect(screen.getByText('Test Brand · Test Flavour')).toBeInTheDocument()
-  })
-
-  it('shows its own name for a Special local edition result', async () => {
-    const specialEditionResult = {
-      ...localEditionResult,
-      edition: {
-        ...localEditionResult.edition!,
-        name: 'Test Edition',
-        editionType: 'SPECIAL' as const,
-      },
-    }
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: specialEditionResult,
-    })
-
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
-
-    await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
-    })
-  })
-
-  it('shows result panel with flavour info and Choose edition button', async () => {
+  it('renders KnownBarcodeScreen with the code for a local flavour result', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
       status: 'local',
       ean: localFlavourResult,
@@ -296,11 +258,10 @@ describe('ScanScreen', () => {
     detectAndConfirm()
 
     await waitFor(() => {
-      expect(screen.getByText('Test Flavour')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
 
-    expect(screen.getByText('Test Brand')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
+    expect(screen.getByTestId('known-barcode-code')).toHaveTextContent('4006381333931')
 
     // Local catalogue hit clears any stale pending scan for the code.
     await waitFor(() => {
@@ -309,51 +270,7 @@ describe('ScanScreen', () => {
     expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
   })
 
-  it('navigates to flavour when Choose edition is clicked', async () => {
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: localFlavourResult,
-    })
-
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.chooseEdition }))
-
-    expect(routerModule.navigate).toHaveBeenCalledWith('/catalog/flavours/flavour-1')
-  })
-
-  it('encodes flavour id when navigating to Choose edition', async () => {
-    const resultWithSpecialId = {
-      ...localFlavourResult,
-      flavour: { ...localFlavourResult.flavour!, id: 'flavour/special?chars' },
-    }
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: resultWithSpecialId,
-    })
-
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.chooseEdition }))
-
-    expect(routerModule.navigate).toHaveBeenCalledWith(
-      '/catalog/flavours/flavour%2Fspecial%3Fchars',
-    )
-  })
-
-  it('shows source badge for OURS', async () => {
+  it('restarts camera when Scan another is clicked from KnownBarcodeScreen', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
       status: 'local',
       ean: localEditionResult,
@@ -364,22 +281,13 @@ describe('ScanScreen', () => {
     detectAndConfirm()
 
     await waitFor(() => {
-      expect(screen.getByText(en.scanScreen.sourceOurs)).toBeInTheDocument()
-    })
-  })
-
-  it('shows source badge for OPEN_FOOD_FACTS', async () => {
-    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
-      status: 'local',
-      ean: localFlavourResult,
+      expect(screen.getByRole('button', { name: en.scanScreen.scanAnother })).toBeInTheDocument()
     })
 
-    render(<ScanScreen onClose={onClose} />)
-
-    detectAndConfirm()
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.scanAnother }))
 
     await waitFor(() => {
-      expect(screen.getByText(en.scanScreen.sourceOff)).toBeInTheDocument()
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
     })
   })
 
@@ -779,7 +687,7 @@ describe('ScanScreen', () => {
     detectAndConfirm()
 
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
 
     // Camera should be inactive when the result is shown
@@ -994,7 +902,7 @@ describe('ScanScreen', () => {
 
     deferred.resolve({ status: 'local', ean: localEditionResult })
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
   })
 
@@ -1050,7 +958,7 @@ describe('ScanScreen', () => {
     // Resolve the second lookup first, then the stale first one.
     second.resolve({ status: 'local', ean: localFlavourResult })
     await waitFor(() => {
-      expect(screen.getByText('Test Flavour')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
 
     first.resolve({ status: 'local', ean: localEditionResult })
@@ -1059,8 +967,7 @@ describe('ScanScreen', () => {
     })
 
     // The stale first outcome is ignored; the second result stays visible.
-    expect(screen.getByText('Test Flavour')).toBeInTheDocument()
-    expect(screen.queryByText('Test Edition')).not.toBeInTheDocument()
+    expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
   })
 
   it('triggers only one lookup when Detect fires twice during an in-flight lookup', async () => {
@@ -1082,7 +989,7 @@ describe('ScanScreen', () => {
 
     deferred.resolve({ status: 'local', ean: localEditionResult })
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
   })
 
@@ -1170,7 +1077,7 @@ describe('ScanScreen', () => {
     expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
 
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
 
     // Local catalogue hit clears any stale pending scan for the code.
@@ -1204,7 +1111,7 @@ describe('ScanScreen', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
   })
 
@@ -1284,7 +1191,7 @@ describe('ScanScreen', () => {
       expect(screen.queryByTestId('confirm-code')).not.toBeInTheDocument()
     })
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
   })
 
@@ -1312,7 +1219,7 @@ describe('ScanScreen', () => {
     expect(screen.queryByTestId('confirm-code')).not.toBeInTheDocument()
 
     await waitFor(() => {
-      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
     })
   })
 })

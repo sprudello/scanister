@@ -109,6 +109,7 @@ class MutationIntegrationTest {
     // Clear tables in FK-safe order. finds.photo_id references photos and photos.find_id
     // references finds (circular), so unlink first.
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
+    jdbcTemplate.update("DELETE FROM wishlist_items");
     jdbcTemplate.update("DELETE FROM client_mutations");
     jdbcTemplate.update("DELETE FROM sync_changes");
     jdbcTemplate.update("DELETE FROM finds");
@@ -451,18 +452,6 @@ class MutationIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
-    // Unsupported type (wish list storage is E5-S3).
-    mockMvc
-        .perform(
-            post("/api/sync/mutations")
-                .cookie(aliceCookie)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(
-                    mutationBody(
-                        UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"code\":\"123\"}", null)))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
-
     // Non-object payload.
     mockMvc
         .perform(
@@ -543,6 +532,199 @@ class MutationIntegrationTest {
     assertThat(countRows("finds")).isZero();
     assertThat(countRows("client_mutations")).isZero();
     assertThat(listPhotosDir()).isEmpty();
+  }
+
+  // --- E5-S3: Wish list mutations (WISHLIST_ADD / WISHLIST_REMOVE) ---
+
+  @Test
+  void wishlistAddAppliedThenReplayedWithoutDuplicate() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String clientMutationId = UUID.randomUUID().toString();
+    String body =
+        mutationBody(
+            clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null);
+
+    String first = postMutation(aliceCookie, body, "applied");
+    assertThat((String) JsonPath.read(first, "$.result.editionId")).isEqualTo(editionId);
+
+    // Replay: same stored result, no duplicate row.
+    String second = postMutation(aliceCookie, body, "replayed");
+    assertThat((String) JsonPath.read(second, "$.result.editionId")).isEqualTo(editionId);
+
+    Integer wishRows = countWishRows();
+    assertThat(wishRows).isEqualTo(1);
+  }
+
+  @Test
+  void wishlistAddTwoDifferentIdsIsIdempotent() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    postMutation(
+        aliceCookie,
+        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+    postMutation(
+        aliceCookie,
+        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+
+    // Still exactly one row for the same (user, edition).
+    assertThat(countWishRows()).isEqualTo(1);
+  }
+
+  @Test
+  void wishlistRemoveAppliedAndNoOp() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    postMutation(
+        aliceCookie,
+        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+
+    // Remove the wish: removed true.
+    String remove =
+        postMutation(
+            aliceCookie,
+            mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}", null),
+            "applied");
+    assertThat((Boolean) JsonPath.read(remove, "$.result.removed")).isEqualTo(true);
+    assertThat(countWishRows()).isZero();
+
+    // Remove again (not wished): 200 with removed false, no error.
+    String removeAgain =
+        postMutation(
+            aliceCookie,
+            mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}", null),
+            "applied");
+    assertThat((Boolean) JsonPath.read(removeAgain, "$.result.removed")).isEqualTo(false);
+    assertThat(countWishRows()).isZero();
+  }
+
+  @Test
+  void wishlistAddUnknownEditionReturns404() throws Exception {
+    String unknownEditionId = UUID.randomUUID().toString();
+
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "WISHLIST_ADD",
+                        "{\"editionId\":\"" + unknownEditionId + "\"}",
+                        null)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    // Failure not cached.
+    assertThat(countRows("client_mutations")).isZero();
+  }
+
+  @Test
+  void wishlistPayloadValidation() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    // Missing editionId.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{}", null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Non-string editionId.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":123}", null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Blank editionId.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"   \"}", null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // No side effects from the failed attempts.
+    assertThat(countRows("client_mutations")).isZero();
+    assertThat(countWishRows()).isZero();
+  }
+
+  @Test
+  void wishlistSameClientMutationIdDifferentTypeReturns400() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String clientMutationId = UUID.randomUUID().toString();
+
+    postMutation(
+        aliceCookie,
+        mutationBody(clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+
+    // Same id with a different type -> 400 VALIDATION_ERROR.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mutationBody(clientMutationId, "CREATE_BRAND", "{\"name\":\"X\"}", null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void wishlistMutationDoesNotGrowSyncChanges() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    Integer before = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+
+    postMutation(
+        aliceCookie,
+        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+    postMutation(
+        aliceCookie,
+        mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+
+    Integer after = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+    assertThat(after).isEqualTo(before);
+  }
+
+  @Test
+  void wishlistFailedMutationIsNotCached() throws Exception {
+    String unknownEditionId = UUID.randomUUID().toString();
+    String clientMutationId = UUID.randomUUID().toString();
+
+    // Fail with an unknown edition.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + unknownEditionId + "\"}", null)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    // Failure not cached: retry with a valid edition succeeds.
+    String editionId = createEditionViaHttp(aliceCookie);
+    postMutation(
+        aliceCookie,
+        mutationBody(clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        "applied");
+
+    assertThat(countRows("client_mutations")).isEqualTo(1);
   }
 
   // --- 8. Idempotency is scoped per user ---
@@ -1200,6 +1382,571 @@ class MutationIntegrationTest {
     assertThat(dbEditionType).isEqualTo("SPECIAL");
   }
 
+  // --- E11-S5: EAN multi-target (ATTACH_EAN second target, REASSIGN_EAN) ---
+
+  @Test
+  void attachEanAddsSecondTargetForSameCodeAndReturnsBothTargets() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String secondEditionId = createEditionViaHttp(aliceCookie, "2");
+
+    // First target.
+    String first =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "ATTACH_EAN",
+                "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+                null),
+            "applied");
+    assertThat((Boolean) JsonPath.read(first, "$.result.existing")).isEqualTo(false);
+
+    // Advance the clock so the two targets have distinct created_at values: targets are ordered
+    // by created_at ASC, and equal timestamps would fall back to a non-deterministic tiebreak.
+    clock.advance(Duration.ofSeconds(1));
+
+    // Second target for the same code: succeeds with existing:false and records an EAN change.
+    String second =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "ATTACH_EAN",
+                "{\"code\":\"9000123456789\",\"editionId\":\"" + secondEditionId + "\"}",
+                null),
+            "applied");
+    assertThat((Boolean) JsonPath.read(second, "$.result.existing")).isEqualTo(false);
+
+    // Both targets are returned in the deterministic order (created_at ASC).
+    List<Map<String, Object>> targets =
+        (List<Map<String, Object>>) JsonPath.read(second, "$.result.targets");
+    assertThat(targets).hasSize(2);
+    assertThat(targets.get(0)).containsEntry("editionId", editionId);
+    assertThat(targets.get(1)).containsEntry("editionId", secondEditionId);
+
+    // Two rows share the code; both editions list it.
+    Integer eanRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM eans WHERE code = '9000123456789'", Integer.class);
+    assertThat(eanRows).isEqualTo(2);
+  }
+
+  @Test
+  void attachEanSameTargetAgainIsExistingNoOp() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ATTACH_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    Integer syncChangesAfterFirst =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+
+    // Same code and same target: existing:true, no new row and no sync growth.
+    String again =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "ATTACH_EAN",
+                "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+                null),
+            "applied");
+    assertThat((Boolean) JsonPath.read(again, "$.result.existing")).isEqualTo(true);
+
+    Integer eanRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM eans WHERE code = '9000123456789'", Integer.class);
+    assertThat(eanRows).isEqualTo(1);
+    Integer syncChangesAfterSecond =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+    assertThat(syncChangesAfterSecond).isEqualTo(syncChangesAfterFirst);
+  }
+
+  @Test
+  void reassignEanAppliedThenReplayedWithoutDuplicateEffect() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String secondEditionId = createEditionViaHttp(aliceCookie, "2");
+
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ATTACH_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    String clientMutationId = UUID.randomUUID().toString();
+    String body =
+        mutationBody(
+            clientMutationId,
+            "REASSIGN_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + secondEditionId + "\"}",
+            null);
+
+    String first = postMutation(aliceCookie, body, "applied");
+    assertThat((Boolean) JsonPath.read(first, "$.result.existing")).isEqualTo(false);
+    assertThat((String) JsonPath.read(first, "$.result.editionId")).isEqualTo(secondEditionId);
+    List<Map<String, Object>> targets =
+        (List<Map<String, Object>>) JsonPath.read(first, "$.result.targets");
+    assertThat(targets).hasSize(1);
+    assertThat(targets.get(0)).containsEntry("editionId", secondEditionId);
+
+    // Replay: same stored result, no extra row or sync change.
+    String second = postMutation(aliceCookie, body, "replayed");
+    assertThat((String) JsonPath.read(second, "$.result.editionId")).isEqualTo(secondEditionId);
+
+    Integer eanRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM eans WHERE code = '9000123456789'", Integer.class);
+    assertThat(eanRows).isEqualTo(1);
+    String onlyEditionId =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_id FROM eans WHERE code = '9000123456789'", String.class);
+    assertThat(onlyEditionId).isEqualTo(secondEditionId);
+
+    Integer mutationRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM client_mutations WHERE user_id = ? AND client_mutation_id = ?",
+            Integer.class,
+            aliceId,
+            clientMutationId);
+    assertThat(mutationRows).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanSameSoleTargetIsExistingNoOp() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ATTACH_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    Integer syncChangesBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+
+    String result =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "REASSIGN_EAN",
+                "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+                null),
+            "applied");
+    assertThat((Boolean) JsonPath.read(result, "$.result.existing")).isEqualTo(true);
+
+    Integer eanRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM eans WHERE code = '9000123456789'", Integer.class);
+    assertThat(eanRows).isEqualTo(1);
+    Integer syncChangesAfter =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+    assertThat(syncChangesAfter).isEqualTo(syncChangesBefore);
+  }
+
+  @Test
+  void reassignEanTypeMismatchReturns400() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ATTACH_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    String clientMutationId = UUID.randomUUID().toString();
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            clientMutationId,
+            "REASSIGN_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    // Same id with a different type -> 400 VALIDATION_ERROR.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mutationBody(clientMutationId, "CREATE_BRAND", "{\"name\":\"X\"}", null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void reassignEanValidationFailureIsNotCached() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ATTACH_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    String clientMutationId = UUID.randomUUID().toString();
+
+    // Invalid code shape -> 400, failure not cached.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mutationBody(clientMutationId, "REASSIGN_EAN", "{\"code\":\"123\"}", null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Unknown target -> 404, failure not cached.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        clientMutationId,
+                        "REASSIGN_EAN",
+                        "{\"code\":\"9000123456789\",\"editionId\":\"" + UUID.randomUUID() + "\"}",
+                        null)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    // Only the earlier ATTACH_EAN is stored; the failed reassign attempts are not cached.
+    assertThat(countRows("client_mutations")).isEqualTo(1);
+
+    // Retry with the same clientMutationId and a valid payload succeeds.
+    String secondEditionId = createEditionViaHttp(aliceCookie, "2");
+    String retry =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                clientMutationId,
+                "REASSIGN_EAN",
+                "{\"code\":\"9000123456789\",\"editionId\":\"" + secondEditionId + "\"}",
+                null),
+            "applied");
+    assertThat((String) JsonPath.read(retry, "$.result.editionId")).isEqualTo(secondEditionId);
+    // ATTACH_EAN row plus the retried reassign row.
+    assertThat(countRows("client_mutations")).isEqualTo(2);
+  }
+
+  @Test
+  void reassignEanUnknownCodeReturns404AndIsNotCached() throws Exception {
+    String clientMutationId = UUID.randomUUID().toString();
+
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        clientMutationId,
+                        "REASSIGN_EAN",
+                        "{\"code\":\"9000123456789\",\"editionId\":\"" + UUID.randomUUID() + "\"}",
+                        null)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+
+    // Failure not cached: no idempotency row, no EAN rows.
+    assertThat(countRows("client_mutations")).isZero();
+    assertThat(countRows("eans")).isZero();
+  }
+
+  @Test
+  void reassignEanIsScopedPerUser() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String secondEditionId = createEditionViaHttp(aliceCookie, "2");
+
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ATTACH_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    // Same clientMutationId for both users applies independently.
+    String clientMutationId = UUID.randomUUID().toString();
+    postMutation(
+        aliceCookie,
+        mutationBody(
+            clientMutationId,
+            "REASSIGN_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + secondEditionId + "\"}",
+            null),
+        "applied");
+    postMutation(
+        bobCookie,
+        mutationBody(
+            clientMutationId,
+            "REASSIGN_EAN",
+            "{\"code\":\"9000123456789\",\"editionId\":\"" + editionId + "\"}",
+            null),
+        "applied");
+
+    // Both applied: the last write wins for the single row; three idempotency rows exist
+    // (ATTACH_EAN plus one reassign per user).
+    Integer eanRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM eans WHERE code = '9000123456789'", Integer.class);
+    assertThat(eanRows).isEqualTo(1);
+    Integer mutationRows = countRows("client_mutations");
+    assertThat(mutationRows).isEqualTo(3);
+  }
+
+  // --- E11-S5: ADD_EDITION_PHOTO ---
+
+  @Test
+  void addEditionPhotoAppliesPhotoRowWithoutFindOrPointsChange() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    Integer syncChangesBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "ADD_EDITION_PHOTO",
+            "{\"editionId\":\"" + editionId + "\"}",
+            photoJson(800, 600, 200, 150));
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String photoId = (String) JsonPath.read(first, "$.result.id");
+    assertThat(photoId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionId")).isEqualTo(editionId);
+    assertThat((String) JsonPath.read(first, "$.result.userId")).isEqualTo(aliceId);
+    assertThat((String) JsonPath.read(first, "$.result.createdAt"))
+        .isEqualTo(Timestamps.format(clock.instant()));
+
+    // One photo row for the caller and edition: not a title photo, no find link.
+    Integer isTitle =
+        jdbcTemplate.queryForObject(
+            "SELECT is_title FROM photos WHERE id = ?", Integer.class, photoId);
+    assertThat(isTitle).isZero();
+    String findId =
+        jdbcTemplate.queryForObject("SELECT find_id FROM photos WHERE id = ?", String.class, photoId);
+    assertThat(findId).isNull();
+
+    // No find created and no points/discoverer change; no sync changes recorded.
+    assertThat(countRows("finds")).isZero();
+    Integer syncChangesAfter =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+    assertThat(syncChangesAfter).isEqualTo(syncChangesBefore);
+
+    // The photo is served as JPEG to authenticated users (files on disk: full + preview).
+    mockMvc
+        .perform(get("/api/photos/" + photoId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.IMAGE_JPEG));
+    assertThat(listPhotosDir()).hasSize(2);
+
+    // Replay: same photo id, no duplicate row or files.
+    String second = postMutation(aliceCookie, body, "replayed");
+    assertThat((String) JsonPath.read(second, "$.result.id")).isEqualTo(photoId);
+    assertThat(countRows("photos")).isEqualTo(1);
+    assertThat(listPhotosDir()).hasSize(2);
+  }
+
+  @Test
+  void addEditionPhotoInvalidPhotoFailsCleanlyAndCanRetry() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String clientMutationId = UUID.randomUUID().toString();
+
+    // Corrupt base64.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        clientMutationId,
+                        "ADD_EDITION_PHOTO",
+                        "{\"editionId\":\"" + editionId + "\"}",
+                        "{\"fullBase64\":\"!!!not-base64!!!\",\"previewBase64\":\""
+                            + Base64.getEncoder().encodeToString(jpegBytes(200, 150))
+                            + "\"}")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Valid base64 but not a JPEG.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        clientMutationId,
+                        "ADD_EDITION_PHOTO",
+                        "{\"editionId\":\"" + editionId + "\"}",
+                        photoJsonWithFullBytes(pngBytes(), jpegBytes(200, 150)))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"));
+
+    // No side effects: no rows, no files, no cached failure.
+    assertThat(countRows("photos")).isZero();
+    assertThat(countRows("finds")).isZero();
+    assertThat(countRows("client_mutations")).isZero();
+    assertThat(listPhotosDir()).isEmpty();
+
+    // Retry with the same clientMutationId and a valid JPEG succeeds (failure was not cached).
+    String retry =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                clientMutationId,
+                "ADD_EDITION_PHOTO",
+                "{\"editionId\":\"" + editionId + "\"}",
+                photoJson(800, 600, 200, 150)),
+            "applied");
+    assertThat((String) JsonPath.read(retry, "$.result.editionId")).isEqualTo(editionId);
+
+    assertThat(countRows("photos")).isEqualTo(1);
+    assertThat(listPhotosDir()).hasSize(2);
+  }
+
+  @Test
+  void addEditionPhotoValidationErrorsHaveNoSideEffects() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    // Missing photo object.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "ADD_EDITION_PHOTO",
+                        "{\"editionId\":\"" + editionId + "\"}",
+                        null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Missing editionId in the payload.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "ADD_EDITION_PHOTO",
+                        "{}",
+                        photoJson(800, 600, 200, 150))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Blank editionId in the payload.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "ADD_EDITION_PHOTO",
+                        "{\"editionId\":\"   \"}",
+                        photoJson(800, 600, 200, 150))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Photo missing fullBase64.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "ADD_EDITION_PHOTO",
+                        "{\"editionId\":\"" + editionId + "\"}",
+                        "{\"previewBase64\":\""
+                            + Base64.getEncoder().encodeToString(jpegBytes(200, 150))
+                            + "\"}")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // No side effects anywhere.
+    assertThat(countRows("photos")).isZero();
+    assertThat(countRows("finds")).isZero();
+    assertThat(countRows("client_mutations")).isZero();
+    assertThat(listPhotosDir()).isEmpty();
+  }
+
+  @Test
+  void addEditionPhotoUnknownEditionFailsCleanlyAndIsNotCached() throws Exception {
+    String clientMutationId = UUID.randomUUID().toString();
+
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        clientMutationId,
+                        "ADD_EDITION_PHOTO",
+                        "{\"editionId\":\"" + UUID.randomUUID() + "\"}",
+                        photoJson(800, 600, 200, 150))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    // Failure not cached: no rows, no files.
+    assertThat(countRows("photos")).isZero();
+    assertThat(countRows("client_mutations")).isZero();
+    assertThat(listPhotosDir()).isEmpty();
+  }
+
+  @Test
+  void addEditionPhotoIsScopedPerUser() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+    String clientMutationId = UUID.randomUUID().toString();
+    String body =
+        mutationBody(
+            clientMutationId,
+            "ADD_EDITION_PHOTO",
+            "{\"editionId\":\"" + editionId + "\"}",
+            photoJson(800, 600, 200, 150));
+
+    String aliceResponse = postMutation(aliceCookie, body, "applied");
+    String bobResponse = postMutation(bobCookie, body, "applied");
+
+    String alicePhotoId = (String) JsonPath.read(aliceResponse, "$.result.id");
+    String bobPhotoId = (String) JsonPath.read(bobResponse, "$.result.id");
+    assertThat(alicePhotoId).isNotEqualTo(bobPhotoId);
+    assertThat((String) JsonPath.read(aliceResponse, "$.result.userId")).isEqualTo(aliceId);
+    assertThat((String) JsonPath.read(bobResponse, "$.result.userId")).isEqualTo(bobId);
+
+    // Two photo rows, one per user; four files on disk (full + preview each).
+    assertThat(countRows("photos")).isEqualTo(2);
+    assertThat(listPhotosDir()).hasSize(4);
+  }
+
   // --- Helpers ---
 
   private Cookie sessionCookie(String userId) {
@@ -1384,6 +2131,12 @@ class MutationIntegrationTest {
 
   private int countRows(String table) {
     Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+    return count != null ? count : 0;
+  }
+
+  private int countWishRows() {
+    Integer count =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wishlist_items", Integer.class);
     return count != null ? count : 0;
   }
 

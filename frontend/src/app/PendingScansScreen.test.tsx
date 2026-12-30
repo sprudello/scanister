@@ -25,6 +25,25 @@ function localEditionResolution(): PendingResolution {
     status: 'local',
     ean: {
       code: '4006381333931',
+      targets: [
+        {
+          flavourId: 'f1',
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: null,
+          edition: {
+            id: 'e1',
+            flavourId: 'f1',
+            brandId: 'b1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            name: 'Summer Edition 330ml',
+            normalizedName: 'summer edition 330ml',
+          },
+        },
+      ],
       flavourId: 'f1',
       editionId: 'e1',
       source: 'OURS',
@@ -50,6 +69,26 @@ function localStandardEditionResolution(): PendingResolution {
     status: 'local',
     ean: {
       code: '4006381333931',
+      targets: [
+        {
+          flavourId: 'f1',
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: null,
+          edition: {
+            id: 'e1',
+            flavourId: 'f1',
+            brandId: 'b1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            name: 'Standard',
+            normalizedName: 'standard',
+            editionType: 'STANDARD',
+          },
+        },
+      ],
       flavourId: 'f1',
       editionId: 'e1',
       source: 'OURS',
@@ -76,6 +115,23 @@ function localFlavourResolution(): PendingResolution {
     status: 'local',
     ean: {
       code: '4006381333931',
+      targets: [
+        {
+          flavourId: 'f1',
+          editionId: null,
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: {
+            id: 'f1',
+            brandId: 'b1',
+            brandName: 'Red Bull',
+            name: 'Original',
+            normalizedName: 'original',
+          },
+          edition: null,
+        },
+      ],
       flavourId: 'f1',
       editionId: null,
       source: 'OURS',

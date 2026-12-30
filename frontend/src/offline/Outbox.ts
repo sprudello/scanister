@@ -657,8 +657,13 @@ async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<
         payload,
       }
 
-      // CREATE_FIND and CREATE_EDITION_FIND require both blobs; mark failed if missing.
-      if (item.type === 'CREATE_FIND' || item.type === 'CREATE_EDITION_FIND') {
+      // CREATE_FIND, CREATE_EDITION_FIND and ADD_EDITION_PHOTO require both
+      // blobs; mark failed if missing.
+      if (
+        item.type === 'CREATE_FIND' ||
+        item.type === 'CREATE_EDITION_FIND' ||
+        item.type === 'ADD_EDITION_PHOTO'
+      ) {
         if (!item.fullBlob || !item.previewBlob) {
           await store.putOutboxItem(
             {

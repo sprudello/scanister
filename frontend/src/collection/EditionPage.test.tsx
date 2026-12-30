@@ -2,14 +2,17 @@ import { render, screen, waitFor, within, fireEvent } from '@testing-library/rea
 import EditionPage from './EditionPage'
 import * as catalogApi from '../api/catalog'
 import type { ContentRevision, EditionDetail, MergeRecord } from '../api/catalog'
+import { getWishlist, addToWishlist, removeFromWishlist } from '../api/wishlist'
+import type { WishlistItem } from '../api/wishlist'
 import * as outbox from '../offline/Outbox'
 import { en } from '../i18n/en'
 import useOnlineStatus from '../lib/useOnlineStatus'
-import { readLocalEdition, isLocalCatalogueSynced } from '../offline/localCatalog'
+import { readLocalEdition, isLocalCatalogueSynced, editionWishState } from '../offline/localCatalog'
 import type { LocalEditionDetail } from '../offline/localCatalog'
 import type { CompressedPhoto } from '../photos/compressImage'
 
 vi.mock('../api/catalog')
+vi.mock('../api/wishlist')
 vi.mock('../offline/Outbox', () => ({
   enqueueOutboxMutation: vi.fn(),
   OUTBOX_CHANGED_EVENT: 'scanister:outbox-changed',
@@ -30,6 +33,7 @@ vi.mock('../offline/SyncManager', async (importOriginal) => {
 vi.mock('../offline/localCatalog', () => ({
   readLocalEdition: vi.fn(() => Promise.resolve(null)),
   isLocalCatalogueSynced: vi.fn(() => Promise.resolve(false)),
+  editionWishState: vi.fn(() => Promise.resolve({ wished: false, pending: false })),
 }))
 // Offline find flow: the real CapturePhoto compresses via canvas APIs that are
 // unavailable in jsdom, so mock it like FindForm.test.tsx does.
@@ -105,6 +109,25 @@ describe('EditionPage', () => {
         name,
       }),
     )
+    // Wishlist defaults: empty list online, not wished.
+    vi.mocked(getWishlist).mockResolvedValue([])
+    vi.mocked(editionWishState).mockResolvedValue({ wished: false, pending: false })
+    vi.mocked(addToWishlist).mockImplementation(async (editionId: string) => ({
+      editionId,
+      editionName: '330ml',
+      brandId: 'b1',
+      brandName: 'Red Bull',
+      flavourId: 'f1',
+      flavourName: 'Original',
+      titlePhotoId: null,
+      discovererId: null,
+      discovererName: null,
+      ownerCount: 0,
+      owners: [],
+      places: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }))
+    vi.mocked(removeFromWishlist).mockResolvedValue({ editionId: 'e1', removed: true })
   })
 
   it('shows loading state initially', () => {
@@ -1093,5 +1116,415 @@ describe('EditionPage', () => {
 
     // Standard badge is not shown.
     expect(screen.queryByText(en.editionPage.standardBadge)).not.toBeInTheDocument()
+  })
+
+  // ---------------------------------------------------------------------------
+  // Wish list toggle (E5-S3)
+  // ---------------------------------------------------------------------------
+
+  it('shows the wish button with aria-pressed false when not wished', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    expect(button).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('shows the wishlisted label with aria-pressed true when wished', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: false })
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('adds to the wish list with PUT on click and triggers a sync', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const syncManager = await import('../offline/SyncManager')
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(addToWishlist).toHaveBeenCalledWith('e1')
+    })
+    // The button flips to the wished state and a sync is triggered.
+    const updatedButton = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'true')
+    expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
+  })
+
+  it('removes from the wish list with DELETE on click when already wished', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: false })
+    const syncManager = await import('../offline/SyncManager')
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(removeFromWishlist).toHaveBeenCalledWith('e1')
+    })
+    const updatedButton = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'false')
+    expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
+  })
+
+  it('queues WISHLIST_ADD in the outbox when the PUT hits a network error', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const { NetworkError } = await import('../lib/errors')
+    vi.mocked(addToWishlist).mockRejectedValue(new NetworkError())
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+    const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0]![0]
+    expect(call.type).toBe('WISHLIST_ADD')
+    expect(call.payload).toMatchObject({ editionId: 'e1' })
+    // Optimistic state: the button shows as wished and pending.
+    const updatedButton = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+  })
+
+  it('queues WISHLIST_REMOVE in the outbox when the DELETE hits a network error', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: false })
+    const { NetworkError } = await import('../lib/errors')
+    vi.mocked(removeFromWishlist).mockRejectedValue(new NetworkError())
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+    const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0]![0]
+    expect(call.type).toBe('WISHLIST_REMOVE')
+    expect(call.payload).toMatchObject({ editionId: 'e1' })
+    const updatedButton = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+  })
+
+  it('queues the wish mutation directly when offline', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = { ...mockEdition }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+    const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0]![0]
+    expect(call.type).toBe('WISHLIST_ADD')
+    expect(call.payload).toMatchObject({ editionId: 'e1' })
+    // No network calls were made.
+    expect(getWishlist).not.toHaveBeenCalled()
+    expect(addToWishlist).not.toHaveBeenCalled()
+  })
+
+  it('shows an error and keeps the state when the server rejects the toggle', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const { ApiError } = await import('../api/client')
+    vi.mocked(addToWishlist).mockRejectedValue(
+      new ApiError(500, 'INTERNAL_ERROR', 'Server exploded'),
+    )
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      en.editionPage.wishErrors.toggleFailed,
+    )
+    // State unchanged: still not wished, nothing queued.
+    const updatedButton = screen.getByRole('button', { name: en.editionPage.wishButton })
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'false')
+    expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+  })
+
+  it('shows an error when the outbox enqueue fails', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const { NetworkError } = await import('../lib/errors')
+    vi.mocked(addToWishlist).mockRejectedValue(new NetworkError())
+    vi.mocked(outbox.enqueueOutboxMutation).mockRejectedValue(new Error('Outbox was cleared'))
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      en.editionPage.wishErrors.toggleFailed,
+    )
+    // State unchanged: still not wished.
+    const updatedButton = screen.getByRole('button', { name: en.editionPage.wishButton })
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('sends the canonical edition id when the route prop is a merged alias', async () => {
+    const canonicalEdition: EditionDetail = { ...mockEdition, id: 'canonical-id' }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(canonicalEdition)
+    render(<EditionPage editionId="alias-id" />)
+
+    // Wait for button to be enabled (wish state loaded) before clicking.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(addToWishlist).toHaveBeenCalledWith('canonical-id')
+    })
+  })
+
+  it('still renders the page when the wishlist GET fails', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const { NetworkError } = await import('../lib/errors')
+    vi.mocked(getWishlist).mockRejectedValue(new NetworkError())
+    render(<EditionPage editionId="e1" />)
+
+    // The edition page renders normally; the wish state falls back to local.
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '330ml' })).toBeInTheDocument()
+    })
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    expect(button).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('checks the wish state against the server list when online', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const serverItem: WishlistItem = {
+      editionId: 'e1',
+      editionName: '330ml',
+      brandId: 'b1',
+      brandName: 'Red Bull',
+      flavourId: 'f1',
+      flavourName: 'Original',
+      titlePhotoId: null,
+      discovererId: null,
+      discovererName: null,
+      ownerCount: 0,
+      owners: [],
+      places: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }
+    vi.mocked(getWishlist).mockResolvedValue([serverItem])
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(editionWishState).toHaveBeenCalledWith('e1', [serverItem])
+    })
+  })
+
+  it('shows pending badge when editionWishState returns pending true', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: true })
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+    // Pending badge should be visible.
+    expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+  })
+
+  it('queues WISHLIST_REMOVE through outbox when clicking toggle while wishPending is true', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: true })
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for the button to appear and be enabled (wish state loaded).
+    const button = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+
+    // Click the button while wishPending is true; should queue through outbox, not call API directly.
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+        type: 'WISHLIST_REMOVE',
+        payload: { editionId: 'e1' },
+        name: '330ml',
+      })
+    })
+    // Should NOT call removeFromWishlist directly.
+    expect(removeFromWishlist).not.toHaveBeenCalled()
+  })
+
+  it('queues WISHLIST_ADD through outbox when online but pending remove exists', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    // Online with a pending REMOVE: editionWishState returns wished false, pending true.
+    vi.mocked(editionWishState).mockResolvedValue({ wished: false, pending: true })
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for the button to appear and be enabled (wish state loaded).
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+
+    // Wait until the async editionWishState effect has loaded wishPending=true
+    // (shown as the pending indicator) before clicking, so the click is handled
+    // with the pending state applied.
+    await screen.findByText(en.pending.itemWaiting)
+
+    // Click the button while wishPending is true; should queue through outbox, not call API directly.
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+        type: 'WISHLIST_ADD',
+        payload: { editionId: 'e1' },
+        name: '330ml',
+      })
+    })
+    // Should NOT call addToWishlist directly.
+    expect(addToWishlist).not.toHaveBeenCalled()
+  })
+
+  it('queues WISHLIST_ADD through outbox when offline and clicking toggle', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    // Offline: need to mock readLocalEdition so the component shows the edition, not "not saved on this phone".
+    vi.mocked(readLocalEdition).mockResolvedValue({
+      ...mockEdition,
+      eans: [],
+      myFindPending: false,
+      ownersUnavailable: false,
+    } as LocalEditionDetail)
+    vi.mocked(editionWishState).mockResolvedValue({ wished: false, pending: false })
+    render(<EditionPage editionId="e1" />)
+
+    // Wait for the button to appear and be enabled (wish state loaded).
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+        type: 'WISHLIST_ADD',
+        payload: { editionId: 'e1' },
+        name: '330ml',
+      })
+    })
+    // Should NOT call addToWishlist directly when offline.
+    expect(addToWishlist).not.toHaveBeenCalled()
+  })
+
+  it('reloads wish state and clears pending badge on OUTBOX_CHANGED_EVENT', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    // Start with pending true.
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: true })
+    render(<EditionPage editionId="e1" />)
+
+    await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+
+    // Simulate outbox flush completing; now pending is false.
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: false })
+
+    // Dispatch the event to trigger reload.
+    fireEvent(window, new Event(outbox.OUTBOX_CHANGED_EVENT))
+
+    await waitFor(() => {
+      expect(screen.queryByText(en.pending.itemWaiting)).not.toBeInTheDocument()
+    })
+  })
+
+  it('disables wish toggle button while editionWishState is loading', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    // Delay the editionWishState promise so we can check the disabled state.
+    let resolveWishState: (value: { wished: boolean; pending: boolean }) => void = () => {}
+    const wishStatePromise = new Promise<{ wished: boolean; pending: boolean }>((resolve) => {
+      resolveWishState = resolve
+    })
+    vi.mocked(editionWishState).mockReturnValue(wishStatePromise)
+
+    render(<EditionPage editionId="e1" />)
+
+    // Button should appear but be disabled while wish state is loading.
+    const button = await screen.findByRole('button', { name: en.editionPage.wishButton })
+    expect(button).toBeDisabled()
+
+    // Clicking a disabled button does nothing.
+    fireEvent.click(button)
+    expect(addToWishlist).not.toHaveBeenCalled()
+    expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+
+    // Resolve the promise; button should become enabled.
+    resolveWishState({ wished: false, pending: false })
+    await waitFor(() => {
+      expect(button).not.toBeDisabled()
+    })
+
+    // Now clicking works.
+    fireEvent.click(button)
+    await waitFor(() => {
+      expect(addToWishlist).toHaveBeenCalledWith('e1')
+    })
+  })
+
+  it('falls back to local store when online GET wishlist fails with API error', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const { ApiError } = await import('../api/client')
+    // Non-network API error (e.g. 500) should fall back to local store.
+    vi.mocked(getWishlist).mockRejectedValue(new ApiError(500, 'INTERNAL_ERROR', 'Server error'))
+    // editionWishState with null server items returns local + pending state.
+    vi.mocked(editionWishState).mockResolvedValue({ wished: true, pending: false })
+
+    render(<EditionPage editionId="e1" />)
+
+    // The page renders normally; wish state falls back to local (wished=true from mock).
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '330ml' })).toBeInTheDocument()
+    })
+    const button = await screen.findByRole('button', { name: en.editionPage.wishlisted })
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+    // editionWishState was called with null (fallback path).
+    expect(editionWishState).toHaveBeenCalledWith('e1', null)
   })
 })

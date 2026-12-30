@@ -6,11 +6,16 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
+import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+/**
+ * Repository for the multi-target {@code eans} table (E11-S5): one code may have several rows, each
+ * pointing at exactly one flavour or one edition. The internal row {@code id} is never exposed to
+ * callers; deterministic ordering is applied per query.
+ */
 @Repository
 public class EanRepository {
 
@@ -20,6 +25,7 @@ public class EanRepository {
     this.jdbcTemplate = jdbcTemplate;
   }
 
+  /** One EAN target row. The internal {@code id} is intentionally not part of the record. */
   public record EanRecord(
       String code,
       String flavourId,
@@ -38,15 +44,23 @@ public class EanRepository {
               rs.getString("created_by"),
               Timestamps.parse(rs.getString("created_at")));
 
-  public Optional<EanRecord> findByCode(String code) {
-    List<EanRecord> results =
-        jdbcTemplate.query("SELECT * FROM eans WHERE code = ?", ROW_MAPPER, code);
-    return results.stream().findFirst();
+  /**
+   * All target rows for one code, deterministically ordered: created_at ASC, flavour targets before
+   * edition targets, then id ASC.
+   */
+  public List<EanRecord> findByCode(String code) {
+    return jdbcTemplate.query(
+        "SELECT * FROM eans WHERE code = ?"
+            + " ORDER BY created_at ASC, CASE WHEN flavour_id IS NOT NULL THEN 0 ELSE 1 END ASC,"
+            + " id ASC",
+        ROW_MAPPER,
+        code);
   }
 
-  /** All EANs ordered by code (for sync delta). */
+  /** All EAN rows ordered by code, created_at and id (for sync delta). */
   public List<EanRecord> findAll() {
-    return jdbcTemplate.query("SELECT * FROM eans ORDER BY code", ROW_MAPPER);
+    return jdbcTemplate.query(
+        "SELECT * FROM eans ORDER BY code ASC, created_at ASC, id ASC", ROW_MAPPER);
   }
 
   /** Maximum number of bind variables in one {@code IN (...)} query. */
@@ -61,7 +75,11 @@ public class EanRepository {
     return chunks;
   }
 
-  /** EANs with the given codes; empty list for empty codes. Codes are queried in chunks of 500. */
+  /**
+   * All target rows for the given codes, deterministically ordered by code, created_at ASC, flavour
+   * targets before edition targets, then id ASC; empty list for empty codes. Codes are queried in
+   * chunks of 500.
+   */
   public List<EanRecord> findByCodes(Collection<String> codes) {
     if (codes == null || codes.isEmpty()) {
       return List.of();
@@ -71,7 +89,10 @@ public class EanRepository {
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       result.addAll(
           jdbcTemplate.query(
-              "SELECT * FROM eans WHERE code IN (" + placeholders + ")",
+              "SELECT * FROM eans WHERE code IN ("
+                  + placeholders
+                  + ") ORDER BY code ASC, created_at ASC,"
+                  + " CASE WHEN flavour_id IS NOT NULL THEN 0 ELSE 1 END ASC, id ASC",
               ROW_MAPPER,
               chunk.toArray()));
     }
@@ -79,8 +100,8 @@ public class EanRepository {
   }
 
   /**
-   * EANs pointing at the given edition ids ordered by code; empty list for empty input. Edition ids
-   * are queried in chunks of 500.
+   * EANs pointing at the given edition ids ordered by code, created_at and id; empty list for empty
+   * input. Edition ids are queried in chunks of 500.
    */
   public List<EanRecord> findByEditionIds(Collection<String> editionIds) {
     if (editionIds == null || editionIds.isEmpty()) {
@@ -91,13 +112,16 @@ public class EanRepository {
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       result.addAll(
           jdbcTemplate.query(
-              "SELECT * FROM eans WHERE edition_id IN (" + placeholders + ") ORDER BY code",
+              "SELECT * FROM eans WHERE edition_id IN ("
+                  + placeholders
+                  + ") ORDER BY code ASC, created_at ASC, id ASC",
               ROW_MAPPER,
               chunk.toArray()));
     }
     return result;
   }
 
+  /** Inserts one target row with a freshly generated UUID id. */
   public void insert(
       String code,
       String flavourId,
@@ -106,12 +130,19 @@ public class EanRepository {
       String createdBy,
       Instant now) {
     jdbcTemplate.update(
-        "INSERT INTO eans (code, flavour_id, edition_id, source, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO eans (id, code, flavour_id, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        UUID.randomUUID().toString(),
         code,
         flavourId,
         editionId,
         source,
         createdBy,
         Timestamps.format(now));
+  }
+
+  /** Deletes every target row for the given code. */
+  public void deleteByCode(String code) {
+    jdbcTemplate.update("DELETE FROM eans WHERE code = ?", code);
   }
 }

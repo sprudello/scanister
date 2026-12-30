@@ -310,15 +310,17 @@ class MergeUndoIntegrationTest {
 
     // EAN on source and EAN on target.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "123456789012",
         sourceId,
         aliceId,
         Timestamps.format(START));
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "987654321098",
         targetId,
         bobId,

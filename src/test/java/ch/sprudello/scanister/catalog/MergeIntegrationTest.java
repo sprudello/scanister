@@ -420,15 +420,17 @@ class MergeIntegrationTest {
 
     // Insert EANs on both editions.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "123456789012",
         sourceId,
         aliceId,
         Timestamps.format(START));
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "987654321098",
         targetId,
         bobId,
@@ -703,15 +705,17 @@ class MergeIntegrationTest {
 
     // Insert EANs on both editions.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "111111111111",
         sourceId,
         aliceId,
         Timestamps.format(START));
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "222222222222",
         targetId,
         bobId,
@@ -1010,8 +1014,9 @@ class MergeIntegrationTest {
 
     // Insert EAN row on source via SQL.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
-            + " ?, ?)",
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
         "123456789012",
         sourceId,
         aliceId,

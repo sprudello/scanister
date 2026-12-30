@@ -25,7 +25,7 @@
  * - `lookupEan` resolves merged edition targets to their canonical edition.
  */
 
-import type { EditionType, EanLookup } from '../api/catalog'
+import type { EditionType, EanLookup, EanTarget } from '../api/catalog'
 import { normalizeName } from '../lib/normalizeName'
 import { CATALOGUE_DB_NAME, CATALOGUE_DB_VERSION, CATALOGUE_STORE_NAMES } from './schema'
 import type {
@@ -34,12 +34,14 @@ import type {
   Source,
   StoredBrand,
   StoredEan,
+  StoredEanGroup,
   StoredEdition,
   StoredFind,
   StoredFlavour,
   StoredUser,
   StoredWishlistItem,
   SyncCatalogResponse,
+  SyncEan,
 } from './schema'
 
 // ---------------------------------------------------------------------------
@@ -134,6 +136,81 @@ function txDone(tx: IDBTransaction): Promise<void> {
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
   })
+}
+
+/**
+ * Rewrite v1 flat `eans` records into the grouped `{code, targets}` shape and
+ * reset the sync cursor so the next sync pulls a full snapshot (E11-S5). Runs
+ * as a normal IDB transaction after the database opens; the outbox and all
+ * other stores are left untouched. Legacy flat values are wrapped as
+ * single-target groups preserving every field; records already in grouped shape
+ * are kept as-is. The database handle is passed explicitly because
+ * `tx.db` is not reliably available on upgrade transactions (e.g.
+ * fake-indexeddb).
+ */
+async function migrateEansToGroupsDb(db: IDBDatabase): Promise<void> {
+  const storeNames = db.objectStoreNames.contains('meta') ? ['eans', 'meta'] : ['eans']
+  const tx = db.transaction(storeNames, 'readwrite')
+
+  try {
+    // Read all eans records.
+    const eanStore = tx.objectStore('eans')
+    const allRecords = await requestResult<unknown[]>(eanStore.getAll() as IDBRequest<unknown[]>)
+
+    // Rewrite every record; a fresh DB has no records so this is a no-op.
+    for (const record of allRecords) {
+      if (!isPlainObject(record)) continue
+      const code = typeof record.code === 'string' ? record.code : ''
+      if (code.length === 0) continue
+
+      // Already grouped: keep as-is.
+      if (Array.isArray(record.targets)) {
+        eanStore.put({
+          code,
+          targets: record.targets.filter((t): t is SyncEan => isPlainObject(t)),
+        } satisfies StoredEanGroup)
+        continue
+      }
+
+      // Legacy flat record: wrap the single target, preserving all values.
+      const target: SyncEan = {
+        code,
+        flavourId: typeof record.flavourId === 'string' ? record.flavourId : null,
+        editionId: typeof record.editionId === 'string' ? record.editionId : null,
+        source: isSource(record.source) ? record.source : 'OURS',
+        createdBy: typeof record.createdBy === 'string' ? record.createdBy : '',
+        createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+      }
+      eanStore.put({ code, targets: [target] } satisfies StoredEanGroup)
+    }
+
+    // Reset the sync cursor so the next sync does a full snapshot and recovers
+    // any targets the flat shape had overwritten. userId/lastSyncedAt stay.
+    if (db.objectStoreNames.contains('meta')) {
+      const metaStore = tx.objectStore('meta')
+      const existingRaw = await requestResult<unknown>(metaStore.get('sync') as IDBRequest<unknown>)
+      const existing = isPlainObject(existingRaw) ? existingRaw : null
+      metaStore.put({
+        key: 'sync',
+        cursor: null,
+        serverTime:
+          existing && typeof existing.serverTime === 'string' ? existing.serverTime : null,
+        lastSyncedAt:
+          existing && typeof existing.lastSyncedAt === 'string' ? existing.lastSyncedAt : null,
+        userId: existing && typeof existing.userId === 'string' ? existing.userId : null,
+        schemaVersion: CATALOGUE_DB_VERSION,
+      })
+    }
+
+    await txDone(tx)
+  } catch (err) {
+    try {
+      tx.abort()
+    } catch {
+      // Transaction may already be done/aborted.
+    }
+    throw err
+  }
 }
 
 /** Read every record of an object store. */
@@ -399,6 +476,22 @@ function validateSyncResponse(response: unknown): asserts response is SyncCatalo
       throw new Error('Invalid sync response')
     }
   }
+}
+
+/**
+ * Deterministic order for a code's visible EAN targets (E11-S5): edition
+ * targets before flavour-only targets, then by flavourId/editionId so the
+ * result is stable across reads and paths.
+ */
+function sortEanTargets(targets: SyncEan[]): SyncEan[] {
+  return [...targets].sort((a, b) => {
+    const aIsEdition = a.editionId !== null ? 0 : 1
+    const bIsEdition = b.editionId !== null ? 0 : 1
+    if (aIsEdition !== bIsEdition) return aIsEdition - bIsEdition
+    const aKey = a.flavourId ?? a.editionId ?? ''
+    const bKey = b.flavourId ?? b.editionId ?? ''
+    return aKey.localeCompare(bKey)
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -692,7 +785,7 @@ export class CatalogueStore {
   private memBrands = new Map<string, StoredBrand>()
   private memFlavours = new Map<string, StoredFlavour>()
   private memEditions = new Map<string, StoredEdition>()
-  private memEans = new Map<string, StoredEan>()
+  private memEans = new Map<string, StoredEanGroup>()
   private memUsers = new Map<string, StoredUser>()
   private memCollection = new Map<string, StoredFind>()
   private memWishlist = new Map<string, StoredWishlistItem>()
@@ -960,10 +1053,20 @@ export class CatalogueStore {
         editionStore.put(stored)
       }
 
-      // Upsert eans.
+      // Upsert eans. Group rows by code: a delta replaces the complete group for
+      // each changed code; codes absent from the delta are untouched (E11-S5).
       const eanStore = tx.objectStore('eans')
+      const eanGroups = new Map<string, StoredEanGroup>()
       for (const ean of response.eans) {
-        eanStore.put(ean as StoredEan)
+        const existing = eanGroups.get(ean.code)
+        if (existing) {
+          existing.targets.push({ ...ean })
+        } else {
+          eanGroups.set(ean.code, { code: ean.code, targets: [{ ...ean }] })
+        }
+      }
+      for (const group of eanGroups.values()) {
+        eanStore.put(group)
       }
 
       // Upsert users.
@@ -1022,12 +1125,23 @@ export class CatalogueStore {
     const nextBrands = fullReset ? new Map<string, StoredBrand>() : new Map(this.memBrands)
     const nextFlavours = fullReset ? new Map<string, StoredFlavour>() : new Map(this.memFlavours)
     const nextEditions = fullReset ? new Map<string, StoredEdition>() : new Map(this.memEditions)
-    const nextEans = fullReset ? new Map<string, StoredEan>() : new Map(this.memEans)
+    const nextEans = fullReset ? new Map<string, StoredEanGroup>() : new Map(this.memEans)
     const nextUsers = fullReset ? new Map<string, StoredUser>() : new Map(this.memUsers)
 
     for (const brand of response.brands) nextBrands.set(brand.id, { ...brand })
     for (const flavour of response.flavours) nextFlavours.set(flavour.id, { ...flavour })
-    for (const ean of response.eans) nextEans.set(ean.code, { ...ean })
+    // Group EAN rows by code; a delta replaces the complete group for each
+    // changed code (E11-S5). Codes absent from the delta are untouched.
+    const eanGroups = new Map<string, StoredEanGroup>()
+    for (const ean of response.eans) {
+      const existing = eanGroups.get(ean.code)
+      if (existing) {
+        existing.targets.push({ ...ean })
+      } else {
+        eanGroups.set(ean.code, { code: ean.code, targets: [{ ...ean }] })
+      }
+    }
+    for (const [code, group] of eanGroups) nextEans.set(code, group)
     for (const user of response.users) nextUsers.set(user.id, { ...user })
 
     // Build a merged brand/flavour map for name resolution. On a full reset the
@@ -1413,28 +1527,47 @@ export class CatalogueStore {
   }
 
   /**
-   * Overlay pending `ATTACH_EAN` codes onto an edition's `eans` array so the
-   * edition shows codes attached offline but not yet synced. The input edition
-   * must already be a copy; its `eans` array is replaced, never mutated in
-   * place. `pendingRecords` are the already-filtered pending outbox records
-   * from the same read that produced the edition.
+   * Overlay pending EAN outbox mutations onto an edition's `eans` array so the
+   * edition shows codes attached or reassigned offline but not yet synced. The
+   * input edition must already be a copy; its `eans` array is replaced, never
+   * mutated in place. `pendingRecords` are the already-filtered pending outbox
+   * records from the same read that produced the edition, in outbox order so
+   * later records win (E11-S5).
    */
   private withPendingEans(
     edition: StoredEdition,
     editionId: string,
     pendingRecords: OutboxRecord[],
   ): StoredEdition {
-    const extra: string[] = []
+    let eans = [...edition.eans]
+
     for (const record of pendingRecords) {
-      if (record.type !== 'ATTACH_EAN') continue
-      const synthetic = syntheticEan(record)
-      if (!synthetic || synthetic.editionId !== editionId) continue
-      if (!edition.eans.includes(synthetic.code) && !extra.includes(synthetic.code)) {
-        extra.push(synthetic.code)
+      if (record.type === 'ATTACH_EAN') {
+        const synthetic = syntheticEan(record)
+        if (!synthetic || synthetic.editionId !== editionId) continue
+        if (!eans.includes(synthetic.code)) eans.push(synthetic.code)
+      } else if (record.type === 'REASSIGN_EAN') {
+        const payload = record.payload ?? {}
+        const code = typeof payload.code === 'string' ? payload.code : ''
+        if (code.length === 0) continue
+        const targetEditionId =
+          typeof payload.editionId === 'string' && payload.editionId.length > 0
+            ? payload.editionId
+            : null
+        // A reassign replaces the code's single target: remove it from this
+        // edition unless the new target points here (E11-S5).
+        if (targetEditionId !== editionId) {
+          eans = eans.filter((c) => c !== code)
+        } else if (!eans.includes(code)) {
+          eans.push(code)
+        }
       }
     }
-    if (extra.length === 0) return edition
-    return { ...edition, eans: [...edition.eans, ...extra] }
+
+    if (eans.length === edition.eans.length && eans.every((code, i) => code === edition.eans[i])) {
+      return edition
+    }
+    return { ...edition, eans }
   }
 
   /** Build a pending edition overlay using memory maps (memory-only path). */
@@ -1661,58 +1794,149 @@ export class CatalogueStore {
 
     if (this.memoryOnly) {
       const stored = this.memEans.get(trimmed) ?? null
-      let ean: StoredEan | null = stored
-      if (!ean) {
-        for (const record of this.memOutbox.values()) {
-          if (!isPendingRecord(record) || record.type !== 'ATTACH_EAN') continue
-          const synthetic = syntheticEan(record)
-          if (synthetic && synthetic.code === trimmed) {
-            ean = synthetic
-            break
-          }
-        }
-      }
-      if (!ean) return null
-
-      // Merged editions resolve to their canonical target; fall back to the
-      // original when the canonical edition is missing locally.
-      let targetEditionId = ean.editionId
-      if (targetEditionId) {
-        const canonicalId = this.resolveCanonicalEditionMemory(targetEditionId)
-        targetEditionId = this.memEditions.has(canonicalId) ? canonicalId : targetEditionId
-      }
-      return this.buildEanLookup(ean, targetEditionId)
+      const outboxRecords = [...this.memOutbox.values()].filter(isPendingRecord)
+      const targets = await this.resolveEanTargetsMemory(trimmed, stored, outboxRecords)
+      if (targets.length === 0) return null
+      return this.buildEanLookupMemory(trimmed, targets)
     }
 
     const db = this.requireDb()
     const tx = db.transaction(['eans', 'outbox'], 'readonly')
-    let ean = await getOne<StoredEan>(tx, 'eans', trimmed)
-    if (!ean) {
-      const outboxRecords = await getAll<OutboxRecord>(tx, 'outbox')
-      for (const record of outboxRecords) {
-        if (!isPendingRecord(record) || record.type !== 'ATTACH_EAN') continue
-        const synthetic = syntheticEan(record)
-        if (synthetic && synthetic.code === trimmed) {
-          ean = synthetic
-          break
-        }
-      }
-    }
+    const [stored, outboxRecords] = await Promise.all([
+      getOne<StoredEanGroup>(tx, 'eans', trimmed),
+      getAll<OutboxRecord>(tx, 'outbox'),
+    ])
     await txDone(tx)
 
-    if (!ean) return null
+    const targets = await this.resolveEanTargetsIdb(
+      trimmed,
+      stored ?? null,
+      outboxRecords.filter(isPendingRecord),
+    )
+    if (targets.length === 0) return null
+    return this.buildEanLookupIdb(trimmed, targets)
+  }
 
-    // Merged editions resolve to their canonical target; fall back to the
-    // original when the canonical edition is missing locally.
-    let targetEditionId = ean.editionId
-    if (targetEditionId) {
-      const canonicalId = await this.resolveCanonicalEditionId(targetEditionId)
-      if (canonicalId !== targetEditionId) {
-        const canonical = await this.getEdition(canonicalId)
-        if (canonical) targetEditionId = canonicalId
+  /**
+   * Combine the stored group with pending outbox records in outbox order and
+   * resolve each target to a canonical edition (memory path). Returns an empty
+   * array when no visible target remains.
+   */
+  private async resolveEanTargetsMemory(
+    code: string,
+    stored: StoredEanGroup | null,
+    outboxRecords: OutboxRecord[],
+  ): Promise<SyncEan[]> {
+    let targets = stored ? stored.targets.map((t) => ({ ...t })) : []
+
+    for (const record of outboxRecords) {
+      if (record.type === 'ATTACH_EAN') {
+        const synthetic = syntheticEan(record)
+        if (!synthetic || synthetic.code !== code) continue
+        targets.push({ ...synthetic })
+      } else if (record.type === 'REASSIGN_EAN') {
+        const payload = record.payload ?? {}
+        const payloadCode = typeof payload.code === 'string' ? payload.code : ''
+        if (payloadCode !== code) continue
+        // A reassign replaces the whole target set with its single target.
+        targets = [
+          {
+            code,
+            flavourId:
+              typeof payload.flavourId === 'string' && payload.flavourId.length > 0
+                ? payload.flavourId
+                : null,
+            editionId:
+              typeof payload.editionId === 'string' && payload.editionId.length > 0
+                ? payload.editionId
+                : null,
+            source: payloadSource(payload),
+            createdBy: '',
+            createdAt: record.createdAt ?? '',
+          },
+        ]
       }
     }
-    return this.buildEanLookup(ean, targetEditionId)
+
+    return this.canonicalizeEanTargetsMemory(targets)
+  }
+
+  /** Combine the stored group with pending outbox records (IDB path). */
+  private async resolveEanTargetsIdb(
+    code: string,
+    stored: StoredEanGroup | null,
+    outboxRecords: OutboxRecord[],
+  ): Promise<SyncEan[]> {
+    let targets = stored ? stored.targets.map((t) => ({ ...t })) : []
+
+    for (const record of outboxRecords) {
+      if (record.type === 'ATTACH_EAN') {
+        const synthetic = syntheticEan(record)
+        if (!synthetic || synthetic.code !== code) continue
+        targets.push({ ...synthetic })
+      } else if (record.type === 'REASSIGN_EAN') {
+        const payload = record.payload ?? {}
+        const payloadCode = typeof payload.code === 'string' ? payload.code : ''
+        if (payloadCode !== code) continue
+        // A reassign replaces the whole target set with its single target.
+        targets = [
+          {
+            code,
+            flavourId:
+              typeof payload.flavourId === 'string' && payload.flavourId.length > 0
+                ? payload.flavourId
+                : null,
+            editionId:
+              typeof payload.editionId === 'string' && payload.editionId.length > 0
+                ? payload.editionId
+                : null,
+            source: payloadSource(payload),
+            createdBy: '',
+            createdAt: record.createdAt ?? '',
+          },
+        ]
+      }
+    }
+
+    return this.canonicalizeEanTargetsIdb(targets)
+  }
+
+  /**
+   * Canonicalize edition targets through merge chains (memory path), drop
+   * targets whose flavour/edition is missing or deleted, dedupe semantically
+   * equal targets and sort deterministically (edition targets first).
+   */
+  private canonicalizeEanTargetsMemory(targets: SyncEan[]): SyncEan[] {
+    const seen = new Set<string>()
+    const result: SyncEan[] = []
+
+    for (const target of targets) {
+      let editionId = target.editionId
+      if (editionId) {
+        const canonicalId = this.resolveCanonicalEditionMemory(editionId)
+        // Fall back to the original when the canonical edition is missing.
+        editionId = this.memEditions.has(canonicalId) ? canonicalId : editionId
+      }
+
+      // Drop targets whose stored flavour or edition is missing or deleted.
+      if (target.flavourId) {
+        const flavour = this.memFlavours.get(target.flavourId)
+        if (!flavour || flavour.deleted) continue
+      }
+      if (editionId) {
+        const edition = this.memEditions.get(editionId)
+        if (!edition || edition.deleted) continue
+      }
+
+      // Dedupe semantically equal targets after canonicalisation.
+      const key = `${target.flavourId ?? ''}|${editionId ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
+
+      result.push({ ...target, editionId })
+    }
+
+    return sortEanTargets(result)
   }
 
   /** Memory-only merge-chain resolution (no IDB access). */
@@ -1731,26 +1955,96 @@ export class CatalogueStore {
     return id // Step limit exhausted.
   }
 
-  /** Build the EanLookup result with nested flavour/edition summaries. */
-  private async buildEanLookup(ean: StoredEan, targetEditionId: string | null): Promise<EanLookup> {
+  /** Canonicalize edition targets through merge chains (IDB path). */
+  private async canonicalizeEanTargetsIdb(targets: SyncEan[]): Promise<SyncEan[]> {
+    const db = this.requireDb()
+    const tx = db.transaction(['editions', 'flavours'], 'readonly')
+    const seen = new Set<string>()
+    const result: SyncEan[] = []
+
+    try {
+      for (const target of targets) {
+        let editionId = target.editionId
+        if (editionId) {
+          const canonicalId = await this.resolveCanonicalEditionIdInTx(tx, editionId)
+          // Fall back to the original when the canonical edition is missing.
+          const canonical = await getOne<StoredEdition>(tx, 'editions', canonicalId)
+          editionId = canonical ? canonicalId : editionId
+        }
+
+        // Drop targets whose stored flavour or edition is missing or deleted.
+        if (target.flavourId) {
+          const flavour = await getOne<StoredFlavour>(tx, 'flavours', target.flavourId)
+          if (!flavour || flavour.deleted) continue
+        }
+        if (editionId) {
+          const edition = await getOne<StoredEdition>(tx, 'editions', editionId)
+          if (!edition || edition.deleted) continue
+        }
+
+        // Dedupe semantically equal targets after canonicalisation.
+        const key = `${target.flavourId ?? ''}|${editionId ?? ''}`
+        if (seen.has(key)) continue
+        seen.add(key)
+
+        result.push({ ...target, editionId })
+      }
+    } finally {
+      await txDone(tx)
+    }
+
+    return sortEanTargets(result)
+  }
+
+  /** Resolve canonical edition id within an open transaction (IDB path). */
+  private async resolveCanonicalEditionIdInTx(tx: IDBTransaction, id: string): Promise<string> {
+    const seen = new Set<string>()
+    seen.add(id)
+    let currentId = id
+    for (let step = 0; step < MAX_MERGE_HOPS; step++) {
+      const edition = await getOne<StoredEdition>(tx, 'editions', currentId)
+      if (!edition) return currentId
+      const nextId = edition.mergedIntoId
+      if (nextId === null) return currentId
+      if (!seen.add(nextId)) return id // Cycle: return original.
+      currentId = nextId
+    }
+    return id // Step limit exhausted.
+  }
+
+  /** Build the EanLookup result with nested flavour/edition summaries (memory). */
+  private async buildEanLookupMemory(code: string, targets: SyncEan[]): Promise<EanLookup> {
     const lookup: EanLookup = {
-      code: ean.code,
-      flavourId: ean.flavourId,
-      editionId: targetEditionId,
-      source: ean.source,
-      createdBy: ean.createdBy ?? '',
-      createdAt: ean.createdAt ?? '',
+      code,
+      targets: [],
+      // Legacy top-level fields mirror the first target (E11-S5 contract);
+      // overwritten below once nested summaries are resolved.
+      flavourId: null,
+      editionId: null,
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '',
       existing: true,
       flavour: null,
       edition: null,
     }
 
-    if (this.memoryOnly) {
-      if (ean.flavourId) {
-        const flavour = this.memFlavours.get(ean.flavourId)
+    for (const target of targets) {
+      const eanTarget: EanTarget = {
+        flavourId: target.flavourId,
+        editionId: target.editionId,
+        source: target.source,
+        createdBy: target.createdBy ?? '',
+        createdAt: target.createdAt ?? '',
+        flavour: null,
+        edition: null,
+      }
+
+      if (target.flavourId) {
+        const flavour = this.memFlavours.get(target.flavourId)
         if (flavour) {
           const brand = this.memBrands.get(flavour.brandId)
-          lookup.flavour = {
+          eanTarget.flavour = {
             id: flavour.id,
             brandId: flavour.brandId,
             brandName: brand?.name ?? '',
@@ -1759,12 +2053,13 @@ export class CatalogueStore {
           }
         }
       }
-      if (targetEditionId) {
-        const edition = this.memEditions.get(targetEditionId)
+
+      if (target.editionId) {
+        const edition = this.memEditions.get(target.editionId)
         if (edition) {
           const flavour = edition.flavourId ? this.memFlavours.get(edition.flavourId) : undefined
           const brand = flavour ? this.memBrands.get(flavour.brandId) : undefined
-          lookup.edition = {
+          eanTarget.edition = {
             id: edition.id,
             flavourId: edition.flavourId,
             brandId: flavour?.brandId ?? '',
@@ -1772,55 +2067,115 @@ export class CatalogueStore {
             flavourName: flavour?.name ?? edition.flavourName,
             name: edition.name,
             normalizedName: edition.normalizedName,
-            // E11-S3: carry the (normalized) edition type so offline EAN lookups
-            // show the same display name as online ones; missing -> SPECIAL.
             editionType: edition.editionType ?? 'SPECIAL',
           }
         }
       }
-      return lookup
+
+      lookup.targets.push(eanTarget)
+    }
+
+    // Legacy top-level fields mirror the first target.
+    if (lookup.targets.length > 0) {
+      const first = lookup.targets[0]
+      lookup.flavourId = first.flavourId
+      lookup.editionId = first.editionId
+      lookup.source = first.source
+      lookup.createdBy = first.createdBy
+      lookup.createdAt = first.createdAt
+      lookup.flavour = first.flavour
+      lookup.edition = first.edition
+    }
+
+    return lookup
+  }
+
+  /** Build the EanLookup result with nested flavour/edition summaries (IDB). */
+  private async buildEanLookupIdb(code: string, targets: SyncEan[]): Promise<EanLookup> {
+    const lookup: EanLookup = {
+      code,
+      targets: [],
+      // Legacy top-level fields mirror the first target (E11-S5 contract);
+      // overwritten below once nested summaries are resolved.
+      flavourId: null,
+      editionId: null,
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '',
+      existing: true,
+      flavour: null,
+      edition: null,
     }
 
     const db = this.requireDb()
     const tx = db.transaction(['flavours', 'editions', 'brands'], 'readonly')
 
-    if (ean.flavourId) {
-      const flavour = await getOne<StoredFlavour>(tx, 'flavours', ean.flavourId)
-      if (flavour) {
-        const brand = await getOne<StoredBrand>(tx, 'brands', flavour.brandId)
-        lookup.flavour = {
-          id: flavour.id,
-          brandId: flavour.brandId,
-          brandName: brand?.name ?? '',
-          name: flavour.name,
-          normalizedName: flavour.normalizedName,
+    try {
+      for (const target of targets) {
+        const eanTarget: EanTarget = {
+          flavourId: target.flavourId,
+          editionId: target.editionId,
+          source: target.source,
+          createdBy: target.createdBy ?? '',
+          createdAt: target.createdAt ?? '',
+          flavour: null,
+          edition: null,
         }
+
+        if (target.flavourId) {
+          const flavour = await getOne<StoredFlavour>(tx, 'flavours', target.flavourId)
+          if (flavour) {
+            const brand = await getOne<StoredBrand>(tx, 'brands', flavour.brandId)
+            eanTarget.flavour = {
+              id: flavour.id,
+              brandId: flavour.brandId,
+              brandName: brand?.name ?? '',
+              name: flavour.name,
+              normalizedName: flavour.normalizedName,
+            }
+          }
+        }
+
+        if (target.editionId) {
+          const edition = await getOne<StoredEdition>(tx, 'editions', target.editionId)
+          if (edition) {
+            const flavour = edition.flavourId
+              ? await getOne<StoredFlavour>(tx, 'flavours', edition.flavourId)
+              : undefined
+            const brand = flavour
+              ? await getOne<StoredBrand>(tx, 'brands', flavour.brandId)
+              : undefined
+            eanTarget.edition = {
+              id: edition.id,
+              flavourId: edition.flavourId,
+              brandId: flavour?.brandId ?? '',
+              brandName: brand?.name ?? edition.brandName,
+              flavourName: flavour?.name ?? edition.flavourName,
+              name: edition.name,
+              normalizedName: edition.normalizedName,
+              editionType: edition.editionType ?? 'SPECIAL',
+            }
+          }
+        }
+
+        lookup.targets.push(eanTarget)
       }
+    } finally {
+      await txDone(tx)
     }
 
-    if (targetEditionId) {
-      const edition = await getOne<StoredEdition>(tx, 'editions', targetEditionId)
-      if (edition) {
-        const flavour = edition.flavourId
-          ? await getOne<StoredFlavour>(tx, 'flavours', edition.flavourId)
-          : undefined
-        const brand = flavour ? await getOne<StoredBrand>(tx, 'brands', flavour.brandId) : undefined
-        lookup.edition = {
-          id: edition.id,
-          flavourId: edition.flavourId,
-          brandId: flavour?.brandId ?? '',
-          brandName: brand?.name ?? edition.brandName,
-          flavourName: flavour?.name ?? edition.flavourName,
-          name: edition.name,
-          normalizedName: edition.normalizedName,
-          // E11-S3: carry the (normalized) edition type so offline EAN lookups
-          // show the same display name as online ones; missing -> SPECIAL.
-          editionType: edition.editionType ?? 'SPECIAL',
-        }
-      }
+    // Legacy top-level fields mirror the first target.
+    if (lookup.targets.length > 0) {
+      const first = lookup.targets[0]
+      lookup.flavourId = first.flavourId
+      lookup.editionId = first.editionId
+      lookup.source = first.source
+      lookup.createdBy = first.createdBy
+      lookup.createdAt = first.createdAt
+      lookup.flavour = first.flavour
+      lookup.edition = first.edition
     }
 
-    await txDone(tx)
     return lookup
   }
 
@@ -1932,10 +2287,11 @@ export async function openCatalogueStore(options?: CatalogueStoreOptions): Promi
   }
 
   let db: IDBDatabase
+  let needsEansMigration = false
   try {
     const openRequest = idbFactory.open(name, version)
     db = await new Promise<IDBDatabase>((resolve, reject) => {
-      openRequest.onupgradeneeded = () => {
+      openRequest.onupgradeneeded = (event: IDBVersionChangeEvent) => {
         const db = openRequest.result
         // Create object stores if they do not exist yet.
         for (const storeName of CATALOGUE_STORE_NAMES) {
@@ -1975,11 +2331,29 @@ export async function openCatalogueStore(options?: CatalogueStoreOptions): Promi
             db.createObjectStore(storeName, { keyPath })
           }
         }
+
+        // v1 -> v2 (E11-S5): mark that we need to migrate flat eans records
+        // into grouped form and reset the sync cursor. The actual migration
+        // runs after the database opens in a normal transaction. Read the old
+        // version from the event: `openRequest.oldVersion` is not reliably set
+        // during the event under fake-indexeddb.
+        const oldVersion = (event as IDBVersionChangeEvent).oldVersion
+        if (oldVersion > 0 && oldVersion < 2) {
+          needsEansMigration = true
+        }
       }
       openRequest.onsuccess = () => resolve(openRequest.result)
       openRequest.onerror = () => reject(openRequest.error ?? new Error('IndexedDB open failed'))
       openRequest.onblocked = () => reject(new Error('IndexedDB open blocked'))
     })
+
+    // Run the v1 -> v2 eans migration in a normal transaction after the
+    // database opens. If it fails, let the error propagate to the outer catch
+    // which falls back to memory-only mode (safer than returning a broken store).
+    if (needsEansMigration) {
+      await migrateEansToGroupsDb(db)
+    }
+
     // Release the connection when another tab/context requests a version
     // change, so the upgrade is not blocked by this stale connection.
     db.onversionchange = () => {

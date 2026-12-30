@@ -17,6 +17,7 @@ import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
@@ -1176,7 +1177,7 @@ class CatalogIntegrationTest {
   }
 
   @Test
-  void eanConflictReturnsExistingMapping() throws Exception {
+  void multipleEansCanShareOneCode() throws Exception {
     String brandId = createBrand(bobCookie, "Red Bull");
     String flavourId1 = createFlavour(bobCookie, brandId, "Original");
     String flavourId2 = createFlavour(bobCookie, brandId, "Zero Sugar");
@@ -1184,7 +1185,11 @@ class CatalogIntegrationTest {
     // First EAN maps to flavour1.
     createEan(bobCookie, "4006381333931", flavourId1, null);
 
-    // Second EAN with same code but different target returns existing mapping unchanged.
+    // Advance the clock so the two targets have distinct created_at values: targets are ordered
+    // by created_at ASC, and equal timestamps would fall back to a non-deterministic tiebreak.
+    clock.advance(Duration.ofSeconds(1));
+
+    // Second EAN with same code but different target is allowed (multi-target E11-S5).
     mockMvc
         .perform(
             post("/api/eans")
@@ -1193,11 +1198,151 @@ class CatalogIntegrationTest {
                 .content("{\"code\":\"4006381333931\",\"flavourId\":\"" + flavourId2 + "\"}"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.code").value("4006381333931"))
-        .andExpect(jsonPath("$.flavourId").value(flavourId1))
+        .andExpect(jsonPath("$.flavourId").value(flavourId2))
+        .andExpect(jsonPath("$.existing").value(false));
+
+    // Both targets are stored.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(2);
+
+    // Lookup returns both targets in the targets array.
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.targets.length()").value(2))
+        .andExpect(jsonPath("$.targets[0].flavourId").value(flavourId1))
+        .andExpect(jsonPath("$.targets[1].flavourId").value(flavourId2));
+  }
+
+  @Test
+  void duplicateTargetOnSameCodeReturnsExisting() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // First EAN maps to the flavour.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    // Second EAN with same code and same target is idempotent (returns existing).
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId))
         .andExpect(jsonPath("$.existing").value(true));
 
+    // Only one row is stored.
     Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
     assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanReplacesAllTargets() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId1 = createFlavour(bobCookie, brandId, "Original");
+    String flavourId2 = createFlavour(bobCookie, brandId, "Zero Sugar");
+
+    // Create two targets on the same code.
+    createEan(bobCookie, "4006381333931", flavourId1, null);
+    createEan(aliceCookie, "4006381333931", flavourId2, null);
+
+    // Reassign to a third flavour.
+    String flavourId3 = createFlavour(bobCookie, brandId, "Light");
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + flavourId3 + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId3))
+        .andExpect(jsonPath("$.existing").value(false));
+
+    // Only one row remains, pointing at the new target.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+
+    String storedFlavourId =
+        jdbcTemplate.queryForObject(
+            "SELECT flavour_id FROM eans WHERE code = ?", String.class, "4006381333931");
+    assertThat(storedFlavourId).isEqualTo(flavourId3);
+  }
+
+  @Test
+  void reassignEanNoOpReturnsExisting() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // Create one target.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    // Reassign to the same target is a no-op and returns existing:true.
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId))
+        .andExpect(jsonPath("$.existing").value(true));
+
+    // Still only one row.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanUnknownCodeReturns404() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    mockMvc
+        .perform(
+            post("/api/eans/9999999999999/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+  }
+
+  @Test
+  void reassignEanUnknownTargetReturns404() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // Create one target.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    // Reassign to an unknown flavour returns 404.
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"nonexistent\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+
+    // Still only the original row.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanRequiresAuthentication() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"f1\"}"))
+        .andExpect(status().isUnauthorized());
   }
 
   @Test

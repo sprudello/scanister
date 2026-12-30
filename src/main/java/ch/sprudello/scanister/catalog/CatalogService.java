@@ -8,6 +8,7 @@ import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -596,16 +597,8 @@ public class CatalogService {
 
     Instant now = clock.instant();
 
-    // Check for an existing EAN before validating target rows: visible-target conflicts return
-    // the existing mapping while soft-deleted targets return 404 EAN_NOT_FOUND.
-    Optional<EanRepository.EanRecord> existing = eanRepository.findByCode(validatedCode);
-    if (existing.isPresent()) {
-      requireVisibleEanTarget(existing.get());
-      return eanLookupMap(existing.get(), true);
-    }
-
-    // Validate that the target exists. A merged edition resolves to its canonical edition
-    // (E3-S3): the EAN is attached to the canonical edition id.
+    // Validate that the target exists and is visible. A merged edition resolves to its canonical
+    // edition (E3-S3): the EAN row is attached to the canonical edition id.
     if (hasFlavour) {
       flavourRepository
           .findById(flavourId)
@@ -630,6 +623,16 @@ public class CatalogService {
       editionId = resolvedId;
     }
 
+    // Idempotency (E11-S5): if this exact canonical target already exists for the code, keep the
+    // original row untouched and report it as existing. Other targets on the same code are allowed
+    // and do not block this insert.
+    List<EanRepository.EanRecord> rows = eanRepository.findByCode(validatedCode);
+    Optional<EanRepository.EanRecord> matching =
+        findMatchingTarget(rows, hasFlavour, flavourId, editionId);
+    if (matching.isPresent()) {
+      return eanLookupMap(matching.get(), true);
+    }
+
     try {
       eanRepository.insert(
           validatedCode,
@@ -638,57 +641,228 @@ public class CatalogService {
           validatedSource,
           createdBy,
           now);
-      EanRepository.EanRecord ean = eanRepository.findByCode(validatedCode).orElseThrow();
       changeRecorder.recordEan(validatedCode);
       if (hasEdition) {
         changeRecorder.recordEdition(editionId);
       }
-      return eanLookupMap(ean, false);
+      // Legacy top-level fields mirror the newly created target; targets lists all visible rows.
+      EanRepository.EanRecord created =
+          readBackCreatedRow(validatedCode, hasFlavour, flavourId, editionId);
+      return eanLookupMap(created, false);
     } catch (DataIntegrityViolationException e) {
-      // Race condition: another request inserted the same EAN. Return the existing one.
-      Optional<EanRepository.EanRecord> raced = eanRepository.findByCode(validatedCode);
-      if (raced.isPresent()) {
-        requireVisibleEanTarget(raced.get());
-        return eanLookupMap(raced.get(), true);
+      // Race condition: another request inserted the same canonical target concurrently. Re-read
+      // the rows; if the matching target now exists it is an idempotent no-op, otherwise rethrow.
+      List<EanRepository.EanRecord> raced = eanRepository.findByCode(validatedCode);
+      Optional<EanRepository.EanRecord> racedMatch =
+          findMatchingTarget(raced, hasFlavour, flavourId, editionId);
+      if (racedMatch.isPresent()) {
+        return eanLookupMap(racedMatch.get(), true);
       }
-      // Not a duplicate code after all (e.g. FK violation): rethrow the original error.
+      // Not a duplicate target after all (e.g. FK violation): rethrow the original error.
       throw e;
     }
   }
 
+  /**
+   * Reassigns every target row of one code to exactly one requested target (E11-S5). Any member may
+   * call this. The code must already exist; all rows for the code are replaced by a single new row
+   * for the requested target, so the code never has zero targets afterwards.
+   */
+  @Transactional
+  public Map<String, Object> reassignEan(
+      String code, String flavourId, String editionId, String source, String userId) {
+    String validatedCode = validateEanCode(code);
+    String validatedSource = validateSource(source);
+
+    // Validate target shape first: exactly one of flavourId or editionId must be present.
+    boolean hasFlavour = flavourId != null && !flavourId.isBlank();
+    boolean hasEdition = editionId != null && !editionId.isBlank();
+    if (hasFlavour == hasEdition) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Exactly one of flavourId or editionId must be provided");
+    }
+
+    List<EanRepository.EanRecord> rows = eanRepository.findByCode(validatedCode);
+    if (rows.isEmpty()) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
+    }
+
+    // Validate that the requested target exists and is visible; canonicalise merged editions.
+    if (hasFlavour) {
+      flavourRepository
+          .findById(flavourId)
+          .filter(f -> f.deletedAt() == null)
+          .orElseThrow(() ->
+              new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+    } else {
+      EditionRepository.EditionRecord target =
+          editionRepository
+              .findById(editionId)
+              .filter(e -> e.deletedAt() == null)
+              .orElseThrow(() ->
+                  new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+      String resolvedId = canonicalResolver.resolveCanonicalId(target.id());
+      editionRepository
+          .findById(resolvedId)
+          .filter(e -> e.deletedAt() == null)
+          .orElseThrow(() ->
+              new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+      editionId = resolvedId;
+    }
+
+    // No-op: the code already has exactly one row and it is the requested target.
+    Optional<EanRepository.EanRecord> matching =
+        findMatchingTarget(rows, hasFlavour, flavourId, editionId);
+    if (matching.isPresent() && rows.size() == 1) {
+      return eanLookupMap(matching.get(), true);
+    }
+
+    // Collect the distinct canonical edition ids affected by the rows being removed so their sync
+    // deltas are recorded before they disappear.
+    Set<String> oldEditionIds = new java.util.LinkedHashSet<>();
+    for (EanRepository.EanRecord row : rows) {
+      if (row.editionId() != null) {
+        oldEditionIds.add(canonicalResolver.resolveCanonicalId(row.editionId()));
+      }
+    }
+
+    eanRepository.deleteByCode(validatedCode);
+    Instant now = clock.instant();
+    eanRepository.insert(
+        validatedCode,
+        hasFlavour ? flavourId : null,
+        hasEdition ? editionId : null,
+        validatedSource,
+        userId,
+        now);
+
+    changeRecorder.recordEan(validatedCode);
+    for (String oldEditionId : oldEditionIds) {
+      changeRecorder.recordEdition(oldEditionId);
+    }
+    if (hasEdition) {
+      changeRecorder.recordEdition(editionId);
+    }
+
+    EanRepository.EanRecord created =
+        readBackCreatedRow(validatedCode, hasFlavour, flavourId, editionId);
+    return eanLookupMap(created, false);
+  }
+
   public Map<String, Object> lookupEan(String code) {
     String validatedCode = validateEanCode(code);
-    EanRepository.EanRecord ean =
-        eanRepository
-            .findByCode(validatedCode)
-            .orElseThrow(
-                () -> new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found"));
-
-    requireVisibleEanTarget(ean);
-
-    return eanLookupMap(ean, true);
+    List<EanRepository.EanRecord> visible = visibleTargetsForCode(validatedCode);
+    if (visible.isEmpty()) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
+    }
+    return eanLookupMap(visible.get(0), true);
   }
 
   /**
-   * Soft-deleted targets are hidden (E3-S5): an EAN pointing at a deleted flavour or edition no
-   * longer resolves for clients. Throws 404 EAN_NOT_FOUND when the target is gone or deleted.
+   * Visible, canonicalised and deduplicated target rows for one code, deterministically ordered:
+   * created_at ASC, flavour targets before edition targets, then target id/code. Rows whose flavour
+   * or canonical edition is missing or soft-deleted are filtered out (E3-S5): deleted targets never
+   * leak to clients. Edition targets are canonicalised via {@link CanonicalResolver}.
    */
-  private void requireVisibleEanTarget(EanRepository.EanRecord ean) {
-    if (ean.flavourId() != null) {
-      java.util.Optional<FlavourRepository.FlavourRecord> flavour =
-          flavourRepository.findById(ean.flavourId());
+  private List<EanRepository.EanRecord> visibleTargetsForCode(String code) {
+    List<EanRepository.EanRecord> rows = eanRepository.findByCode(code);
+    Map<String, EanRepository.EanRecord> byTarget = new LinkedHashMap<>();
+    for (EanRepository.EanRecord row : rows) {
+      EanRepository.EanRecord canonicalRow = canonicaliseRow(row);
+      if (canonicalRow == null) {
+        continue;
+      }
+      String targetKey = targetKey(canonicalRow);
+      EanRepository.EanRecord existing = byTarget.get(targetKey);
+      // Prefer the earliest createdAt deterministically for semantically equal targets.
+      if (existing == null || canonicalRow.createdAt().isBefore(existing.createdAt())) {
+        byTarget.put(targetKey, canonicalRow);
+      }
+    }
+    List<EanRepository.EanRecord> result = new java.util.ArrayList<>(byTarget.values());
+    result.sort(
+        Comparator.comparing(EanRepository.EanRecord::createdAt)
+            .thenComparing(row -> row.flavourId() != null ? 0 : 1)
+            .thenComparing(CatalogService::targetSortKey));
+    return result;
+  }
+
+  /**
+   * Canonicalises one row: resolves a merged edition to its canonical id and returns the row with
+   * that id, or {@code null} when the target is missing or soft-deleted (never leaks deleted data).
+   */
+  private EanRepository.EanRecord canonicaliseRow(EanRepository.EanRecord row) {
+    if (row.flavourId() != null) {
+      Optional<FlavourRepository.FlavourRecord> flavour =
+          flavourRepository.findById(row.flavourId());
       if (flavour.isEmpty() || flavour.get().deletedAt() != null) {
-        throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
+        return null;
+      }
+      return row;
+    }
+    String resolvedEditionId = canonicalResolver.resolveCanonicalId(row.editionId());
+    Optional<EditionRepository.EditionRecord> edition =
+        editionRepository.findById(resolvedEditionId);
+    if (edition.isEmpty() || edition.get().deletedAt() != null) {
+      return null;
+    }
+    return new EanRepository.EanRecord(
+        row.code(),
+        row.flavourId(),
+        resolvedEditionId,
+        row.source(),
+        row.createdBy(),
+        row.createdAt());
+  }
+
+  /** Semantic identity of a target: the flavour id or the canonical edition id. */
+  private static String targetKey(EanRepository.EanRecord row) {
+    return row.flavourId() != null ? "F:" + row.flavourId() : "E:" + row.editionId();
+  }
+
+  /** Deterministic tie-breaker after createdAt and target kind: flavour id or edition id. */
+  private static String targetSortKey(EanRepository.EanRecord row) {
+    return row.flavourId() != null ? row.flavourId() : row.editionId();
+  }
+
+  /**
+   * Finds the row among {@code rows} whose canonical target equals the requested target (same
+   * flavour id, or same canonical edition id including alias matches).
+   */
+  private Optional<EanRepository.EanRecord> findMatchingTarget(
+      List<EanRepository.EanRecord> rows, boolean hasFlavour, String flavourId, String editionId) {
+    for (EanRepository.EanRecord row : rows) {
+      EanRepository.EanRecord canonicalRow = canonicaliseRow(row);
+      if (canonicalRow == null) {
+        continue;
+      }
+      if (hasFlavour && flavourId.equals(canonicalRow.flavourId())) {
+        return Optional.of(canonicalRow);
+      }
+      if (!hasFlavour && editionId.equals(canonicalRow.editionId())) {
+        return Optional.of(canonicalRow);
       }
     }
-    if (ean.editionId() != null) {
-      String resolvedEditionId = canonicalResolver.resolveCanonicalId(ean.editionId());
-      java.util.Optional<EditionRepository.EditionRecord> edition =
-          editionRepository.findById(resolvedEditionId);
-      if (edition.isEmpty() || edition.get().deletedAt() != null) {
-        throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
+    return Optional.empty();
+  }
+
+  /**
+   * Reads back the row just inserted for the requested target (the only row matching it), so the
+   * response mirrors the stored row including its real created_at.
+   */
+  private EanRepository.EanRecord readBackCreatedRow(
+      String code, boolean hasFlavour, String flavourId, String editionId) {
+    for (EanRepository.EanRecord row : eanRepository.findByCode(code)) {
+      if (hasFlavour && flavourId.equals(row.flavourId())) {
+        return row;
+      }
+      if (!hasFlavour && editionId.equals(row.editionId())) {
+        return row;
       }
     }
+    throw new IllegalStateException("EAN target row missing after insert");
   }
 
   private Map<String, Object> brandMap(BrandRepository.BrandRecord brand) {
@@ -761,6 +935,65 @@ public class CatalogService {
     }
 
     // Nested edition summary if present.
+    if (resolvedEditionId != null) {
+      EditionRepository.EditionRecord edition =
+          editionRepository.findById(resolvedEditionId).orElseThrow();
+      FlavourRepository.FlavourRecord flavour =
+          flavourRepository.findById(edition.flavourId()).orElseThrow();
+      BrandRepository.BrandRecord brand = brandRepository.findById(flavour.brandId()).orElseThrow();
+
+      Map<String, Object> editionSummary = new LinkedHashMap<>();
+      editionSummary.put("id", edition.id());
+      editionSummary.put("flavourId", flavour.id());
+      editionSummary.put("brandId", brand.id());
+      editionSummary.put("brandName", brand.name());
+      editionSummary.put("flavourName", flavour.name());
+      editionSummary.put("name", edition.name());
+      editionSummary.put("normalizedName", edition.normalizedName());
+      editionSummary.put("editionType", edition.editionType());
+      map.put("edition", editionSummary);
+    } else {
+      map.put("edition", null);
+    }
+
+    // All visible canonicalised deduped targets for this code (E11-S5), in the same deterministic
+    // order as lookupEan. The legacy top-level fields above mirror one target only.
+    List<Map<String, Object>> targets = new java.util.ArrayList<>();
+    for (EanRepository.EanRecord target : visibleTargetsForCode(ean.code())) {
+      targets.add(eanTargetMap(target));
+    }
+    map.put("targets", targets);
+
+    return map;
+  }
+
+  /** One entry of the {@code targets} array: same nested summary shapes as the legacy fields. */
+  private Map<String, Object> eanTargetMap(EanRepository.EanRecord target) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("flavourId", target.flavourId());
+    String resolvedEditionId =
+        target.editionId() != null ? canonicalResolver.resolveCanonicalId(target.editionId()) : null;
+    map.put("editionId", resolvedEditionId);
+    map.put("source", target.source());
+    map.put("createdBy", target.createdBy());
+    map.put("createdAt", Timestamps.format(target.createdAt()));
+
+    if (target.flavourId() != null) {
+      FlavourRepository.FlavourRecord flavour =
+          flavourRepository.findById(target.flavourId()).orElseThrow();
+      BrandRepository.BrandRecord brand = brandRepository.findById(flavour.brandId()).orElseThrow();
+
+      Map<String, Object> flavourSummary = new LinkedHashMap<>();
+      flavourSummary.put("id", flavour.id());
+      flavourSummary.put("brandId", brand.id());
+      flavourSummary.put("brandName", brand.name());
+      flavourSummary.put("name", flavour.name());
+      flavourSummary.put("normalizedName", flavour.normalizedName());
+      map.put("flavour", flavourSummary);
+    } else {
+      map.put("flavour", null);
+    }
+
     if (resolvedEditionId != null) {
       EditionRepository.EditionRecord edition =
           editionRepository.findById(resolvedEditionId).orElseThrow();

@@ -104,6 +104,7 @@ class SyncIntegrationTest {
     // references finds (circular), so unlink first. edition_merges references editions, so it is
     // deleted before them.
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
+    jdbcTemplate.update("DELETE FROM wishlist_items");
     jdbcTemplate.update("DELETE FROM sync_changes");
     // client_mutations references users; content_revisions references users; catalog_admin_audit
     // references both users and editions, so all three are deleted before their parents.
@@ -286,7 +287,97 @@ class SyncIntegrationTest {
         .containsEntry("discoveryBonus", 10)
         .containsEntry("isDiscoverer", true);
     assertThat(myFind.get("clientFoundAt")).isEqualTo(Timestamps.format(START));
+
+    // Wishlist: empty when no wishes exist.
     assertThat((List<?>) body.get("wishlist")).isEmpty();
+  }
+
+  // --- E5-S3: Sync wishlist personal state ---
+
+  @Test
+  void snapshotAndDeltaCarryOwnCanonicalDedupedVisibleWishlist() throws Exception {
+    String brandId = createBrand(aliceCookie, "WL Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "WL Flavour");
+    String edition1 = createEdition(aliceCookie, flavourId, "WL Edition 1");
+    String edition2 = createEdition(aliceCookie, flavourId, "WL Edition 2");
+
+    // Alice wishes both editions.
+    postWishlistMutation(aliceCookie, "WISHLIST_ADD", edition1);
+    clock.advance(java.time.Duration.ofHours(1));
+    postWishlistMutation(aliceCookie, "WISHLIST_ADD", edition2);
+
+    // Bob wishes a different edition (privacy: must not appear in Alice's list).
+    String bobEdition = createEdition(bobCookie, flavourId, "WL Bob Edition");
+    postWishlistMutation(bobCookie, "WISHLIST_ADD", bobEdition);
+
+    // Snapshot: only Alice's two wishes, newest createdAt DESC.
+    Map<String, Object> snapshot = getJson(aliceCookie, null);
+    List<Map<String, Object>> wishlist = listOfMaps(snapshot.get("wishlist"));
+    assertThat(wishlist).hasSize(2);
+    // Newest first (edition2 was added after edition1).
+    assertThat(wishlist.get(0)).containsEntry("editionId", edition2);
+    assertThat(wishlist.get(1)).containsEntry("editionId", edition1);
+
+    // Delta from baseline: wishlist still carries the full personal state.
+    long baseline = maxSeq();
+    Map<String, Object> delta = getJson(aliceCookie, String.valueOf(baseline));
+    List<Map<String, Object>> deltaWishlist = listOfMaps(delta.get("wishlist"));
+    assertThat(deltaWishlist).hasSize(2);
+
+    // Bob's snapshot: only his wish.
+    Map<String, Object> bobSnapshot = getJson(bobCookie, null);
+    List<Map<String, Object>> bobWishlist = listOfMaps(bobSnapshot.get("wishlist"));
+    assertThat(bobWishlist).hasSize(1);
+    assertThat(bobWishlist.get(0)).containsEntry("editionId", bobEdition);
+  }
+
+  @Test
+  void emptyDeltaCarriesFullWishlist() throws Exception {
+    String brandId = createBrand(aliceCookie, "WL Empty Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "WL Empty Flavour");
+    String editionId = createEdition(aliceCookie, flavourId, "WL Empty Edition");
+
+    postWishlistMutation(aliceCookie, "WISHLIST_ADD", editionId);
+
+    // Catch-up cursor: no changes, but wishlist is still the full personal state.
+    long caughtUp = maxSeq();
+    Map<String, Object> emptyDelta = getJson(aliceCookie, String.valueOf(caughtUp));
+    assertThat(emptyDelta.get("fullReset")).isEqualTo(false);
+    List<Map<String, Object>> wishlist = listOfMaps(emptyDelta.get("wishlist"));
+    assertThat(wishlist).hasSize(1);
+    assertThat(wishlist.get(0)).containsEntry("editionId", editionId);
+  }
+
+  @Test
+  void wishlistHiddenForDeletedOrMergedAliasCanonical() throws Exception {
+    String brandId = createBrand(aliceCookie, "WL Merge Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "WL Merge Flavour");
+    String sourceId = createEdition(aliceCookie, flavourId, "WL Source Edition");
+    String targetId = createEdition(aliceCookie, flavourId, "WL Target Edition");
+
+    // Alice wishes the source edition.
+    postWishlistMutation(aliceCookie, "WISHLIST_ADD", sourceId);
+
+    // Merge source -> target: the wishlist item must map to the canonical (target) id.
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + sourceId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + targetId + "\"}"))
+        .andExpect(status().isOk());
+
+    Map<String, Object> snapshot = getJson(aliceCookie, null);
+    List<Map<String, Object>> wishlist = listOfMaps(snapshot.get("wishlist"));
+    assertThat(wishlist).hasSize(1);
+    // Canonical id (target), not the merged alias (source).
+    assertThat(wishlist.get(0)).containsEntry("editionId", targetId);
+
+    // Soft-delete the canonical: the wish is hidden.
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), targetId);
+    Map<String, Object> afterDelete = getJson(aliceCookie, null);
+    assertThat(listOfMaps(afterDelete.get("wishlist"))).isEmpty();
   }
 
   // --- 4. Delta returns only changes after the cursor ---
@@ -418,6 +509,121 @@ class SyncIntegrationTest {
         .andExpect(jsonPath("$.existing").value(true));
 
     assertThat(maxSeq()).isEqualTo(cursorAfterFirst);
+  }
+
+  // --- E11-S5: multi-target EAN rows in snapshot and delta ---
+
+  @Test
+  void snapshotAndDeltaCarryMultipleEanRowsForSameCode() throws Exception {
+    String brandId = createBrand(aliceCookie, "Multi Target Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Multi Target Flavour");
+    String edition1 = createEdition(aliceCookie, flavourId, "Multi Target Edition 1");
+    String edition2 = createEdition(aliceCookie, flavourId, "Multi Target Edition 2");
+
+    long baseline = maxSeq();
+    createEan(aliceCookie, "7000123456789", null, edition1);
+
+    // Add a second target for the same code (another edition).
+    clock.advance(java.time.Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"7000123456789\",\"editionId\":\"" + edition2 + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.existing").value(false));
+
+    // Snapshot: both flat rows share the code, ordered deterministically by created_at.
+    Map<String, Object> snapshot = getJson(aliceCookie, null);
+    List<Map<String, Object>> eans = listOfMaps(snapshot.get("eans"));
+    assertThat(eans).hasSize(2);
+    assertThat(eans.get(0))
+        .containsEntry("code", "7000123456789")
+        .containsEntry("editionId", edition1)
+        .containsEntry("flavourId", null);
+    assertThat(eans.get(1))
+        .containsEntry("code", "7000123456789")
+        .containsEntry("editionId", edition2)
+        .containsEntry("flavourId", null);
+
+    // Delta after adding the second target: all rows for the code plus EDITION changes for both
+    // edition targets.
+    Map<String, Object> delta = getJson(aliceCookie, String.valueOf(baseline));
+    List<Map<String, Object>> deltaEans = listOfMaps(delta.get("eans"));
+    assertThat(deltaEans).hasSize(2);
+    assertThat(deltaEans.get(0)).containsEntry("editionId", edition1);
+    assertThat(deltaEans.get(1)).containsEntry("editionId", edition2);
+
+    List<Map<String, Object>> deltaEditions = listOfMaps(delta.get("editions"));
+    assertThat(deltaEditions).hasSize(2);
+    Map<String, Object> deltaEdition1 =
+        deltaEditions.stream()
+            .filter(e -> edition1.equals(e.get("id")))
+            .findFirst()
+            .orElseThrow();
+    Map<String, Object> deltaEdition2 =
+        deltaEditions.stream()
+            .filter(e -> edition2.equals(e.get("id")))
+            .findFirst()
+            .orElseThrow();
+    assertThat(listOfStrings(deltaEdition1.get("eans"))).containsExactly("7000123456789");
+    assertThat(listOfStrings(deltaEdition2.get("eans"))).containsExactly("7000123456789");
+  }
+
+  @Test
+  void reassignDeltaReturnsOnlyNewRowAndUpdatesBothEditionDtos() throws Exception {
+    String brandId = createBrand(aliceCookie, "Reassign Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Reassign Flavour");
+    String edition1 = createEdition(aliceCookie, flavourId, "Reassign Edition 1");
+    String edition2 = createEdition(aliceCookie, flavourId, "Reassign Edition 2");
+
+    createEan(aliceCookie, "8000123456789", null, edition1);
+    clock.advance(java.time.Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"8000123456789\",\"editionId\":\"" + edition2 + "\"}"))
+        .andExpect(status().isOk());
+
+    long baseline = maxSeq();
+
+    // Reassign the code to edition2 only.
+    mockMvc
+        .perform(
+            post("/api/eans/8000123456789/reassign")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + edition2 + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.existing").value(false));
+
+    // Delta: only the new single row for the code; both editions carry updated DTO state.
+    Map<String, Object> delta = getJson(aliceCookie, String.valueOf(baseline));
+    List<Map<String, Object>> eans = listOfMaps(delta.get("eans"));
+    assertThat(eans).hasSize(1);
+    assertThat(eans.get(0))
+        .containsEntry("code", "8000123456789")
+        .containsEntry("editionId", edition2)
+        .containsEntry("flavourId", null);
+
+    List<Map<String, Object>> editions = listOfMaps(delta.get("editions"));
+    assertThat(editions).hasSize(2);
+    Map<String, Object> deltaEdition1 =
+        editions.stream().filter(e -> edition1.equals(e.get("id"))).findFirst().orElseThrow();
+    Map<String, Object> deltaEdition2 =
+        editions.stream().filter(e -> edition2.equals(e.get("id"))).findFirst().orElseThrow();
+    // Old target no longer lists the code; new target does.
+    assertThat(listOfStrings(deltaEdition1.get("eans"))).isEmpty();
+    assertThat(listOfStrings(deltaEdition2.get("eans"))).containsExactly("8000123456789");
+
+    // Snapshot confirms the single remaining row.
+    Map<String, Object> snapshot = getJson(aliceCookie, null);
+    List<Map<String, Object>> snapshotEans = listOfMaps(snapshot.get("eans"));
+    assertThat(snapshotEans).hasSize(1);
+    assertThat(snapshotEans.get(0)).containsEntry("editionId", edition2);
   }
 
   // --- 7. Merge, delete and restore tombstones in snapshot and delta ---
@@ -1372,6 +1578,25 @@ class SyncIntegrationTest {
     mockMvc
         .perform(
             post("/api/finds").cookie(cookie).contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isOk());
+  }
+
+  private void postWishlistMutation(Cookie cookie, String type, String editionId) throws Exception {
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(cookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"clientMutationId\":\""
+                        + UUID.randomUUID()
+                        + "\","
+                        + "\"type\":\""
+                        + type
+                        + "\","
+                        + "\"payload\":{\"editionId\":\""
+                        + editionId
+                        + "\"}}"))
         .andExpect(status().isOk());
   }
 

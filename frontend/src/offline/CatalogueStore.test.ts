@@ -2184,4 +2184,630 @@ describe('CatalogueStore', () => {
     const foundSpecial = byName.find((e) => e.id === 'e-special')
     expect(foundSpecial).toBeDefined()
   })
+
+  // -------------------------------------------------------------------------
+  // Multi-target EANs (E11-S5)
+  // -------------------------------------------------------------------------
+
+  it('stores grouped eans with multiple targets for one code', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 300,
+        brands: [brand('b1', 'Multi Brand')],
+        flavours: [flavour('f1', 'b1', 'Multi Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+        eans: [
+          {
+            code: '9999999999999',
+            flavourId: null,
+            editionId: 'e1',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '9999999999999',
+            flavourId: null,
+            editionId: 'e2',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('9999999999999')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+    // Legacy top-level fields mirror the first target.
+    expect(lookup?.editionId).toBe('e1')
+    expect(lookup?.edition?.name).toBe('Edition One')
+  })
+
+  it('delta replaces only groups for codes present in response', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 301,
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
+        eans: [
+          {
+            code: '1111111111111',
+            flavourId: null,
+            editionId: 'e1',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '2222222222222',
+            flavourId: null,
+            editionId: 'e2',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    // Delta changes only code 1111111111111; code 2222222222222 must survive.
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 302,
+        fullReset: false,
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
+        eans: [
+          {
+            code: '1111111111111',
+            flavourId: null,
+            editionId: 'e2',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-03T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup1 = await store.lookupEan('1111111111111')
+    expect(lookup1?.editionId).toBe('e2')
+
+    const lookup2 = await store.lookupEan('2222222222222')
+    expect(lookup2).not.toBeNull()
+    expect(lookup2?.editionId).toBe('e2')
+  })
+
+  it('memory and IDB paths produce identical grouped lookups', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    const response = baseResponse({
+      cursor: 303,
+      editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
+      eans: [
+        {
+          code: '3333333333333',
+          flavourId: null,
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          code: '3333333333333',
+          flavourId: null,
+          editionId: 'e2',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-02T00:00:00Z',
+        },
+      ],
+    })
+
+    await store.applySyncResponse(response)
+    await memStore.applySyncResponse(response)
+
+    const idbLookup = await store.lookupEan('3333333333333')
+    const memLookup = await memStore.lookupEan('3333333333333')
+
+    expect(idbLookup?.targets).toHaveLength(2)
+    expect(memLookup?.targets).toHaveLength(2)
+    expect(idbLookup?.editionId).toBe(memLookup?.editionId)
+    expect(idbLookup?.edition?.name).toBe(memLookup?.edition?.name)
+
+    memStore.close()
+  })
+
+  it('lookupEan returns all visible targets with legacy fields from first', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 304,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour'), flavour('f2', 'b1', 'Flavour Two')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f2', 'Edition Two')],
+        eans: [
+          {
+            code: '4444444444444',
+            flavourId: null,
+            editionId: 'e1',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '4444444444444',
+            flavourId: null,
+            editionId: 'e2',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            code: '4444444444444',
+            flavourId: 'f1',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-03T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('4444444444444')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(3)
+    // Deterministic order: edition targets first, then flavour targets.
+    expect(lookup?.targets[0].editionId).toBe('e1')
+    expect(lookup?.targets[1].editionId).toBe('e2')
+    expect(lookup?.targets[2].flavourId).toBe('f1')
+    // Legacy fields mirror the first target.
+    expect(lookup?.editionId).toBe('e1')
+  })
+
+  it('pending ATTACH_EAN adds a target to lookupEan', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 305,
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
+        eans: [
+          {
+            code: '5555555555555',
+            flavourId: null,
+            editionId: 'e1',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-attach',
+      type: 'ATTACH_EAN',
+      payload: { code: '5555555555555', editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+
+    const lookup = await store.lookupEan('5555555555555')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+    // Edition targets sorted by editionId.
+    expect(lookup?.targets[0].editionId).toBe('e1')
+    expect(lookup?.targets[1].editionId).toBe('e2')
+  })
+
+  it('pending REASSIGN_EAN replaces all targets with single target', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 306,
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
+        eans: [
+          {
+            code: '6666666666666',
+            flavourId: null,
+            editionId: 'e1',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '6666666666666',
+            flavourId: null,
+            editionId: 'e2',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-reassign',
+      type: 'REASSIGN_EAN',
+      payload: { code: '6666666666666', editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-03T00:00:00Z',
+    })
+
+    const lookup = await store.lookupEan('6666666666666')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.editionId).toBe('e1')
+  })
+
+  it('pending ATTACH_EAN adds code to edition eans overlay', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 307,
+        editions: [edition('e1', 'f1', 'E1', { eans: ['1111111111111'] })],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-overlay-add',
+      type: 'ATTACH_EAN',
+      payload: { code: '2222222222222', editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+
+    const loadedEdition = await store.getEdition('e1')
+    expect(loadedEdition?.eans).toContain('1111111111111')
+    expect(loadedEdition?.eans).toContain('2222222222222')
+  })
+
+  it('pending REASSIGN_EAN removes code from other editions eans overlay', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 308,
+        editions: [
+          edition('e1', 'f1', 'E1', { eans: ['3333333333333'] }),
+          edition('e2', 'f1', 'E2', { eans: [] }),
+        ],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-overlay-reassign',
+      type: 'REASSIGN_EAN',
+      payload: { code: '3333333333333', editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-05T00:00:00Z',
+    })
+
+    const e1 = await store.getEdition('e1')
+    expect(e1?.eans).not.toContain('3333333333333')
+
+    const e2 = await store.getEdition('e2')
+    expect(e2?.eans).toContain('3333333333333')
+  })
+
+  it('lookupEan canonicalizes merged edition targets and dedupes', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 309,
+        editions: [
+          edition('e-alias', 'f1', 'Alias', { mergedIntoId: 'e-canonical' }),
+          edition('e-canonical', 'f1', 'Canonical'),
+        ],
+        eans: [
+          {
+            code: '7777777777777',
+            flavourId: null,
+            editionId: 'e-alias',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '7777777777777',
+            flavourId: null,
+            editionId: 'e-canonical',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('7777777777777')
+    expect(lookup).not.toBeNull()
+    // Both targets canonicalize to e-canonical and dedupe to one.
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.editionId).toBe('e-canonical')
+  })
+
+  it('lookupEan filters targets whose edition is deleted', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 310,
+        editions: [
+          edition('e-active', 'f1', 'Active'),
+          edition('e-deleted', 'f1', 'Deleted', { deleted: true }),
+        ],
+        eans: [
+          {
+            code: '8888888888888',
+            flavourId: null,
+            editionId: 'e-active',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '8888888888888',
+            flavourId: null,
+            editionId: 'e-deleted',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('8888888888888')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.editionId).toBe('e-active')
+  })
+
+  it('pending ADD_EDITION_PHOTO does not affect eans overlay', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 311,
+        editions: [edition('e1', 'f1', 'E1', { eans: ['9999999999999'] })],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-photo',
+      type: 'ADD_EDITION_PHOTO',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-03T00:00:00Z',
+    })
+
+    const loadedEdition = await store.getEdition('e1')
+    expect(loadedEdition?.eans).toEqual(['9999999999999'])
+  })
+
+  it('synthetic pending-only EAN with targets works', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 312,
+        editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
+      }),
+    )
+
+    // No stored eans; only pending ATTACH_EAN records.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-synthetic-1',
+      type: 'ATTACH_EAN',
+      payload: { code: '0000000000000', editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-synthetic-2',
+      type: 'ATTACH_EAN',
+      payload: { code: '0000000000000', editionId: 'e2' },
+      status: 'pending',
+      createdAt: '2026-01-05T00:00:00Z',
+    })
+
+    const lookup = await store.lookupEan('0000000000000')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+    expect(lookup?.editionId).toBe('e1')
+  })
+
+  // -------------------------------------------------------------------------
+  // DB v1 -> v2 migration (E11-S5)
+  // -------------------------------------------------------------------------
+
+  it('migrates flat v1 eans records into grouped form and resets the cursor', async () => {
+    const dbName = uniqueDbName('migration-eans')
+
+    // Build a v1 database with the old flat eans shape.
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(dbName, 1)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' })
+        if (!db.objectStoreNames.contains('brands'))
+          db.createObjectStore('brands', { keyPath: 'id' })
+        if (!db.objectStoreNames.contains('flavours'))
+          db.createObjectStore('flavours', { keyPath: 'id' })
+        if (!db.objectStoreNames.contains('editions'))
+          db.createObjectStore('editions', { keyPath: 'id' })
+        if (!db.objectStoreNames.contains('collection'))
+          db.createObjectStore('collection', { keyPath: 'editionId' })
+        // v1 flat eans store.
+        db.createObjectStore('eans', { keyPath: 'code' })
+        if (!db.objectStoreNames.contains('outbox'))
+          db.createObjectStore('outbox', { keyPath: 'clientMutationId' })
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        const tx = db.transaction(['eans', 'meta', 'outbox'], 'readwrite')
+        // Flat v1 records (one row per code; the store's keyPath is `code`).
+        tx.objectStore('eans').put({
+          code: '1234567890123',
+          flavourId: null,
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00Z',
+        })
+        tx.objectStore('meta').put({
+          key: 'sync',
+          cursor: 77,
+          serverTime: '2026-01-03T00:00:00Z',
+          lastSyncedAt: '2026-01-03T00:00:00Z',
+          userId: 'u1',
+          schemaVersion: 1,
+        })
+        tx.objectStore('outbox').put({
+          clientMutationId: 'mut-keep-me',
+          type: 'ATTACH_EAN',
+          payload: { code: '1234567890123', editionId: 'e1' },
+          status: 'pending',
+          createdAt: '2026-01-04T00:00:00Z',
+        })
+        tx.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('v1 setup failed'))
+      }
+      request.onerror = () => reject(request.error ?? new Error('open v1 failed'))
+    })
+
+    // Reopen through the store: version 2 triggers the migration.
+    const migrated = await openCatalogueStore({ name: dbName })
+
+    // Cursor reset to null; userId and lastSyncedAt preserved.
+    const meta = await migrated.getMeta()
+    expect(meta.cursor).toBeNull()
+    expect(meta.userId).toBe('u1')
+    expect(meta.lastSyncedAt).toBe('2026-01-03T00:00:00Z')
+
+    // The outbox record survived the migration.
+    const outbox = await migrated.listOutboxItems()
+    expect(outbox).toHaveLength(1)
+    expect(outbox[0].clientMutationId).toBe('mut-keep-me')
+
+    // Verify the raw stored records: `lookupEan` filters targets whose
+    // flavour/edition catalogue rows are missing (none seeded here), so the
+    // migration itself must be checked by reading the eans and meta stores.
+    const raw = await new Promise<{ eans: unknown[]; metaCursor: unknown }>((resolve, reject) => {
+      const openReq = indexedDB.open(dbName)
+      openReq.onerror = () => reject(openReq.error ?? new Error('open for verify failed'))
+      openReq.onsuccess = () => {
+        const db = openReq.result
+        const tx = db.transaction(['eans', 'meta'], 'readonly')
+        const eansReq = tx.objectStore('eans').getAll()
+        const metaReq = tx.objectStore('meta').get('sync')
+        let eansResult: unknown[] = []
+        let metaResult: unknown = undefined
+        eansReq.onsuccess = () => {
+          eansResult = eansReq.result as unknown[]
+        }
+        metaReq.onsuccess = () => {
+          metaResult = metaReq.result
+        }
+        tx.oncomplete = () => {
+          db.close()
+          resolve({ eans: eansResult, metaCursor: (metaResult as { cursor?: unknown })?.cursor })
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('verify transaction failed'))
+      }
+    })
+
+    // The flat row was rewritten into exactly one grouped record preserving values.
+    expect(raw.eans).toHaveLength(1)
+    const group = raw.eans[0] as { code: string; targets?: unknown[] }
+    expect(group.code).toBe('1234567890123')
+    expect(Array.isArray(group.targets)).toBe(true)
+    expect(group.targets).toHaveLength(1)
+    expect(group.targets?.[0]).toEqual({
+      code: '1234567890123',
+      flavourId: null,
+      editionId: 'e1',
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+
+    // The stored meta record has the cursor reset to null.
+    expect(raw.metaCursor).toBeNull()
+
+    migrated.close()
+    await deleteDatabase(dbName)
+  })
+
+  it('migration keeps already-grouped records intact', async () => {
+    const dbName = uniqueDbName('migration-grouped')
+
+    // Build a database at version 1 whose eans store already holds grouped
+    // values (defensive read path must not double-wrap them).
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(dbName, 1)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' })
+        db.createObjectStore('eans', { keyPath: 'code' })
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        const tx = db.transaction(['eans'], 'readwrite')
+        tx.objectStore('eans').put({
+          code: '5555555555555',
+          targets: [
+            {
+              code: '5555555555555',
+              flavourId: null,
+              editionId: 'e1',
+              source: 'OURS',
+              createdBy: 'u1',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        })
+        tx.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('grouped setup failed'))
+      }
+      request.onerror = () => reject(request.error ?? new Error('open v1 grouped failed'))
+    })
+
+    const migrated = await openCatalogueStore({ name: dbName })
+
+    // Verify the raw stored record stays grouped exactly as written: no
+    // double-wrapping and no field loss. `lookupEan` cannot be used here
+    // because it filters targets whose edition catalogue row is missing.
+    const raw = await new Promise<unknown[]>((resolve, reject) => {
+      const openReq = indexedDB.open(dbName)
+      openReq.onerror = () => reject(openReq.error ?? new Error('open for verify failed'))
+      openReq.onsuccess = () => {
+        const db = openReq.result
+        const tx = db.transaction(['eans'], 'readonly')
+        const eansReq = tx.objectStore('eans').getAll()
+        let result: unknown[] = []
+        eansReq.onsuccess = () => {
+          result = eansReq.result as unknown[]
+        }
+        tx.oncomplete = () => {
+          db.close()
+          resolve(result)
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('verify transaction failed'))
+      }
+    })
+
+    expect(raw).toHaveLength(1)
+    expect(raw[0]).toEqual({
+      code: '5555555555555',
+      targets: [
+        {
+          code: '5555555555555',
+          flavourId: null,
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    })
+
+    migrated.close()
+    await deleteDatabase(dbName)
+  })
 })

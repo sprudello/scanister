@@ -312,8 +312,9 @@ class AdminCatalogIntegrationTest {
 
     // Insert EAN.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at) VALUES (?, ?, ?, 'OURS',"
             + " ?, ?)",
+        UUID.randomUUID().toString(),
         "4006381333931",
         editionId,
         aliceId,
@@ -907,8 +908,9 @@ class AdminCatalogIntegrationTest {
 
     // Insert EAN pointing at edition A.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, edition_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at) VALUES (?, ?, ?, 'OURS',"
             + " ?, ?)",
+        UUID.randomUUID().toString(),
         "4006381333931",
         editionA,
         aliceId,
@@ -919,7 +921,8 @@ class AdminCatalogIntegrationTest {
         .perform(post("/api/admin/editions/" + editionA + "/delete").cookie(aliceCookie))
         .andExpect(status().isOk());
 
-    // POST same code with a different (active) edition: 404 EAN_NOT_FOUND, no deleted data leak.
+    // POST same code with a different (active) edition: succeeds and adds a second target row
+    // (multi-target E11-S5); the deleted target is filtered from the response.
     MvcResult conflictResult =
         mockMvc
             .perform(
@@ -927,19 +930,22 @@ class AdminCatalogIntegrationTest {
                     .cookie(aliceCookie)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"code\":\"4006381333931\",\"editionId\":\"" + editionB + "\"}"))
-            .andExpect(status().isNotFound())
-            .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.existing").value(false))
             .andReturn();
     String conflictBody = conflictResult.getResponse().getContentAsString();
     assertThat(conflictBody).doesNotContain("Edition A");
 
-    // GET lookup of the deleted target still returns 404 EAN_NOT_FOUND.
+    // GET lookup of the code returns only the active target.
     mockMvc
         .perform(get("/api/eans/4006381333931").cookie(aliceCookie))
-        .andExpect(status().isNotFound())
-        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.targets.length()").value(1))
+        .andExpect(jsonPath("$.targets[0].editionId").value(editionB));
 
-    // Restore edition A, then POST same code again: 200 with existing true.
+    // Restore edition A, then POST same code again: the soft-deleted target row for edition A
+    // was retained, so createEan finds the existing semantic target and returns existing true
+    // (no new row).
     mockMvc
         .perform(post("/api/admin/editions/" + editionA + "/restore").cookie(aliceCookie))
         .andExpect(status().isOk());
@@ -949,16 +955,23 @@ class AdminCatalogIntegrationTest {
             post("/api/eans")
                 .cookie(aliceCookie)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"code\":\"4006381333931\",\"editionId\":\"" + editionB + "\"}"))
+                .content("{\"code\":\"4006381333931\",\"editionId\":\"" + editionA + "\"}"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.existing").value(true));
+
+    // Both targets are now visible.
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.targets.length()").value(2));
 
     // --- Deleted flavour visibility ---
 
     // Insert EAN pointing at a flavour.
     jdbcTemplate.update(
-        "INSERT INTO eans (code, flavour_id, source, created_by, created_at) VALUES (?, ?, 'OURS',"
+        "INSERT INTO eans (id, code, flavour_id, source, created_by, created_at) VALUES (?, ?, ?, 'OURS',"
             + " ?, ?)",
+        UUID.randomUUID().toString(),
         "4006381333932",
         flavourId,
         aliceId,

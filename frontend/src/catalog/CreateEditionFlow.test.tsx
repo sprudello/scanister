@@ -176,6 +176,7 @@ describe('CreateEditionFlow', () => {
     })
     vi.mocked(catalogApi.createEan).mockResolvedValue({
       code: '4006381333931',
+      targets: [],
       flavourId: 'f1',
       editionId: null,
       source: 'OURS',
@@ -3678,6 +3679,17 @@ describe('CreateEditionFlow', () => {
     it('online link conflict (existing on another edition) warns, keeps the prompt and the pending scan', async () => {
       vi.mocked(catalogApi.createEan).mockResolvedValue({
         code: '4006381333931',
+        targets: [
+          {
+            flavourId: 'f-other',
+            editionId: 'e-other',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            flavour: null,
+            edition: null,
+          },
+        ],
         flavourId: 'f-other',
         editionId: 'e-other',
         source: 'OURS',
@@ -4012,6 +4024,17 @@ describe('CreateEditionFlow', () => {
       setupExistingFlavourMocks()
       vi.mocked(catalogApi.createEan).mockResolvedValue({
         code: '4006381333931',
+        targets: [
+          {
+            flavourId: 'f-other',
+            editionId: 'e-other',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            flavour: null,
+            edition: null,
+          },
+        ],
         flavourId: 'f-other',
         editionId: 'e-other',
         source: 'OURS',
@@ -4117,6 +4140,17 @@ describe('CreateEditionFlow', () => {
       // different edition.
       vi.mocked(catalogApi.createEan).mockResolvedValue({
         code: '4006381333931',
+        targets: [
+          {
+            flavourId: null,
+            editionId: 'e-other',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            flavour: null,
+            edition: null,
+          },
+        ],
         flavourId: null,
         editionId: 'e-other',
         source: 'OURS',

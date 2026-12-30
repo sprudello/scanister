@@ -486,4 +486,62 @@ describe('OutboxScreen', () => {
     expect(screen.queryByText(/Scanned/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Created/)).not.toBeInTheDocument()
   })
+
+  it('renders REASSIGN_EAN with label and created time', async () => {
+    vi.mocked(Outbox.listOutboxItems).mockResolvedValue([
+      {
+        clientMutationId: 'm1',
+        type: 'REASSIGN_EAN',
+        status: 'pending',
+        createdAt: '2026-12-30T12:00:00Z',
+        sequence: 1,
+      },
+    ])
+
+    render(<OutboxScreen />)
+
+    // The item name and the type label are both 'Correct barcode' (the item
+    // has no name, so the heading falls back to the type label); assert that
+    // BOTH lines render.
+    await waitFor(() => {
+      expect(screen.getAllByText('Correct barcode')).toHaveLength(2)
+    })
+
+    // Non-find mutation shows "Created" label, not "Scanned".
+    const createdElement = screen.getByText(/Created/)
+    expect(createdElement).toBeInTheDocument()
+    expect(createdElement.textContent).toMatch(/\d{2}\.\d{2}\.\d{4}/)
+    expect(screen.queryByText(/Scanned/)).not.toBeInTheDocument()
+  })
+
+  it('renders ADD_EDITION_PHOTO with label and created time', async () => {
+    vi.mocked(Outbox.listOutboxItems).mockResolvedValue([
+      {
+        clientMutationId: 'm1',
+        type: 'ADD_EDITION_PHOTO',
+        status: 'pending',
+        name: 'Add photo to edition',
+        createdAt: '2026-12-30T12:00:00Z',
+        sequence: 1,
+      },
+    ])
+
+    render(<OutboxScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Add photo to edition')).toBeInTheDocument()
+    })
+
+    // Type label from i18n
+    expect(screen.getByText('Add photo')).toBeInTheDocument()
+
+    // Non-find mutation shows "Created" label, not "Scanned".
+    const createdElement = screen.getByText(/Created/)
+    expect(createdElement).toBeInTheDocument()
+    expect(createdElement.textContent).toMatch(/\d{2}\.\d{2}\.\d{4}/)
+    expect(screen.queryByText(/Scanned/)).not.toBeInTheDocument()
+
+    // Delete button accessible name includes the item name.
+    expect(screen.getByRole('button', { name: /Delete Add photo to edition/ })).toBeInTheDocument()
+  })
 })
