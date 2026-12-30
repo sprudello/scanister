@@ -172,4 +172,12 @@ public class UserRepository {
             Integer.class);
     return count != null ? count : 0;
   }
+
+  public int countActiveMembers() {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM users WHERE disabled_at IS NULL AND deleted_at IS NULL AND role IN ('ADMIN', 'MEMBER')",
+            Integer.class);
+    return count != null ? count : 0;
+  }
 }

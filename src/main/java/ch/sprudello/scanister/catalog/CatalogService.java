@@ -3,6 +3,7 @@ package ch.sprudello.scanister.catalog;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.collection.FindRepository;
+import ch.sprudello.scanister.points.PointsService;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
@@ -31,6 +32,7 @@ public class CatalogService {
   private final JdbcTemplate jdbcTemplate;
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
+  private final PointsService pointsService;
 
   public CatalogService(
       BrandRepository brandRepository,
@@ -41,7 +43,8 @@ public class CatalogService {
       CanonicalResolver canonicalResolver,
       JdbcTemplate jdbcTemplate,
       Clock clock,
-      SyncChangeRecorder changeRecorder) {
+      SyncChangeRecorder changeRecorder,
+      PointsService pointsService) {
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
     this.editionRepository = editionRepository;
@@ -51,6 +54,7 @@ public class CatalogService {
     this.jdbcTemplate = jdbcTemplate;
     this.clock = clock;
     this.changeRecorder = changeRecorder;
+    this.pointsService = pointsService;
   }
 
   /** Validates a name: stripped, non-empty, ≤120 code points, contains letters or digits. */
@@ -228,11 +232,12 @@ public class CatalogService {
 
     List<EditionRepository.EditionRecord> editions = editionRepository.findByFlavourIdActive(id);
     Set<String> ownedIds = editionRepository.findEditionIdsOwnedByUserInFlavour(id, userId);
+    int activeMembers = pointsService.activeMemberCount();
     // Cluster-aware summaries (E3-S3): each active canonical edition's discoverer, title photo and
     // owner count describe the whole merge cluster.
     List<Map<String, Object>> editionMaps =
         editions.stream()
-            .map(e -> editionSummaryClusterAware(e, ownedIds.contains(e.id())))
+            .map(e -> editionSummaryClusterAware(e, ownedIds.contains(e.id()), activeMembers))
             .toList();
     map.put("editions", editionMaps);
     return map;
@@ -240,7 +245,7 @@ public class CatalogService {
 
   /** Edition summary with cluster-wide find info and owner count (E3-S3). */
   private Map<String, Object> editionSummaryClusterAware(
-      EditionRepository.EditionRecord edition, boolean owned) {
+      EditionRepository.EditionRecord edition, boolean owned, int activeMembers) {
     List<String> clusterIds = canonicalResolver.clusterIds(edition.id());
     FindRepository.ClusterFindInfo info =
         findRepository.findClusterEditionInfo(clusterIds).orElse(null);
@@ -255,6 +260,13 @@ public class CatalogService {
     map.put("discovererName", discovererName);
     map.put("discovered", discovererId != null);
     map.put("ownerCount", ownerCount);
+    map.put(
+        "points",
+        pointsService.editionPointsForActiveCluster(
+            activeMembers,
+            ownerCount,
+            info != null ? info.discovererFindId() : null,
+            info != null ? info.discovererUserId() : null));
     map.put("owned", owned);
     return map;
   }
@@ -371,6 +383,13 @@ public class CatalogService {
         findRepository.findActiveOwnersForEditionIds(
             clusterIds, info != null ? info.discovererFindId() : null);
     map.put("ownerCount", ownerRows.size());
+    map.put(
+        "points",
+        pointsService.editionPointsForActiveCluster(
+            pointsService.activeMemberCount(),
+            ownerRows.size(),
+            info != null ? info.discovererFindId() : null,
+            info != null ? info.discovererUserId() : null));
 
     List<Map<String, Object>> owners = new java.util.ArrayList<>();
     for (FindRepository.OwnerRow owner : ownerRows) {

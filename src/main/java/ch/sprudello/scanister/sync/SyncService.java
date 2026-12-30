@@ -10,6 +10,7 @@ import ch.sprudello.scanister.catalog.EanRepository;
 import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.catalog.FlavourRepository;
 import ch.sprudello.scanister.collection.FindRepository;
+import ch.sprudello.scanister.points.PointsService;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -46,6 +47,7 @@ public class SyncService {
   private final UserRepository userRepository;
   private final CanonicalResolver canonicalResolver;
   private final Clock clock;
+  private final PointsService pointsService;
 
   public SyncService(
       SyncRepository syncRepository,
@@ -56,7 +58,8 @@ public class SyncService {
       FindRepository findRepository,
       UserRepository userRepository,
       CanonicalResolver canonicalResolver,
-      Clock clock) {
+      Clock clock,
+      PointsService pointsService) {
     this.syncRepository = syncRepository;
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
@@ -66,6 +69,7 @@ public class SyncService {
     this.userRepository = userRepository;
     this.canonicalResolver = canonicalResolver;
     this.clock = clock;
+    this.pointsService = pointsService;
   }
 
   /**
@@ -262,6 +266,8 @@ public class SyncService {
       return List.of();
     }
 
+    int activeMembers = pointsService.activeMemberCount();
+
     List<String> editionIds = editions.stream().map(EditionRepository.EditionRecord::id).toList();
     Map<String, Integer> ownerCounts = findRepository.countActiveOwnersByEditionIds(editionIds);
     Map<String, FindRepository.EditionFindInfo> infos =
@@ -295,6 +301,13 @@ public class SyncService {
           Map<String, Object> map = baseEditionMap(edition, canonicalId);
           map.put("eans", state.eans());
           map.put("ownerCount", state.ownerCount());
+          map.put(
+              "points",
+              pointsService.editionPointsForActiveCluster(
+                  activeMembers,
+                  state.ownerCount(),
+                  state.discovererFindId(),
+                  state.discovererId()));
           map.put("discovererId", state.discovererId());
           map.put("discovererName", state.discovererName());
           map.put("titlePhotoId", state.titlePhotoId());
@@ -306,9 +319,17 @@ public class SyncService {
 
       // Unmerged, deleted or merged-away edition: keep per-edition values.
       FindRepository.EditionFindInfo info = infos.get(edition.id());
+      int perOwnerCount = ownerCounts.getOrDefault(edition.id(), 0);
       Map<String, Object> map = baseEditionMap(edition, canonicalId);
       map.put("eans", eansByEdition.getOrDefault(edition.id(), List.of()));
-      map.put("ownerCount", ownerCounts.getOrDefault(edition.id(), 0));
+      map.put("ownerCount", perOwnerCount);
+      map.put(
+          "points",
+          pointsService.editionPointsForActiveCluster(
+              activeMembers,
+              perOwnerCount,
+              info != null ? info.discovererFindId() : null,
+              info != null ? info.discovererUserId() : null));
       map.put("discovererId", info != null ? info.discovererUserId() : null);
       map.put("discovererName", info != null ? info.discovererName() : null);
       map.put("titlePhotoId", info != null ? info.titlePhotoId() : null);
@@ -364,6 +385,7 @@ public class SyncService {
         ownerCount,
         info != null ? info.discovererUserId() : null,
         info != null ? info.discovererName() : null,
+        info != null ? info.discovererFindId() : null,
         info != null ? info.titlePhotoId() : null,
         places,
         eans);
@@ -374,6 +396,7 @@ public class SyncService {
       int ownerCount,
       String discovererId,
       String discovererName,
+      String discovererFindId,
       String titlePhotoId,
       List<FindRepository.PlaceRow> places,
       List<String> eans) {}

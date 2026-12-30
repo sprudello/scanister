@@ -261,10 +261,10 @@ Implemented in E3-S3 for merging and undo/merge history in E3-S4. Any signed-in 
 - **Success:** sets the source's `merged_into_id` to the target, updates the source's `updated_at`, inserts an `edition_merges` row (`merged_by`, `merged_at`; `undone_by`/`undone_at` null), recomputes the cluster and records sync changes — all in one transaction.
 - **Merge record keys:** `{id, sourceEditionId, sourceEditionName, targetEditionId, targetEditionName, canonicalEditionId, mergedBy, mergedByName, mergedAt, undoneAt, undoable}`; `canonicalEditionId` is the current final canonical target, `mergedByName` shows the editor's display name or "Former member" if deleted, `undoneAt` stays null until undo, and `undoable` is true only when the undo rule below holds (false once undone or when not the latest active merge in a chain). The API client exposes `mergeEditions(sourceEditionId, targetEditionId)` (returns the merge record), `getMerges()` (full history) and `undoMerge(mergeId)` (POST `/api/catalog/merges/{id}/undo`, returns the updated merge record); the `EditionDetail` type carries optional `eans`, `photoCount` and `discovererEffectiveFoundAt` used by the merge preview.
 - **Merge history:** `GET /api/catalog/merges` (authenticated) returns the full merge history (active and undone), newest first (`merged_at DESC`, id tie-break), with the same record keys including `undoable`. The merge-history list UI on the edition page is implemented in E3-S4 (see the Merge history card bullet below).
-- **Cluster:** a canonical edition plus all non-deleted editions whose `merged_into_id` chain resolves to it (chain resolution follows at most 50 hops, with deterministic cycle/missing fallback). On merge the cluster is recomputed in one transaction: discoverer/title = earliest effective find with a photo across all cluster editions (ordered by `effective_found_at`, `received_at`, id); title-photo flags are cleared across all cluster photos and set on the discoverer's photo; discovery bonuses are set to 10 for the discoverer find and 0 for every other find in the cluster (no suspended value is stored; undo recomputes them). Sync change entries: a `FIND` row for each cluster find and an `EDITION` row for each cluster edition (source and target included).
+- **Cluster:** a canonical edition plus all non-deleted editions whose `merged_into_id` chain resolves to it (chain resolution follows at most 50 hops, with deterministic cycle/missing fallback). On merge the cluster is recomputed in one transaction: discoverer/title = earliest effective find with a photo across all cluster editions (ordered by `effective_found_at`, `received_at`, id); title-photo flags are cleared across all cluster photos and set on the discoverer's photo; discovery bonuses are set to 10 for the discoverer find and 0 for every other find in the cluster (no suspended value is stored; undo recomputes each restored cluster's discoverer/bonus from stored effective times). Sync change entries: a `FIND` row for each cluster find and an `EDITION` row for each cluster edition (source and target included).
 - **Reads resolve canonical clusters:** edition detail on a merged alias resolves to the canonical edition (`id`/`name` describe the canonical target, `mergedIntoId` null; `ownerCount` = distinct active users across the cluster; owners list distinct active owners with cluster-wide discoverer flag; title/discoverer fields cluster-wide; places = active members' places across the cluster, newest effective first; `eans` = sorted EAN codes attached to any cluster edition; `photoCount` = active photos across the cluster; `discovererEffectiveFoundAt` = ISO timestamp of the cluster discoverer's effective find, null if none — used by the merge preview; `myFind` = caller's earliest find across the cluster with canonical `editionId`; deleted source/canonical still 404 `EDITION_NOT_FOUND`). EAN lookup/create resolve merged edition targets to the canonical edition (see [EANs](#eans)); finds require an active canonical edition and duplicate ownership is cluster-wide; collections group finds on merged aliases under the canonical edition (see [My collection](#my-collection)); brand/flavour owned counts are cluster-aware (see [Browse catalogue](#browse-catalogue)).
-- **Discoverer bonus reallocation:** after a merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finds' bonuses are set to 0 while merged (no stored suspended value). On undo each restored cluster recomputes the +10 bonus for its earliest effective find with a photo, restoring the original cluster bonuses.
-- **Undo:** `POST /api/catalog/merges/{mergeId}/undo` (authenticated, any member, no body) reverses a merge in one transaction: sets the merge record's `undone_by` (caller) and `undone_at` (clock now), clears the source's `merged_into_id` to null and updates its `updated_at`, and recomputes BOTH resulting split clusters — the source cluster (including any earlier child merges into it, e.g. X→S stay active and rejoin S's restored cluster) and the target cluster excluding the source (including side branches, e.g. A→C and B→C do not block each other). Per split cluster: discoverer/title = earliest effective find with a photo (ordered `effective_found_at`, `received_at`, id), title-photo flags cleared and set per cluster, discovery bonuses set to 10 for the cluster's discoverer and 0 for other finds — since pre-merge merges recomputed each cluster from stored effective times, original cluster bonuses are restored by recomputation. Sync change entries: a `FIND` row per find and an `EDITION` row per edition in both split clusters, same transaction. All finds, photos and EAN rows remain unchanged; EAN lookup resolves the split editions again (source alias cleared); collections/myFinds split back into separate canonical items/entries per user; brand/flavour owned counts count the separate canonical editions again. The merge history row remains with `undoneAt` set and `undoable` false; re-merging creates a new merge row while the undone row stays in history. Errors: unknown id → 404 `MERGE_NOT_FOUND`; already undone → 409 `MERGE_ALREADY_UNDONE`; not undoable/not latest → 409 `MERGE_NOT_LATEST` (error details include the current `canonicalEditionId` when relevant). All errors leave DB, aliases and sync untouched.
+- **Discoverer bonus reallocation:** after a merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finds' bonuses are set to 0 while merged (no stored suspended value). On undo each restored cluster recomputes its discoverer/+10 bonus from stored effective times (no stored suspended value), restoring the pre-merge cluster bonuses. If a find was created while the merge was active with an earlier effective time in a restored cluster, that find becomes the split cluster's discoverer under the earliest-effective rule.
+- **Undo:** `POST /api/catalog/merges/{mergeId}/undo` (authenticated, any member, no body) reverses a merge in one transaction: sets the merge record's `undone_by` (caller) and `undone_at` (clock now), clears the source's `merged_into_id` to null and updates its `updated_at`, and recomputes BOTH resulting split clusters — the source cluster (including any earlier child merges into it, e.g. X→S stay active and rejoin S's restored cluster) and the target cluster excluding the source (including side branches, e.g. A→C and B→C do not block each other). Per split cluster: discoverer/title = earliest effective find with a photo (ordered `effective_found_at`, `received_at`, id), title-photo flags cleared and set per cluster, discovery bonuses set to 10 for the cluster's discoverer and 0 for other finds — since no suspended value is stored, each restored cluster recomputes its discoverer/bonus from stored effective times (ordered `effective_found_at`, `received_at`, id), which restores the pre-merge cluster bonuses; if a find was created while the merge was active with an earlier effective time in a restored cluster, that find becomes the split cluster's discoverer under the earliest-effective rule. Sync change entries: a `FIND` row per find and an `EDITION` row per edition in both split clusters, same transaction. All finds, photos and EAN rows remain unchanged; EAN lookup resolves the split editions again (source alias cleared); collections/myFinds split back into separate canonical items/entries per user; brand/flavour owned counts count the separate canonical editions again. The merge history row remains with `undoneAt` set and `undoable` false; re-merging creates a new merge row while the undone row stays in history. Errors: unknown id → 404 `MERGE_NOT_FOUND`; already undone → 409 `MERGE_ALREADY_UNDONE`; not undoable/not latest → 409 `MERGE_NOT_LATEST` (error details include the current `canonicalEditionId` when relevant). All errors leave DB, aliases and sync untouched.
 - **Undoable rule:** a merge is undoable only when its record is active (`undoneAt` null), source and target editions exist and are not soft-deleted, the source's `merged_into_id` still equals the record's direct target, and the target's `merged_into_id` is null (the target is still canonical — no later merge further up the chain). Only the latest active merge in a chain can be undone: reverse-order undo (for A→B then B→C, undo B→C before A→B).
 - **UI:** on the edition page, active editions show a secondary "Merge edition" button (hidden when the edition is merged away) that opens the `MergeDialog` modal: it lists same-flavour candidate editions via `getFlavour` (current edition excluded; loading/error+retry/empty states), and selecting one loads a `getEdition` detail preview showing collectors moving (`ownerCount`), photos moving (`photoCount`), EAN codes (`eans`) or none, and the discoverer change (none/becomes/stays/changes) computed from source/target discoverer names and `discovererEffectiveFoundAt`. The preview compares discoverer effective timestamps only; on exact effective-time ties the server recomputes using `received_at`/id, so the preview is best-effort in that rare case. Confirm is disabled until the preview loaded; confirming shows a merging state and calls `mergeEditions(source, target)`; on success the page navigates to the returned `canonicalEditionId` (fallback: target id). Server errors show in an alert and the dialog stays open; Cancel closes; close button and Escape also close unless merging (both disabled while merging). The API client also exposes `getMerges()` and `undoMerge(mergeId)` for the merge history. All strings live under the `merge` i18n block.
 - **Merge history card (E3-S4):** a `MergeHistory` card on the edition page (after RevisionHistory) loads `getMerges()` with keyed loading/error+retry/empty states (loading text, error, empty "No merges recorded for this edition yet."), filters rows relevant to the edition (`sourceEditionId`, `targetEditionId` or `canonicalEditionId` matches), and keeps server newest-first order. Each row shows `sourceEditionName → targetEditionName`, "Merged by {name} on DD.MM.YYYY", and status Active or "Undone on DD.MM.YYYY". Active rows with `undoable === true` show an "Undo merge" button revealing inline confirmation ("Undo this merge? The editions will be split again and all data is kept." with "Confirm undo" and "Cancel"); active non-undoable rows show the hint "Only the latest active merge in a chain can be undone." Confirm shows "Undoing…" and disables undo/cancel buttons while in flight; success reloads history and parent edition detail/revision history; failure shows the server ApiError message or generic "Could not undo the merge. Please try again." in an alert and keeps confirmation open. The card uses the canonical `edition.id`, a refreshKey from page reload, and `onUndone` triggers a parent retry. All strings live under the existing `merge` i18n block (`history*` keys).
@@ -504,44 +504,76 @@ Summary counts and lists for each category.
 
 ### Rarity formula
 
-Rarity is calculated per edition based on how many active members own it:
+Rarity is calculated per canonical edition cluster based on how many active members own it (`RarityCalculator`):
 
 ```
-M = number of active members (not disabled, not deleted)
-k = number of active owners of this edition
-R = 1 + floor(4 * (M - k) / (M - 1))   if M > 1
-R = 0                                   if no owner (k = 0)
+M = number of active members: users with role ADMIN or MEMBER, disabled_at IS NULL and deleted_at IS NULL.
+    Members who are not disabled (inactive-not-disabled) still count in M.
+k = number of distinct active owners of the canonical edition cluster: non-deleted editions resolving to an
+    active canonical edition; disabled/deleted owners are excluded from k.
+
+R(k, M):
+  R = 0                                             if k = 0 or M = 0
+  R = 5                                             if M = 1 and k = 1 (defensive; real data always has k <= M,
+                                                      so an impossible M=1,k>1 is clamped to 1 by the formula below)
+  R = clamp(1..5, 1 + floor(4 * (M - k) / (M - 1))) otherwise
 ```
 
 **Examples:**
 
-- M=3, k=1: R = 1 + floor(4 * 2 / 2) = 5 (very rare)
-- M=5, k=3: R = 1 + floor(4 * 2 / 4) = 3 (common)
-- M=15, k=10: R = 1 + floor(4 * 5 / 14) = 2 (very common)
+- M=3: k=1 → 5 (very rare), k=2 → 3, k=3 → 1.
+- M=5: k=1..5 → 5, 4, 3, 2, 1.
+- M=15: k=1 → 5, k=2–4 → 4, k=5–8 → 3, k=9–11 → 2, k=12–15 → 1.
+
+A new member increases M and keeps or raises the rarity for existing owners; disabled/deleted members leave both M and k.
 
 ### Discoverer bonus
 
-Fixed **10-point discoverer bonus** awarded to the first person who found an edition and uploaded a photo. This bonus is permanent except on merge: only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finds' bonuses are set to 0 while merged (no stored suspended value). On undo each restored cluster recomputes the +10 bonus for its earliest effective find with a photo, restoring the original cluster bonuses. If the account is deleted, the bonus stays in discovery history but no longer counts in the active ranking (ADR-014).
+Fixed **10-point discoverer bonus** awarded to the first person who found an edition and uploaded a photo. It is stored on the find as `discovery_bonus` (0 or 10); no schema change was needed for E4-S1. The earliest effective find with a photo in the canonical cluster keeps 10 — "earliest" is ordered by `effective_found_at`, then `received_at`, then id, the same rule as E1-S7. A later-effective find, a rarity change or an undo never removes the bonus; however, a later-uploaded backdated find whose effective time is earlier than the current discoverer's takes over as discoverer under that earliest-effective rule and moves the stored 10 to the new earliest find. On merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finds' bonuses are set to 0 while merged (no stored suspended value). On undo each restored cluster recomputes the +10 bonus for its earliest effective find with a photo from stored effective times, restoring the pre-merge cluster bonuses. If the account is deleted, the bonus stays in discovery history but no longer counts in the active ranking (ADR-014): disabled/deleted users are excluded from M/k/ranking and their stored bonuses do not count for active users; an edition's `discovererBonus` may still show the historical stored 10 with `activeBonus: false`.
 
 ### Score calculation
 
 ```
-score = sum(current rarity of owned canonical editions) + permanent bonuses (discoverer bonuses)
+score = sum(current rarity over owned active canonical clusters) + active bonuses
 ```
 
+- Rarity is summed over distinct active canonical clusters the user owns (a cluster counts once per user; a duplicate owner on both sides of a merged cluster is counted once; a find on a deleted alias is excluded). Unowned editions give no points and are not in the breakdown.
+- Bonuses count only when stored `discovery_bonus` sits on an active user's find in an active canonical cluster, with at most one 10 bonus per owned cluster.
+- Soft-deleted canonical clusters (and their finds/bonuses) contribute no rarity or bonus and are omitted from the breakdown while deleted; restoring brings back the same rarity and stored bonus unchanged (`discovery_bonus` is untouched by delete/restore).
 - Entering an edition without owning it (wish list, known edition) gives no points.
-- Score is recomputed on mutations (new find, merge, undo, account deletion).
-- Disabled/deleted users are excluded from M and k calculations.
+- Score is recomputed on every read after mutations: find creation, merge, undo, edition delete/restore, user create/disable/enable/delete. No stored running totals, background jobs or caching.
 - New members can raise rarity (by owning rare editions), never lower it for existing owners.
+
+### Points endpoint
+
+`GET /api/points/me` requires a session (401 `UNAUTHENTICATED` without) and responds with `Cache-Control: private, no-store`. Response keys:
+
+- `score`, `rank`, `discoveries` (distinct active canonical clusters where the user owns the earliest effective find with a photo), `activeMembers` (M), `raritySum`, `bonusSum`.
+- `breakdown`: array sorted by rarity desc, then editionName case-insensitive asc, then editionId asc. Each entry: `{editionId (canonical), editionName, brandId, brandName, flavourId, flavourName, rarity, owners, activeMembers, bonus}`.
+- `rarityExplanation`: formula explanation string.
+
+An active user with no finds gets score 0 and an empty breakdown but still a rank; inactive/unknown users get score 0, `rank` null and an empty breakdown.
 
 ### Ranking
 
-Ranking excludes inactive/disabled/deleted users. Tie-break order:
+Rank is sequential 1..n over active members ordered by points desc, then discoveries desc, then account created_at asc, then user id asc (same tie-break as the ranking list; `/api/ranking` arrives in E4-S2). Ranking excludes inactive/disabled/deleted users. Tie-break order:
 
 1. Points descending
 2. Discoveries descending (number of editions discovered)
 3. Account created earliest
 4. User id ascending
+
+### Edition points DTO
+
+Edition DTOs carry a nested `points` object `{rarity, ownerCount, activeMembers, discovererBonus, activeBonus}` on:
+
+- `GET /api/catalog/editions/{id}`
+- `GET /api/catalog/flavours/{id}` editions summaries
+- `GET /api/sync/catalog` snapshot/delta edition DTOs
+
+For canonical active editions the values are cluster-wide; merged aliases and deleted tombstones keep per-edition fallback values for the other fields and use the per-edition ownerCount formula for points. `discovererBonus` = stored `discovery_bonus` of the cluster discoverer find (10 if discovered else 0); `activeBonus` = true iff `discovererBonus > 0` and the discoverer find's user is active (not disabled/deleted). Existing top-level `ownerCount` fields are unchanged.
+
+Only these three read/sync DTOs carry `points`: creation (`POST /api/catalog/editions`) and name-correction (`PATCH /api/catalog/editions/{id}`) responses remain basic edition summary DTOs without a `points` object.
 
 ## Achievements
 
