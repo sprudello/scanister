@@ -374,12 +374,54 @@ Edition page (admins only):
 ### Points chip
 
 ```
-┌──────────┐
-│ ⭐ 150   │  ← gold star + points (bold)
-└──────────┘
+┌─────────────────────────┐
+│ ★ Rarity 5              │  ← gold star + "Rarity {rarity}" (gold, bold)
+└─────────────────────────┘
+Owned by 1 of 3 friends   ← muted explanation line below the pill
++10 discoverer bonus      ← optional gold bonus text
 ```
 
-Background: transparent or subtle card background, border-radius 9999px (pill), padding 6px 12px. Gold text for points value.
+Background: transparent or subtle card background, border-radius 9999px (pill), padding 6px 12px. Gold star and gold text for the rarity value when `ownerCount > 0` and `rarity > 0`; muted grey "No owners yet" variant when `ownerCount = 0` or `rarity = 0`. Optional discoverer bonus line "+{points} discoverer bonus" in gold while the bonus is active, or muted "+{points} discoverer bonus (inactive)" for a historical inactive bonus. Tap target ≥44px.
+
+### Points breakdown card on Me (E4-S3)
+
+```
+┌─────────────────────────────┐
+│ Your points                 │  ← Card title
+│ ★ 150 points                │  ← decorative ★ before gold score ("{points} points"/"1 point")
+│ Rank #2 of 3 friends        │  ← or "Not ranked" (muted)
+│ Rarity points      140      │  ← summary labels: raritySum, bonusSum, discoveries
+│ Discoverer bonuses    10    │
+│ Discoveries             2   │
+│ How rarity works            │  ← heading + localized `en.points.rarityExplanation` text (muted)
+│ Editions                    │  ← heading; list of full-row buttons (min-h-11); tap navigates to edition page
+│ ┌─────────────────────────┐ │
+│ │ Red Bull Summer         │ │  ← edition name (bold)
+│ │ Red Bull · Summer Fruit │ │  ← "brandName · flavourName" (muted)
+│ │ Rarity 5 · Owned by 1   │ │
+│ │ of 3 friends            │ │  ← "Rarity {rarity} · Owned by X of Y friends"
+│ │ +10 bonus               │ │  ← only when bonus > 0 (gold)
+│ └─────────────────────────┘ │
+└─────────────────────────────┘
+```
+
+Rendered directly under the signed-in name on the Me tab; self-fetches `getMyPoints()` with keyed loading ("Loading your points…"), error+retry (server ApiError message or generic "Could not load your points.") and empty ("No points yet. Add a can to your collection to start earning points.") states. Tapping an edition row navigates to `/editions/{editionId}`. Standard card tokens (`--color-card`, radius 8px); gold used for the score, bonus text and star only; rows ≥44px (min-h-11).
+
+### Leaderboard screen (E4-S3)
+
+```
+← Back                        ← back button, returns to Me tab (sets tab me, navigates /)
+Leaderboard                   ← heading
+┌─────────────────────────────┐
+│ #1  Jane Doe  [You]         │  ← visible "#1" (aria-hidden) + sr-only "Rank 1", name, gold "You" badge
+│     3 owned · 2 discoveries │  ← "{owned} owned · {discoveries} discoveries" (muted)
+│     ★ 150 points            │  ← decorative ★ before gold points ("{points} points"/"1 point")
+└─────────────────────────────┘
+```
+
+Route `/leaderboard` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Me tab "Leaderboard" secondary button. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`) so deep-linked visits land on Me, not Catalogue. Tapping a breakdown edition row still navigates to the edition page (the existing edition-page Back returns to the catalogue). Self-fetches `getRanking()` with loading ("Loading leaderboard…"), error+retry ("Could not load the leaderboard." or ApiError message) and empty ("No active members yet.") states. Rows follow the API order (sequential ranks, ties in tie-break order); no row navigation in E4-S3. The current user's row is highlighted with a gold accent border and `data-current-user="true"` (others false). Gold accents used sparingly; rows ≥44px.
+
+All points strings live in the top-level `points` i18n block (`frontend/src/i18n/en.ts`).
 
 ### Progress bar text "34 of 52"
 

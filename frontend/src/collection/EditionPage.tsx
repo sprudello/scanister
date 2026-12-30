@@ -13,6 +13,7 @@ import NameEditor from '../catalog/NameEditor'
 import RevisionHistory from '../catalog/RevisionHistory'
 import { DeleteEditionControl } from '../admin/AdminCatalogControls'
 import { navigate } from '../app/router'
+import PointsChip from '../points/PointsChip'
 import { en } from '../i18n/en'
 import { countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
@@ -187,6 +188,9 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
       ) : (
         <p className="m-0 text-text-muted">{en.editionPage.notDiscoveredYet}</p>
       )}
+
+      {/* Points chip (E4-S3) */}
+      {edition.points && <PointsChip points={edition.points} />}
 
       {/* Owners */}
       {owners.length > 0 && (

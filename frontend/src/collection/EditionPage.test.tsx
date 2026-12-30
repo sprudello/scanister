@@ -139,6 +139,26 @@ describe('EditionPage', () => {
     })
   })
 
+  it('renders edition points chip with rarity, owned-by explanation and discoverer bonus', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue({
+      ...mockEdition,
+      points: {
+        rarity: 4,
+        ownerCount: 2,
+        activeMembers: 5,
+        discovererBonus: 10,
+        activeBonus: true,
+      },
+    })
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Rarity 4')).toBeInTheDocument()
+      expect(screen.getByText('+10 discoverer bonus')).toBeInTheDocument()
+      expect(screen.getByText('Owned by 2 of 5 friends')).toBeInTheDocument()
+    })
+  })
+
   it('renders places visited with country name', async () => {
     vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
     render(<EditionPage editionId="e1" />)

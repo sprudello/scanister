@@ -27,6 +27,8 @@ import ScannerTestPage from './app/ScannerTestPage'
 import ScanScreen from './scanner/ScanScreen'
 import EditionPage from './collection/EditionPage'
 import MyCollection from './collection/MyCollection'
+import PointsBreakdown from './points/PointsBreakdown'
+import Leaderboard from './points/Leaderboard'
 import BrandList from './catalog/BrandList'
 import FlavourList from './catalog/FlavourList'
 import FlavourPage from './catalog/FlavourPage'
@@ -639,6 +641,32 @@ export default function App() {
     )
   }
 
+  // Leaderboard route: /leaderboard (E4-S3), reachable from the Me tab.
+  // Authenticated member route like /collection.
+  if (path === '/leaderboard') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('me')
+                navigate('/')
+              }}
+              aria-label={en.points.leaderboardBack}
+            >
+              ← {en.points.leaderboardBack}
+            </Button>
+          </header>
+          <Leaderboard />
+        </main>
+      </div>
+    )
+  }
+
   // Catalogue browse routes (E1-S8): brand -> flavour -> editions.
   if (path.startsWith('/catalog/brands/')) {
     const brandId = safeDecode(path.slice('/catalog/brands/'.length).split('/')[0])
@@ -693,8 +721,12 @@ export default function App() {
         <p>
           {en.shell.signedInAs} <span data-testid="signed-in-name">{user.displayName}</span>
         </p>
+        <PointsBreakdown />
         <Button variant="secondary" onClick={() => navigate('/collection')}>
           {en.collection.title}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/leaderboard')}>
+          {en.points.leaderboardButton}
         </Button>
         <Button variant="secondary" onClick={() => navigate('/outbox')}>
           {en.me.outbox}

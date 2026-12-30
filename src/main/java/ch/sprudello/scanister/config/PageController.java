@@ -28,6 +28,7 @@ public class PageController {
     "/settings/device-check",
     "/settings/device-check/scan",
     "/install-guide",
+    "/leaderboard",
     "/outbox",
     "/pending-scans",
     "/scan",

@@ -143,6 +143,12 @@ vi.mock('./app/PendingScansScreen', () => ({
     </div>
   ),
 }))
+vi.mock('./points/PointsBreakdown', () => ({
+  default: () => <div data-testid="points-breakdown">points-breakdown</div>,
+}))
+vi.mock('./points/Leaderboard', () => ({
+  default: () => <div data-testid="leaderboard">leaderboard</div>,
+}))
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
 }))
@@ -848,6 +854,89 @@ describe('App', () => {
       expect(window.location.pathname).toBe('/collection')
     })
     expect(screen.getByTestId('my-collection')).toBeInTheDocument()
+  })
+
+  it('Me tab shows points breakdown and a Leaderboard button that navigates to /leaderboard', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    expect(await screen.findByTestId('points-breakdown')).toBeInTheDocument()
+
+    const leaderboardButton = await screen.findByRole('button', { name: 'Leaderboard' })
+    fireEvent.click(leaderboardButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/leaderboard')
+    })
+    expect(screen.getByTestId('leaderboard')).toBeInTheDocument()
+  })
+
+  it('renders Leaderboard when path is /leaderboard', async () => {
+    window.history.replaceState({}, '', '/leaderboard')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('leaderboard')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /leaderboard navigates to /', async () => {
+    window.history.replaceState({}, '', '/leaderboard')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('leaderboard')).toBeInTheDocument()
+    })
+    // Click back button (aria-label from en.points.leaderboardBack = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    // Deep-linked back lands on Me tab with points breakdown visible
+    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /leaderboard', async () => {
+    window.history.replaceState({}, '', '/leaderboard')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not Leaderboard
+    expect(screen.queryByTestId('leaderboard')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 
   it('shows Waiting to sync button in Me tab that navigates to /outbox', async () => {
