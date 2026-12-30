@@ -470,21 +470,36 @@ See [Editions and finds → Edition page](#edition-page) for details.
 
 ### Search
 
-One search field for brand, flavour, edition, EAN, place. Typo-tolerant, on-device/offline (runs against the local IndexedDB catalogue copy).
+One search field for brand, flavour, edition, EAN, place. Typo-tolerant, on-device/offline: a pure TypeScript engine (`frontend/src/search/SearchEngine.ts`, no fetch/DOM/store imports) runs against the local IndexedDB catalogue copy; there is no server search endpoint and none is planned.
 
-**Filters:**
+**Fields searched:** brand name, flavour name, edition name, every EAN of the edition, and each place text/country. The score is the maximum over all these normalized fields; with a non-empty query an edition scoring 0 on every field is excluded. Raw queries are capped at `MAX_QUERY_LENGTH = 200` Unicode code points (`normalizeSearchQuery`).
 
-- I have it
-- I miss it
-- Nobody has it yet
-- Rare (rarity ≥4)
-- Discovered by me
+**Normalization:** `normalizeSearchText` applies Unicode NFD, strips combining marks, lowercases, replaces every non-letter/non-digit character with a space, collapses whitespace and trims — so matching is case-, diacritics-, whitespace- and punctuation-insensitive while digits (EANs) are preserved.
+
+**Scoring bands** (`scoreField`, strict hierarchy; `scoreFields` takes the max across normalized raw fields): exact match 1000 > prefix match 800–850 > token match 600–699 (every query token matches a value token exactly or by prefix, and each query token must match a DISTINCT value token — repeated query tokens cannot reuse one value token) > fuzzy: whole-field trigram similarity `300 + 150 × similarity` when similarity ≥0.3 (Dice coefficient over character trigrams; strings shorter than 3 characters use the whole string; non-identical strings score below 450), or edit distance `250 + 100 × (1 − distance / maxLen)` when normalized query length ≥4 and distance ≤ threshold (`editDistanceThreshold`: ≤3 chars → 0, 4–6 chars → 1, ≥7 chars → 2; Levenshtein is skipped when the length difference already exceeds the threshold), plus a token-level fuzzy fallback: each query token fuzzy-matches a distinct value token (same helper and thresholds per query token) and the matched token scores are averaged; the result still stays in the fuzzy band (<600). No match → score 0.
+
+**Filters** (multi-select, combined with AND):
+
+- I have it — owned
+- I miss it — not owned
+- Nobody has it yet — missing or negative `ownerCount` counts as 0 owners
+- Rare (rarity ≥4) — local rarity ≥4
+- Discovered by me — `discovererId === currentUserId`
+
+`have` and `miss` use the edition's `owned` flag and work without a current user; `discoveredByMe` requires `currentUserId` (missing user makes it false and excludes every edition). Missing optional values use their documented defaults (`ownerCount` 0, `owned` false); only a genuine non-match (for example `have`, `discoveredByMe` or `rare`) excludes an edition. Missing `owned` counts as not owned (`owned` defaults to false), so `miss` includes such editions.
+
+**Local rarity:** same formula as the server [RarityCalculator](#rarity-formula) computed offline from `ownerCount`/`activeMembers`: 0 when k=0 or M=0; 5 when M=1 and k=1; 1 when M=1 and k>1; otherwise `clamp(1..5, 1 + floor(4·(M−k)/(M−1)))`. For each edition the engine reads owner count k from `points.ownerCount`, then `ownerCount`, default 0, and active member count M from `points.activeMembers`, then `activeMembers`, then `options.activeMembers`, default 0; the rarity value is always recomputed locally with this formula (a synced `points.rarity` is not trusted directly).
 
 **Sort:**
 
-- Newest
-- Rarest
-- Name
+- Relevance (default when the query is non-empty): score desc, then name case-insensitive asc, then id asc
+- Newest: first-find date (`discoveredAt`) falling back to `createdAt`, both desc with missing dates last
+- Rarest: rarity desc, then `ownerCount` asc, then name asc, then id asc
+- Name: brand, flavour, edition names case-insensitive asc, then id asc
+
+An empty or punctuation-only query returns all filtered editions sorted newest (unless an explicit sort is given); no matches return `[]`. Exports: `searchEditions` (alias `searchCatalogue`), `localRarity`, `editionRarity`. Files: `frontend/src/search/SearchEngine.ts`, `normalization.ts`, `scoring.ts`.
+
+**Caller contract (E5-S2):** the engine is pure over an in-memory `SearchEdition[]`; it never reads IndexedDB. The locally stored/synced edition (`StoredEdition`/`SyncEdition`) has no `points`, `activeMembers`, `discoveredAt` or `owned`, so the search UI adapter builds each `SearchEdition` before calling `searchEditions`: `owned` from the current user's findings/collection, `discoveredAt` from the earliest find date (`myFinds`/places `foundAt`), `activeMembers` from active sync users (`options.activeMembers`), and brand/flavour names from the store.
 
 ### Wish list
 
