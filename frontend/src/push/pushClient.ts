@@ -3,6 +3,9 @@
  * All calls require an authenticated session (credentials: 'include').
  */
 
+import { NetworkError } from '../lib/errors'
+import { notifyUnauthorized } from '../auth/authCache'
+
 export type PushSubscriptionResult = { subscribed: boolean; message?: string }
 
 export type TestPushResult = { delivered: number; failed: number }
@@ -38,15 +41,26 @@ export function pushSupported(): boolean {
 }
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...options,
-    credentials: 'include',
-  })
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...options,
+      credentials: 'include',
+    })
+  } catch {
+    // Network failure (offline, DNS, etc.): surface a typed error so callers can react.
+    throw new NetworkError()
+  }
 
   if (!response.ok) {
     let errorMessage = `HTTP ${response.status}: ${response.statusText}`
     try {
       const errorData = (await response.json()) as { error?: { message?: string; code?: string } }
+      // Only an UNAUTHENTICATED session invalidation clears the cached user. Other 401s
+      // (e.g. REGISTRATION_FAILED, CHALLENGE_INVALID from passkey flows) must not log out.
+      if (response.status === 401 && errorData?.error?.code === 'UNAUTHENTICATED') {
+        notifyUnauthorized()
+      }
       if (errorData.error?.message) {
         errorMessage = errorData.error.message
       } else if (errorData.error?.code) {

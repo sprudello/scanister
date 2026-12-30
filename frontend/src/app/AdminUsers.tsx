@@ -5,6 +5,8 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { formatDate } from '../lib/formatDate'
+import { userFacingError } from '../lib/errors'
+import { notifyUnauthorized } from '../auth/authCache'
 
 type User = {
   id: string
@@ -41,6 +43,9 @@ export default function AdminUsers() {
     Promise.all([
       fetch('/api/admin/users', { credentials: 'include' }).then(async (res) => {
         if (!res.ok) {
+          if (res.status === 401) {
+            notifyUnauthorized()
+          }
           const err = await res.json().catch(() => null)
           throw new Error(err?.error?.message || en.admin.errors.loadFailed)
         }
@@ -48,6 +53,9 @@ export default function AdminUsers() {
       }),
       fetch('/api/admin/users/invites', { credentials: 'include' }).then(async (res) => {
         if (!res.ok) {
+          if (res.status === 401) {
+            notifyUnauthorized()
+          }
           const err = await res.json().catch(() => null)
           throw new Error(err?.error?.message || en.admin.errors.loadFailed)
         }
@@ -60,7 +68,7 @@ export default function AdminUsers() {
         setLoading(false)
       })
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : en.admin.errors.loadFailed)
+        setError(userFacingError(err, en.admin.errors.loadFailed))
         setLoading(false)
       })
   }
@@ -71,6 +79,9 @@ export default function AdminUsers() {
     Promise.all([
       fetch('/api/admin/users', { credentials: 'include' }).then(async (res) => {
         if (!res.ok) {
+          if (res.status === 401) {
+            notifyUnauthorized()
+          }
           const err = await res.json().catch(() => null)
           throw new Error(err?.error?.message || en.admin.errors.loadFailed)
         }
@@ -78,6 +89,9 @@ export default function AdminUsers() {
       }),
       fetch('/api/admin/users/invites', { credentials: 'include' }).then(async (res) => {
         if (!res.ok) {
+          if (res.status === 401) {
+            notifyUnauthorized()
+          }
           const err = await res.json().catch(() => null)
           throw new Error(err?.error?.message || en.admin.errors.loadFailed)
         }
@@ -93,7 +107,7 @@ export default function AdminUsers() {
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : en.admin.errors.loadFailed)
+          setError(userFacingError(err, en.admin.errors.loadFailed))
           setLoading(false)
         }
       })
@@ -107,12 +121,15 @@ export default function AdminUsers() {
     try {
       const res = await fetch('/api/admin/users', { credentials: 'include' })
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.loadFailed)
       }
       setUsers(await res.json())
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.loadFailed)
+      setError(userFacingError(err, en.admin.errors.loadFailed))
     }
   }
 
@@ -120,12 +137,15 @@ export default function AdminUsers() {
     try {
       const res = await fetch('/api/admin/users/invites', { credentials: 'include' })
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.loadFailed)
       }
       setInvites(await res.json())
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.loadFailed)
+      setError(userFacingError(err, en.admin.errors.loadFailed))
     }
   }
 
@@ -142,6 +162,9 @@ export default function AdminUsers() {
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.createInviteFailed)
       }
@@ -150,7 +173,7 @@ export default function AdminUsers() {
       setCreatedInviteUrl(data.url)
       await reloadInvites()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.createInviteFailed)
+      setError(userFacingError(err, en.admin.errors.createInviteFailed))
     } finally {
       setBusy(false)
     }
@@ -203,13 +226,16 @@ export default function AdminUsers() {
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.revokeInviteFailed)
       }
 
       await reloadInvites()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.revokeInviteFailed)
+      setError(userFacingError(err, en.admin.errors.revokeInviteFailed))
     } finally {
       setBusy(false)
     }
@@ -228,6 +254,9 @@ export default function AdminUsers() {
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.generateRecoveryFailed)
       }
@@ -235,7 +264,7 @@ export default function AdminUsers() {
       const data = (await res.json()) as { url: string }
       setRecoveryLink({ userId, url: data.url })
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.generateRecoveryFailed)
+      setError(userFacingError(err, en.admin.errors.generateRecoveryFailed))
     } finally {
       setBusy(false)
     }
@@ -266,13 +295,16 @@ export default function AdminUsers() {
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.toggleRoleFailed)
       }
 
       await reloadUsers()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.toggleRoleFailed)
+      setError(userFacingError(err, en.admin.errors.toggleRoleFailed))
     } finally {
       setBusy(false)
     }
@@ -292,13 +324,16 @@ export default function AdminUsers() {
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.toggleDisabledFailed)
       }
 
       await reloadUsers()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.toggleDisabledFailed)
+      setError(userFacingError(err, en.admin.errors.toggleDisabledFailed))
     } finally {
       setBusy(false)
     }
@@ -315,6 +350,9 @@ export default function AdminUsers() {
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          notifyUnauthorized()
+        }
         const err = await res.json().catch(() => null)
         throw new Error(err?.error?.message || en.admin.errors.deleteUserFailed)
       }
@@ -322,7 +360,7 @@ export default function AdminUsers() {
       await reloadUsers()
       setPendingDeleteId(null)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.admin.errors.deleteUserFailed)
+      setError(userFacingError(err, en.admin.errors.deleteUserFailed))
     } finally {
       setBusy(false)
     }

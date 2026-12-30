@@ -1,5 +1,11 @@
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import AdminUsers from './AdminUsers'
+import {
+  CACHED_USER_KEY,
+  UNAUTHORIZED_EVENT,
+  loadCachedUser,
+  saveCachedUser,
+} from '../auth/authCache'
 
 describe('AdminUsers', () => {
   const originalLocation = window.location
@@ -11,10 +17,12 @@ describe('AdminUsers', () => {
       writable: true,
       configurable: true,
     })
+    localStorage.clear()
   })
 
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     // Stub clipboard API
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -52,6 +60,60 @@ describe('AdminUsers', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
     })
+  })
+
+  it('clears cache and dispatches unauthorized event on 401 from /api/admin/users', async () => {
+    saveCachedUser({ id: 'user-1', displayName: 'Alice', role: 'ADMIN' })
+
+    const unauthorizedListener = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorizedListener)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { message: 'Unauthorized' } }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        ),
+      ),
+    )
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(unauthorizedListener).toHaveBeenCalled()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+
+    // Cache must be cleared by notifyUnauthorized()
+    expect(loadCachedUser()).toBeNull()
+    expect(localStorage.getItem(CACHED_USER_KEY)).toBeNull()
+
+    window.removeEventListener(UNAUTHORIZED_EVENT, unauthorizedListener)
+  })
+
+  it('shows friendly offline message when fetch rejects with TypeError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Load failed'))),
+    )
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent(
+      'You appear to be offline. Check your connection and try again.',
+    )
+    expect(alert).not.toHaveTextContent('Load failed')
   })
 
   it('renders users and invites', async () => {

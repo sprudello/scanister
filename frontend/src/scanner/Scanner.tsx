@@ -13,9 +13,17 @@ type Props = {
 }
 
 export function stopCameraStream(stream: MediaStream | null) {
-  if (stream) {
-    stream.getTracks().forEach((track) => track.stop())
-  }
+  if (!stream) return
+  // Stop every track so the camera light turns off even if some tracks fail.
+  const tracks = stream.getTracks()
+  const targets = tracks.length > 0 ? tracks : stream.getVideoTracks()
+  targets.forEach((track) => {
+    try {
+      track.stop()
+    } catch {
+      // Ignore per-track stop failures so the remaining tracks still stop.
+    }
+  })
 }
 
 export default function Scanner({ onDetected, active = true }: Props) {
@@ -24,6 +32,9 @@ export default function Scanner({ onDetected, active = true }: Props) {
   const detectorRef = useRef<DetectorHandle | null>(null)
   const intervalRef = useRef<number | null>(null)
   const stoppedRef = useRef(false)
+  // Keep the latest detection callback in a ref so parent re-renders with a new
+  // callback do not restart the camera (the effect must depend only on active/visible).
+  const onDetectedRef = useRef(onDetected)
 
   const [status, setStatus] = useState<'loading' | 'scanning' | 'error'>('loading')
   const [errorMessage, setErrorMessage] = useState<string>('')
@@ -32,8 +43,19 @@ export default function Scanner({ onDetected, active = true }: Props) {
   const [visible, setVisible] = useState(true)
 
   useEffect(() => {
+    onDetectedRef.current = onDetected
+  }, [onDetected])
+
+  useEffect(() => {
     const handleVisibilityChange = () => {
-      setVisible(document.visibilityState !== 'hidden')
+      const nextVisible = document.visibilityState !== 'hidden'
+      if (!nextVisible) {
+        // The camera stops while hidden; reset stale torch state so the UI does
+        // not claim the torch is on after resuming.
+        setTorchOn(false)
+        setTorchAvailable(false)
+      }
+      setVisible(nextVisible)
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
@@ -94,6 +116,10 @@ export default function Scanner({ onDetected, active = true }: Props) {
           }
         }
 
+        // Reset torch state before reporting capabilities so a stale "on" from a
+        // previous session never shows after background/resume.
+        setTorchOn(false)
+
         // Check torch capability
         const track = stream.getVideoTracks()[0]
         const caps = track?.getCapabilities?.() as { torch?: boolean } | undefined
@@ -118,8 +144,8 @@ export default function Scanner({ onDetected, active = true }: Props) {
                   .then((results) => {
                     if (stoppedRef.current || results.length === 0) return
                     const first = results[0]
-                    if (first?.rawValue && onDetected) {
-                      onDetected(first.rawValue)
+                    if (first?.rawValue && onDetectedRef.current) {
+                      onDetectedRef.current(first.rawValue)
                     }
                   })
                   .catch(() => {
@@ -130,11 +156,27 @@ export default function Scanner({ onDetected, active = true }: Props) {
           })
           .catch(() => {
             if (!cancelled && !stoppedRef.current) {
+              // Stop the camera before showing the error so no track keeps running.
+              stopCameraStream(streamRef.current)
+              streamRef.current = null
+              detectorRef.current = null
+              const video = videoRef.current
+              if (video) {
+                video.srcObject = null
+              }
               setStatus('error')
               setErrorMessage(en.scanner.startError)
             }
           })
       } catch (err: unknown) {
+        // getUserMedia rejects without a stream, but stop defensively in case a
+        // later step failed after the stream was assigned.
+        stopCameraStream(streamRef.current)
+        streamRef.current = null
+        const videoAfterError = videoRef.current
+        if (videoAfterError) {
+          videoAfterError.srcObject = null
+        }
         if (!cancelled && !stoppedRef.current) {
           setStatus('error')
           // Check if it's a permission error
@@ -164,7 +206,8 @@ export default function Scanner({ onDetected, active = true }: Props) {
         video.srcObject = null
       }
     }
-  }, [active, visible, onDetected])
+    // Camera lifecycle depends only on active/visible; onDetected is read via ref.
+  }, [active, visible])
 
   const handleTorchToggle = () => {
     const track = streamRef.current?.getVideoTracks()[0]
@@ -186,7 +229,7 @@ export default function Scanner({ onDetected, active = true }: Props) {
   if (status === 'error') {
     return (
       <div className="fixed inset-0 bg-black">
-        <Card className="absolute left-4 right-4 top-[calc(16px+env(safe-area-inset-top))]">
+        <Card className="absolute left-4 right-4 top-[calc(72px+env(safe-area-inset-top))]">
           <ErrorState message={errorMessage} />
         </Card>
       </div>

@@ -35,6 +35,9 @@ vi.mock('./app/InstallGuide', () => ({
 vi.mock('./app/AdminUsers', () => ({
   default: () => <div data-testid="admin-users">admin-users</div>,
 }))
+vi.mock('./app/ScannerTestPage', () => ({
+  default: () => <div data-testid="scanner-test-page">scanner-test-page</div>,
+}))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
   onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {
@@ -127,8 +130,9 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Feed' })).toBeInTheDocument()
     })
-    // Default tab shows the scan placeholder
-    expect(screen.getByText('Scanner coming in a later step.')).toBeInTheDocument()
+    // Default tab shows the scanner test card (E0-S10/E0-S11 central scan button).
+    expect(screen.getByText('Scanner test')).toBeInTheDocument()
+    expect(screen.getByText(/The full scanner screen arrives in E1-S4/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Feed' }))
     expect(await screen.findByText('Feed coming in a later step.')).toBeInTheDocument()
@@ -480,5 +484,125 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByTestId('onboarding')).toBeInTheDocument()
     })
+  })
+
+  it('Scan button navigates to /device-check/scan and does not show placeholder', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, pathname: '/', assign },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument()
+    })
+
+    // Should show scanner test card, not placeholder
+    expect(screen.getByText('Scanner test')).toBeInTheDocument()
+    expect(screen.queryByText('Scanner coming in a later step.')).not.toBeInTheDocument()
+
+    const scanButton = screen.getByRole('button', { name: 'Scan' })
+    fireEvent.click(scanButton)
+
+    expect(assign).toHaveBeenCalledWith('/device-check/scan')
+  })
+
+  it('UNAUTHORIZED_EVENT clears user and cache and shows AuthScreen', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+
+    // Cache the user
+    const { saveCachedUser } = await import('./auth/authCache')
+    saveCachedUser(authenticatedUser)
+
+    // Simulate the real invalid session check after a 401: the server now reports
+    // unauthenticated, so AuthScreen stays mounted instead of signing the user back in.
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: false,
+      user: null,
+    })
+
+    // Dispatch unauthorized event
+    window.dispatchEvent(new Event('scanister:unauthorized'))
+
+    // Should clear cache and show AuthScreen
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Sign in with passkey' })).toBeInTheDocument()
+    })
+
+    const { loadCachedUser } = await import('./auth/authCache')
+    expect(loadCachedUser()).toBeNull()
+  })
+
+  it('logout clears CACHED_USER_KEY from localStorage', async () => {
+    vi.mocked(webauthn.getAuthStatus)
+      .mockResolvedValueOnce({
+        authenticated: true,
+        setupRequired: false,
+        user: { ...authenticatedUser },
+      })
+      .mockResolvedValueOnce({
+        authenticated: false,
+        setupRequired: false,
+        user: null,
+      })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+    vi.mocked(webauthn.logout).mockResolvedValue(undefined)
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+
+    // Cache should be set after successful auth status
+    const { loadCachedUser } = await import('./auth/authCache')
+    expect(loadCachedUser()).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const logoutButton = await screen.findByRole('button', { name: 'Log out' })
+    fireEvent.click(logoutButton)
+
+    await waitFor(() => {
+      expect(webauthn.logout).toHaveBeenCalled()
+    })
+
+    // After logout, cache should be cleared
+    expect(loadCachedUser()).toBeNull()
+  })
+
+  it('renders ScannerTestPage when path is /device-check/scan', () => {
+    window.history.replaceState({}, '', '/device-check/scan')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('scanner-test-page')).toBeInTheDocument()
   })
 })

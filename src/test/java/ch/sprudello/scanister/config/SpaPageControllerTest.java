@@ -30,7 +30,9 @@ class SpaPageControllerTest {
         "/admin",
         "/admin/users",
         "/device-check",
+        "/device-check/scan",
         "/settings/device-check",
+        "/settings/device-check/scan",
         "/install-guide"
       })
   void spaPagesServeIndexHtmlForBrowserNavigation(String path) throws Exception {

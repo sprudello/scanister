@@ -52,7 +52,11 @@ describe('PasskeyList', () => {
     render(<PasskeyList />)
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('Failed to fetch')
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent(
+        'You appear to be offline. Check your connection and try again.',
+      )
+      expect(alert).not.toHaveTextContent('Failed to fetch')
     })
   })
 

@@ -58,6 +58,11 @@ export const en = {
     scanEmpty: 'Scanner coming in a later step.',
     catalogueEmpty: 'Catalogue coming in a later step.',
     feedEmpty: 'Feed coming in a later step.',
+    offlineHint: 'Offline — showing the last signed-in user. Server features need a connection.',
+    scanTestTitle: 'Scanner test',
+    scanTestMessage:
+      'The full scanner screen arrives in E1-S4. Until then, the Scan button opens the live camera test page.',
+    openScanTest: 'Open scan test',
   },
   common: {
     retry: 'Retry',
@@ -66,6 +71,7 @@ export const en = {
     copy: 'Copy',
     copied: 'Copied!',
     loading: 'Loading…',
+    networkError: 'You appear to be offline. Check your connection and try again.',
   },
   pwa: {
     updateAvailable: 'A new version is available.',
@@ -185,6 +191,9 @@ export const en = {
     screenshotPasskeyRegistration: 'Passkey registration',
     screenshotPushPermission: 'Push notification permission',
     placeholderNotice: 'Placeholder screenshot — will be replaced after real iPhone testing.',
+    inAppBrowserTitle: 'Open this link in Safari first',
+    inAppBrowserMessage:
+      'You opened this link in an in-app browser. Tap the menu (… or Share) and choose "Open in Safari", then follow the steps below to add Scanister to your Home Screen.',
     errors: {
       copyFailed: 'Failed to copy to clipboard. Please copy manually.',
     },
@@ -198,6 +207,16 @@ export const en = {
     torchOff: 'Torch off',
     torchToggle: 'Toggle torch',
     detected: 'Barcode detected',
+  },
+  scannerTest: {
+    testBadge: 'TEST PAGE',
+    title: 'Scanner test',
+    description:
+      'Live camera preview for testing barcode scanning and the torch until the real scanner screen arrives.',
+    back: 'Back to device check',
+    hint: 'Point the camera at an EAN-13, EAN-8 or UPC barcode.',
+    detectedLabel: 'Detected code',
+    noDetection: 'No barcode detected yet.',
   },
   deviceCheck: {
     title: 'Device check',
@@ -233,6 +252,9 @@ export const en = {
     serviceWorkerActive: 'Active',
     serviceWorkerInactive: 'Not active',
     serviceWorkerUnsupported: 'Not supported',
+    scanTestSection: 'Live scanner test',
+    scanTestHint: 'Open the camera preview to test barcode scanning and the torch toggle.',
+    openScanTest: 'Open live scanner test',
   },
   push: {
     title: 'Push notifications',

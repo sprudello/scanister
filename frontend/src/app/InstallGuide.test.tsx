@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import * as deviceDetect from '../lib/deviceDetect'
 import InstallGuide from './InstallGuide'
 
 describe('InstallGuide', () => {
@@ -10,6 +11,8 @@ describe('InstallGuide', () => {
       writable: true,
       configurable: true,
     })
+    // Mock isInAppBrowser to return false by default
+    vi.spyOn(deviceDetect, 'isInAppBrowser').mockReturnValue(false)
   })
 
   it('renders title and installation message', () => {
@@ -145,42 +148,25 @@ describe('InstallGuide', () => {
     ).toBeInTheDocument()
   })
 
-  it('renders four install screenshots with expected src paths and alt text', () => {
+  it('does not show placeholder screenshots', () => {
     render(<InstallGuide />)
-    const images = screen.getAllByRole('img')
-    expect(images).toHaveLength(4)
-
-    expect(images[0]).toHaveAttribute('src', '/docs/images/install/safari-add-to-home.png')
-    expect(images[0]).toHaveAttribute(
-      'alt',
-      'Safari Add to Home Screen — Placeholder screenshot — will be replaced after real iPhone testing.',
-    )
-
-    expect(images[1]).toHaveAttribute('src', '/docs/images/install/invite-code-copy.png')
-    expect(images[1]).toHaveAttribute(
-      'alt',
-      'Copy invite code — Placeholder screenshot — will be replaced after real iPhone testing.',
-    )
-
-    expect(images[2]).toHaveAttribute('src', '/docs/images/install/passkey-registration.png')
-    expect(images[2]).toHaveAttribute(
-      'alt',
-      'Passkey registration — Placeholder screenshot — will be replaced after real iPhone testing.',
-    )
-
-    expect(images[3]).toHaveAttribute('src', '/docs/images/install/push-permission.png')
-    expect(images[3]).toHaveAttribute(
-      'alt',
-      'Push notification permission — Placeholder screenshot — will be replaced after real iPhone testing.',
-    )
+    const images = screen.queryAllByRole('img')
+    expect(images).toHaveLength(0)
+    expect(screen.queryByText(/Placeholder screenshot/)).not.toBeInTheDocument()
   })
 
-  it('renders placeholder notice for each screenshot', () => {
+  it('shows in-app browser warning when isInAppBrowser returns true', () => {
+    vi.mocked(deviceDetect.isInAppBrowser).mockReturnValue(true)
     render(<InstallGuide />)
-    const notices = screen.getAllByText(
-      'Placeholder screenshot — will be replaced after real iPhone testing.',
-    )
-    expect(notices).toHaveLength(4)
+    expect(screen.getByText('Open this link in Safari first')).toBeInTheDocument()
+    expect(screen.getByText(/You opened this link in an in-app browser/)).toBeInTheDocument()
+  })
+
+  it('does not show in-app browser warning when isInAppBrowser returns false', () => {
+    vi.mocked(deviceDetect.isInAppBrowser).mockReturnValue(false)
+    render(<InstallGuide />)
+    expect(screen.queryByText('Open this link in Safari first')).not.toBeInTheDocument()
+    expect(screen.queryByText(/You opened this link in an in-app browser/)).not.toBeInTheDocument()
   })
 
   it('renders skip button when onDismiss is provided', () => {

@@ -33,6 +33,7 @@ Scanister is a web app for a group of friends who collect drink cans, like spott
 - Torch control shown if supported by the device; hidden otherwise.
 - Full-screen camera view with minimal chrome; close button top corner.
 - Works offline after first load (WASM and scanner assets cached by service worker).
+- **Temporary test page:** until E1-S4, the scanner is a clearly marked `TEST PAGE: Scanner test` accessible from the central Scan tab or Device check → Live scanner test card (`/device-check/scan`). The full scanner screen with product lookup arrives in E1-S4.
 
 ### Manual EAN entry
 
@@ -189,6 +190,15 @@ Sync happens on:
 
 **No background sync or polling.** The app never polls the server in the background; all sync is triggered by user actions or lifecycle events.
 
+### Offline startup and cached user
+
+After one successful sign-in, the app caches the last known user in localStorage (`scanister.lastUser`). This allows the app to start offline without logging out or crashing:
+
+- **Offline startup:** if the startup status request fails due to network, the app starts offline with the cached user and shows an offline hint ("Offline — showing the last signed-in user. Server features need a connection."). No logout, no crash, no raw browser error (e.g. "Load failed" or "Failed to fetch").
+- **Server still requires valid session cookie:** even with cached user shown offline, server requests return 401 when session cookie is invalid or missing; the app clears the cached user on a real 401/unauthorized event and redirects to login.
+- **Cache cleared on logout and 401:** the cached user is cleared from localStorage on sign out and on a real 401/unauthorized response.
+- **Scan test page accessible offline:** the `/device-check/scan` test page is accessible via service worker shell when offline.
+
 ### iPhone home screen separate storage warning
 
 Safari and the home-screen app have separate storage (IndexedDB, service worker cache, cookies). Users must install the app first before scanning or accepting invites, otherwise data will not persist. The invite-to-install flow:
@@ -198,7 +208,9 @@ Safari and the home-screen app have separate storage (IndexedDB, service worker 
 3. Copy the invite code from the email/message.
 4. Accept the invite in the installed app.
 
-Instructions with pictures are shown during onboarding. See [`docs/device-testing.md`](device-testing.md) for detailed testing steps.
+Install instructions are shown during onboarding; real screenshots will be shown once captured (placeholder images are hidden in the app for now). See [`docs/device-testing.md`](device-testing.md) for detailed testing steps.
+
+**In-app browser guidance:** when an invite link is opened in a messenger in-app browser (WhatsApp, Instagram, Facebook, etc.), the app shows prominent guidance to open it in Safari first: "Open this link in Safari first" with instructions (tap menu/Share → Open in Safari, then add to Home Screen). Placeholder install screenshots are hidden from the in-app InstallGuide until real iPhone captures exist; the placeholder files remain under `docs/images/install/` but are not shown in the app.
 
 ## Catalogue, search, wish list, compare
 

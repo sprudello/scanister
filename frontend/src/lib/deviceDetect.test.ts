@@ -1,4 +1,4 @@
-import { isIOS, isStandalone, isIOSSafariNotStandalone } from './deviceDetect'
+import { isIOS, isStandalone, isIOSSafariNotStandalone, isInAppBrowser } from './deviceDetect'
 
 describe('deviceDetect', () => {
   describe('isIOS', () => {
@@ -161,6 +161,50 @@ describe('deviceDetect', () => {
       })
 
       expect(isIOSSafariNotStandalone(mockWindow)).toBe(false)
+    })
+  })
+
+  describe('isInAppBrowser', () => {
+    it('returns true for Instagram in-app browser', () => {
+      const instagramUA =
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 312.0.0.22.115'
+      expect(isInAppBrowser(instagramUA)).toBe(true)
+    })
+
+    it('returns true for Facebook in-app browser', () => {
+      const facebookUA =
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/440.0.0.37.97;]'
+      expect(isInAppBrowser(facebookUA)).toBe(true)
+    })
+
+    it('returns true for WhatsApp in-app browser', () => {
+      const whatsappUA =
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 WhatsApp/2.24.10.73'
+      expect(isInAppBrowser(whatsappUA)).toBe(true)
+    })
+
+    it('returns true for Line in-app browser', () => {
+      const lineUA =
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Line/13.20.0'
+      expect(isInAppBrowser(lineUA)).toBe(true)
+    })
+
+    it('returns false for Safari on iOS', () => {
+      const safariUA =
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1'
+      expect(isInAppBrowser(safariUA)).toBe(false)
+    })
+
+    it('returns false for desktop Chrome', () => {
+      const chromeUA =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      expect(isInAppBrowser(chromeUA)).toBe(false)
+    })
+
+    it('returns false for desktop Firefox', () => {
+      const firefoxUA =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0'
+      expect(isInAppBrowser(firefoxUA)).toBe(false)
     })
   })
 })

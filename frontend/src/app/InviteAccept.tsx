@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import type { AuthUser } from '../auth/webauthn'
 import { decodeCreationOptions, credentialToJson, isPasskeySupported } from '../auth/webauthn'
 import { en } from '../i18n/en'
+import { userFacingError } from '../lib/errors'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
@@ -45,7 +46,7 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : en.invite.errors.loadFailed)
+          setError(userFacingError(err, en.invite.errors.loadFailed))
           setLoading(false)
         }
       })
@@ -117,7 +118,7 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
         setSuccess(true)
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.invite.errors.acceptFailed)
+      setError(userFacingError(err, en.invite.errors.acceptFailed))
     } finally {
       setBusy(false)
     }
@@ -162,7 +163,6 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
       </header>
       <Card className="flex flex-col gap-3">
         <p>{en.invite.prompt}</p>
-        {error && <ErrorState message={error} />}
         <form onSubmit={handleAccept} className="flex flex-col gap-3">
           <label htmlFor="displayName" className="flex flex-col gap-1 text-sm">
             {en.invite.displayNameLabel}
@@ -176,10 +176,11 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
               className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-base text-text"
             />
           </label>
-          <Button type="submit" disabled={busy || !displayName.trim()}>
+          <Button type="submit" loading={busy} disabled={!displayName.trim()}>
             {busy ? en.invite.accepting : en.invite.acceptButton}
           </Button>
         </form>
+        {error && <ErrorState message={error} />}
       </Card>
     </main>
   )

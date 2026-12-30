@@ -19,7 +19,9 @@ public class PageController {
     "/admin",
     "/admin/users",
     "/device-check",
+    "/device-check/scan",
     "/settings/device-check",
+    "/settings/device-check/scan",
     "/install-guide"
   })
   public ResponseEntity<Resource> page() {

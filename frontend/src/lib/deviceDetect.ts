@@ -65,3 +65,17 @@ export function isIOSSafariBrowser(win?: Window): boolean {
   // except through Safari's "Add to Home Screen" feature
   return isIOS() && !isStandalone(win)
 }
+
+/**
+ * Detect if the app is running inside an in-app browser (Facebook, Instagram, WhatsApp, etc.).
+ * These browsers have limited capabilities and users should open links in Safari.
+ */
+export function isInAppBrowser(ua?: string): boolean {
+  const userAgent = ua ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+
+  // Common in-app browser tokens (case-insensitive)
+  const inAppTokens =
+    /FBAN|FBAV|FB_IAB|FB4A|Instagram|Line\/|WhatsApp|MicroMessenger|Snapchat|Twitter|TikTok|LinkedInApp|GSA\/|DuckDuckGo|; wv/i
+
+  return inAppTokens.test(userAgent)
+}

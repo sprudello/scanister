@@ -210,4 +210,116 @@ describe('AuthScreen', () => {
 
     expect(mockOnInvite).toHaveBeenCalled()
   })
+
+  it('shows friendly offline message when initial getAuthStatus fails with network error', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockRejectedValue(new TypeError('Load failed'))
+
+    render(<AuthScreen onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'You appear to be offline. Check your connection and try again.',
+      )
+    })
+  })
+
+  it('shows friendly offline message when login fails with network error', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: false,
+      user: null,
+    })
+    vi.mocked(webauthn.loginWithPasskey).mockRejectedValue(new TypeError('Failed to fetch'))
+
+    render(<AuthScreen onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Sign in with passkey' })).toBeInTheDocument()
+    })
+
+    const loginButton = screen.getByRole('button', { name: 'Sign in with passkey' })
+    fireEvent.click(loginButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'You appear to be offline. Check your connection and try again.',
+      )
+    })
+  })
+
+  it('shows friendly offline message when setup fails with network error', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+    vi.mocked(webauthn.setupAdmin).mockRejectedValue(new TypeError('Load failed'))
+
+    render(<AuthScreen onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Display name')).toBeInTheDocument()
+    })
+
+    const input = screen.getByLabelText('Display name')
+    fireEvent.change(input, { target: { value: 'Alice' } })
+
+    const submitButton = screen.getByRole('button', { name: 'Create admin account' })
+    fireEvent.click(submitButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'You appear to be offline. Check your connection and try again.',
+      )
+    })
+  })
+
+  it('disables button and shows loading state while login is pending', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: false,
+      user: null,
+    })
+    vi.mocked(webauthn.loginWithPasskey).mockReturnValue(new Promise(() => {}))
+
+    render(<AuthScreen onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Sign in with passkey' })).toBeInTheDocument()
+    })
+
+    const loginButton = screen.getByRole('button', { name: 'Sign in with passkey' })
+    fireEvent.click(loginButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Signing in…/ })).toBeDisabled()
+    })
+    expect(screen.getByRole('button', { name: /Signing in…/ })).toHaveAttribute('aria-busy', 'true')
+  })
+
+  it('disables button and shows loading state while setup is pending', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+    vi.mocked(webauthn.setupAdmin).mockReturnValue(new Promise(() => {}))
+
+    render(<AuthScreen onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Display name')).toBeInTheDocument()
+    })
+
+    const input = screen.getByLabelText('Display name')
+    fireEvent.change(input, { target: { value: 'Alice' } })
+
+    const submitButton = screen.getByRole('button', { name: 'Create admin account' })
+    fireEvent.click(submitButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Creating…/ })).toBeDisabled()
+    })
+    expect(screen.getByRole('button', { name: /Creating…/ })).toHaveAttribute('aria-busy', 'true')
+  })
 })

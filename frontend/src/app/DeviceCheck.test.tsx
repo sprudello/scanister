@@ -48,8 +48,27 @@ function stubMediaDevices(track: MockTrack): void {
 }
 
 describe('DeviceCheck', () => {
+  let assignSpy: ReturnType<typeof vi.fn>
+  let originalVisibilityState: DocumentVisibilityState
+
   beforeEach(() => {
     vi.clearAllMocks()
+
+    // Stub window.location.assign so navigation does not leave jsdom.
+    assignSpy = vi.fn()
+    Object.defineProperty(window, 'location', {
+      writable: true,
+      configurable: true,
+      value: { ...window.location, assign: assignSpy },
+    })
+
+    // Reset visibility state to visible before each test.
+    originalVisibilityState = document.visibilityState
+    Object.defineProperty(document, 'visibilityState', {
+      writable: true,
+      configurable: true,
+      value: 'visible',
+    })
 
     vi.mocked(deviceDetect.isStandalone).mockReturnValue(true)
     vi.mocked(webauthn.isPasskeySupported).mockReturnValue(true)
@@ -66,6 +85,16 @@ describe('DeviceCheck', () => {
 
     // Remove native BarcodeDetector by default (expected on iOS).
     delete (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    // Restore original visibility state so later tests are not affected.
+    Object.defineProperty(document, 'visibilityState', {
+      writable: true,
+      configurable: true,
+      value: originalVisibilityState,
+    })
   })
 
   it('renders the heading and back button', () => {
@@ -238,6 +267,84 @@ describe('DeviceCheck', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not check the camera.')
   })
 
+  it('stops tracks on unmount while getUserMedia is pending', async () => {
+    const track: MockTrack = {
+      stop: vi.fn(),
+      getCapabilities: vi.fn().mockReturnValue({ torch: true }),
+    }
+    let resolveStream!: (stream: MediaStream) => void
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: {
+        getUserMedia: vi.fn().mockReturnValue(
+          new Promise<MediaStream>((resolve) => {
+            resolveStream = resolve
+          }),
+        ),
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    const { unmount } = render(<DeviceCheck />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check camera and torch' }))
+
+    // Unmount while getUserMedia is still pending.
+    unmount()
+
+    // Resolve the stream after unmount; it must be stopped exactly once.
+    resolveStream({
+      getVideoTracks: () => [track],
+      getTracks: () => [track],
+    } as unknown as MediaStream)
+
+    await waitFor(() => {
+      expect(track.stop).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('does not use the camera when visibility becomes hidden while getUserMedia is pending', async () => {
+    const track: MockTrack = {
+      stop: vi.fn(),
+      getCapabilities: vi.fn().mockReturnValue({ torch: true }),
+    }
+    let resolveStream!: (stream: MediaStream) => void
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: {
+        getUserMedia: vi.fn().mockReturnValue(
+          new Promise<MediaStream>((resolve) => {
+            resolveStream = resolve
+          }),
+        ),
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<DeviceCheck />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check camera and torch' }))
+
+    // Page becomes hidden while getUserMedia is still pending.
+    Object.defineProperty(document, 'visibilityState', {
+      writable: true,
+      configurable: true,
+      value: 'hidden',
+    })
+    fireEvent(document, new Event('visibilitychange'))
+
+    // Resolve the stream after going hidden; it must be stopped exactly once.
+    resolveStream({
+      getVideoTracks: () => [track],
+      getTracks: () => [track],
+    } as unknown as MediaStream)
+
+    await waitFor(() => {
+      expect(track.stop).toHaveBeenCalledTimes(1)
+    })
+    // The check must not report a torch result while hidden.
+    expect(screen.queryByText('Torch available')).not.toBeInTheDocument()
+    expect(screen.queryByText('Torch not available (control hidden)')).not.toBeInTheDocument()
+  })
+
   it('enables push notifications on tap', async () => {
     render(<DeviceCheck />)
 
@@ -260,6 +367,18 @@ describe('DeviceCheck', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Notifications were not allowed.')
   })
 
+  it('maps network errors to a friendly message when enabling push fails', async () => {
+    vi.mocked(pushClient.enablePushNotifications).mockRejectedValue(new Error('Load failed'))
+    render(<DeviceCheck />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable notifications' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).not.toHaveTextContent('Load failed')
+    // The friendly offline message should be shown instead.
+    expect(alert).toBeInTheDocument()
+  })
+
   it('sends a test notification and shows delivered/failed counts', async () => {
     render(<DeviceCheck />)
 
@@ -280,6 +399,18 @@ describe('DeviceCheck', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('No subscriptions')
   })
 
+  it('maps network errors to a friendly message when the test push fails', async () => {
+    vi.mocked(pushClient.sendTestPush).mockRejectedValue(new Error('Load failed'))
+    render(<DeviceCheck />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send test notification' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).not.toHaveTextContent('Load failed')
+    // The friendly offline message should be shown instead.
+    expect(alert).toBeInTheDocument()
+  })
+
   it('shows push support status and disables actions when unsupported', () => {
     vi.mocked(pushClient.pushSupported).mockReturnValue(false)
     render(<DeviceCheck />)
@@ -288,5 +419,11 @@ describe('DeviceCheck', () => {
     expect(screen.getByText('No')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Enable notifications' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send test notification' })).toBeDisabled()
+  })
+
+  it('navigates to the scan test page when the button is clicked', () => {
+    render(<DeviceCheck />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open live scanner test' }))
+    expect(assignSpy).toHaveBeenCalledWith('/device-check/scan')
   })
 })

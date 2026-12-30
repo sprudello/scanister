@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { en } from '../i18n/en'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
+import { isInAppBrowser } from '../lib/deviceDetect'
 
 type Props = {
   inviteUrl?: string
@@ -9,31 +10,13 @@ type Props = {
   onDismiss?: () => void
 }
 
-const screenshots = [
-  {
-    file: 'safari-add-to-home.png',
-    caption: en.installGuide.screenshotSafariAddToHome,
-  },
-  {
-    file: 'invite-code-copy.png',
-    caption: en.installGuide.screenshotInviteCodeCopy,
-  },
-  {
-    file: 'passkey-registration.png',
-    caption: en.installGuide.screenshotPasskeyRegistration,
-  },
-  {
-    file: 'push-permission.png',
-    caption: en.installGuide.screenshotPushPermission,
-  },
-] as const
-
 export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props) {
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
 
   const valueToCopy = inviteUrl ?? inviteCode
   const hasValue = Boolean(valueToCopy)
+  const inAppBrowser = isInAppBrowser()
 
   const handleCopy = async () => {
     if (!valueToCopy) return
@@ -52,6 +35,15 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
       <header>
         <h1 className="text-2xl font-bold text-accent">{en.installGuide.title}</h1>
       </header>
+
+      {inAppBrowser && (
+        <Card className="flex flex-col gap-3 border-yellow-500/50 bg-yellow-500/10">
+          <div role="alert">
+            <p className="font-bold text-yellow-200">{en.installGuide.inAppBrowserTitle}</p>
+            <p className="text-sm text-yellow-200">{en.installGuide.inAppBrowserMessage}</p>
+          </div>
+        </Card>
+      )}
 
       <Card className="flex flex-col gap-3">
         <p>{en.installGuide.message}</p>
@@ -99,24 +91,6 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
           {copyError && <p className="text-sm text-red-400">{copyError}</p>}
         </Card>
       )}
-
-      <Card className="flex flex-col gap-3">
-        <h2 className="m-0 text-lg font-bold">{en.installGuide.screenshotsTitle}</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {screenshots.map((shot) => (
-            <figure key={shot.file} className="m-0 flex flex-col gap-2">
-              <img
-                src={`/docs/images/install/${shot.file}`}
-                alt={`${shot.caption} — ${en.installGuide.placeholderNotice}`}
-                loading="lazy"
-                className="w-full rounded-lg border border-white/10 bg-card"
-              />
-              <figcaption className="text-sm font-bold">{shot.caption}</figcaption>
-              <p className="text-xs text-text-muted">{en.installGuide.placeholderNotice}</p>
-            </figure>
-          ))}
-        </div>
-      </Card>
 
       <div className="flex flex-col gap-2">
         <a

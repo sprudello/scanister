@@ -20,6 +20,7 @@ describe('RecoveryComplete', () => {
 
   afterEach(() => {
     Reflect.deleteProperty(window, 'PublicKeyCredential')
+    vi.unstubAllGlobals()
   })
 
   it('shows loading state initially', () => {
@@ -317,6 +318,81 @@ describe('RecoveryComplete', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+  })
+
+  it('shows friendly offline message when recovery fetch fails with network error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+    )
+
+    render(<RecoveryComplete token="test-token" onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'You appear to be offline. Check your connection and try again.',
+      )
+    })
+  })
+
+  it('shows friendly offline message when register fails with network error', async () => {
+    const mockFetch = vi.fn()
+    let callCount = 0
+
+    mockFetch.mockImplementation(() => {
+      callCount++
+      if (callCount === 1) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              valid: true,
+              displayName: 'Test User',
+              expiresAt: '2025-12-31T23:59:59Z',
+              publicKey: {
+                challenge: 'dGVzdA',
+                rp: { name: 'Scanister' },
+                user: { id: 'dXNlcg', name: 'testuser', displayName: 'Test User' },
+                pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      } else {
+        return Promise.reject(new TypeError('Load failed'))
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    const mockCredential = {
+      id: 'cred-123',
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      type: 'public-key' as PublicKeyCredentialType,
+      response: {
+        clientDataJSON: new Uint8Array([99, 108, 105]).buffer,
+        attestationObject: new Uint8Array([97, 116, 116]).buffer,
+        getTransports: () => ['internal'],
+      },
+      getClientExtensionResults: () => ({}),
+    } as unknown as PublicKeyCredential
+
+    vi.mocked(navigator.credentials.create).mockResolvedValue(mockCredential)
+
+    render(<RecoveryComplete token="valid-token" onAuthenticated={mockOnAuthenticated} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Register new passkey' })).toBeInTheDocument()
+    })
+
+    const registerButton = screen.getByRole('button', { name: 'Register new passkey' })
+    fireEvent.click(registerButton)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'You appear to be offline. Check your connection and try again.',
+      )
     })
   })
 })

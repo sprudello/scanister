@@ -1,7 +1,14 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import type { ReactNode } from 'react'
 import { getAuthStatus, logout } from './auth/webauthn'
 import type { AuthUser } from './auth/webauthn'
+import {
+  UNAUTHORIZED_EVENT,
+  clearCachedUser,
+  loadCachedUser,
+  saveCachedUser,
+} from './auth/authCache'
+import { isNetworkError, userFacingError } from './lib/errors'
 import AuthScreen from './auth/AuthScreen'
 import AdminUsers from './app/AdminUsers'
 import BottomNav from './app/BottomNav'
@@ -10,11 +17,13 @@ import DeviceCheck from './app/DeviceCheck'
 import InstallGuide from './app/InstallGuide'
 import Onboarding from './app/Onboarding'
 import RecoveryComplete from './app/RecoveryComplete'
+import ScannerTestPage from './app/ScannerTestPage'
 import PasskeyList from './components/settings/PasskeyList'
 import Button from './components/ui/Button'
 import Card from './components/ui/Card'
 import ErrorState from './components/ui/ErrorState'
 import LoadingState from './components/ui/LoadingState'
+import OfflineBanner from './components/ui/OfflineBanner'
 import UpdateBanner from './components/ui/UpdateBanner'
 import { onServiceWorkerUpdate } from './pwa/registerServiceWorker'
 import { initInstallPrompt, onInstallPromptChange, promptInstall } from './pwa/installPrompt'
@@ -95,6 +104,7 @@ export default function App() {
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [installPromptAvailable, setInstallPromptAvailable] = useState(false)
+  const [offline, setOffline] = useState(false)
 
   // Determine initial path once for routing (invite/recovery flows)
   const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/'
@@ -116,17 +126,93 @@ export default function App() {
     }
   }, [])
 
+  // Listen for online/offline events and unauthorized event.
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const status = await getAuthStatus()
+      if (status.authenticated && status.user) {
+        saveCachedUser(status.user)
+        setUser(status.user)
+        setOffline(false)
+        setStatusError(null)
+      } else {
+        clearCachedUser()
+        setUser(null)
+        setOffline(false)
+        setStatusError(null)
+      }
+    } catch (err: unknown) {
+      if (isNetworkError(err)) {
+        const cached = loadCachedUser()
+        if (cached) {
+          setUser(cached)
+          setOffline(true)
+          setStatusError(null)
+        } else {
+          setStatusError(userFacingError(err, en.auth.errors.statusFailed))
+        }
+      } else {
+        setStatusError(userFacingError(err, en.auth.errors.statusFailed))
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setOffline(false)
+      void refreshAuthStatus()
+    }
+    const handleOffline = () => {
+      setOffline(true)
+    }
+    const handleUnauthorized = () => {
+      clearCachedUser()
+      setUser(null)
+      setOffline(false)
+      setStatusError(null)
+      setShowOnboarding(false)
+      setTab('scan')
+    }
+
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
+
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
+    }
+  }, [refreshAuthStatus])
+
   const requestStatus = () => {
     return getAuthStatus()
       .then((status) => {
         if (status.authenticated && status.user) {
+          saveCachedUser(status.user)
           setUser(status.user)
+          setOffline(false)
+          setStatusError(null)
         } else {
+          clearCachedUser()
           setUser(null)
+          setOffline(false)
+          setStatusError(null)
         }
       })
       .catch((err: unknown) => {
-        setStatusError(err instanceof Error ? err.message : en.common.errorTitle)
+        if (isNetworkError(err)) {
+          const cached = loadCachedUser()
+          if (cached) {
+            setUser(cached)
+            setOffline(true)
+            setStatusError(null)
+          } else {
+            setStatusError(userFacingError(err, en.auth.errors.statusFailed))
+          }
+        } else {
+          setStatusError(userFacingError(err, en.auth.errors.statusFailed))
+        }
       })
   }
 
@@ -136,14 +222,30 @@ export default function App() {
       .then((status) => {
         if (cancelled) return
         if (status.authenticated && status.user) {
+          saveCachedUser(status.user)
           setUser(status.user)
+          setOffline(false)
+          setStatusError(null)
         } else {
+          clearCachedUser()
           setUser(null)
+          setOffline(false)
+          setStatusError(null)
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setStatusError(err instanceof Error ? err.message : en.common.errorTitle)
+        if (cancelled) return
+        if (isNetworkError(err)) {
+          const cached = loadCachedUser()
+          if (cached) {
+            setUser(cached)
+            setOffline(true)
+            setStatusError(null)
+          } else {
+            setStatusError(userFacingError(err, en.auth.errors.statusFailed))
+          }
+        } else {
+          setStatusError(userFacingError(err, en.auth.errors.statusFailed))
         }
       })
       .finally(() => {
@@ -169,7 +271,9 @@ export default function App() {
   }
 
   const handleAuthenticated = (authUser: AuthUser) => {
+    saveCachedUser(authUser)
     setUser(authUser)
+    setOffline(false)
   }
 
   // Handler for invite/recovery routes that resets path and sets user
@@ -177,7 +281,9 @@ export default function App() {
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/')
     }
+    saveCachedUser(authUser)
     setUser(authUser)
+    setOffline(false)
   }
 
   const handleLogout = async () => {
@@ -187,9 +293,19 @@ export default function App() {
       // Log error but still reset state
       console.error('Logout failed:', err)
     } finally {
+      clearCachedUser()
       setUser(null)
+      setOffline(false)
       setTab('scan')
     }
+  }
+
+  const handleNavigate = (next: NavTab) => {
+    if (next === 'scan') {
+      window.location.assign('/device-check/scan')
+      return
+    }
+    setTab(next)
   }
 
   // Route-based rendering for /invite/{token} and /recover/{token}
@@ -198,6 +314,7 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
         <Onboarding initialInviteToken={token} onAuthenticated={handleRouteAuthenticated} />
       </div>
     )
@@ -208,7 +325,22 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
         <RecoveryComplete token={token} onAuthenticated={handleRouteAuthenticated} />
+      </div>
+    )
+  }
+
+  // Scanner test route: full-screen live camera (reachable from the Scan button).
+  // The offline hint is rendered inside ScannerTestPage's bottom panel, not here.
+  if (
+    initialPath === '/device-check/scan' ||
+    initialPath.startsWith('/settings/device-check/scan')
+  ) {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <ScannerTestPage offline={offline} />
       </div>
     )
   }
@@ -218,6 +350,7 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
         <DeviceCheck />
       </div>
     )
@@ -228,6 +361,7 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
         <InstallGuide onDismiss={() => window.location.assign('/')} />
       </div>
     )
@@ -261,6 +395,7 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
         {showOnboarding ? (
           <Onboarding
             onAuthenticated={handleAuthenticated}
@@ -282,6 +417,7 @@ export default function App() {
       return (
         <div className="min-h-dvh bg-canvas text-text">
           {updateAvailable && <UpdateBanner />}
+          <OfflineBanner forcedOffline={offline} />
           <main className="shell">
             <ErrorState message={en.admin.errors.adminRequired} />
           </main>
@@ -291,13 +427,22 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
         <AdminUsers />
       </div>
     )
   }
 
   const tabContent: Record<NavTab, ReactNode> = {
-    scan: <Placeholder title={en.nav.scan} message={en.shell.scanEmpty} />,
+    scan: (
+      <Card className="flex flex-col gap-2">
+        <h2 className="m-0 text-xl font-bold">{en.shell.scanTestTitle}</h2>
+        <p className="text-text-muted">{en.shell.scanTestMessage}</p>
+        <Button onClick={() => window.location.assign('/device-check/scan')}>
+          {en.shell.openScanTest}
+        </Button>
+      </Card>
+    ),
     catalogue: <Placeholder title={en.nav.catalogue} message={en.shell.catalogueEmpty} />,
     feed: <Placeholder title={en.nav.feed} message={en.shell.feedEmpty} />,
     me: (
@@ -337,6 +482,7 @@ export default function App() {
   return (
     <div className="min-h-dvh bg-canvas text-text">
       {updateAvailable && <UpdateBanner />}
+      <OfflineBanner forcedOffline={offline} />
       <header className="mx-auto flex max-w-[480px] items-center justify-between px-6 pt-[calc(16px+env(safe-area-inset-top))]">
         <div>
           <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
@@ -347,7 +493,7 @@ export default function App() {
       <main className="shell pt-4">
         <section aria-label={en.nav[tab]}>{tabContent[tab]}</section>
       </main>
-      <BottomNav active={tab} onNavigate={setTab} />
+      <BottomNav active={tab} onNavigate={handleNavigate} />
     </div>
   )
 }

@@ -90,15 +90,7 @@ Scanister is an installable PWA for iOS home screen (Safari 16.4+). On HTTPS dep
 accepting invites. Push notifications work only in the installed app. See
 [`docs/device-testing.md`](docs/device-testing.md) for detailed testing instructions.
 
-The in-app install guide (accessible from **Me → Install guide** after sign-in) shows step-by-step
-instructions with screenshots:
-
-- [Safari Add to Home Screen](docs/images/install/safari-add-to-home.png)
-- [Copy invite code](docs/images/install/invite-code-copy.png)
-- [Passkey registration](docs/images/install/passkey-registration.png)
-- [Push notification permission](docs/images/install/push-permission.png)
-
-**Note:** These screenshots are placeholders until real iPhone testing is completed. See
+The in-app install guide (accessible from **Me → Install guide** after sign-in) shows step-by-step instructions. It currently hides placeholder screenshots until real iPhone captures are available; see
 [`docs/device-testing.md`](docs/device-testing.md#capturing-install-screenshots-for-docsimagesinstall)
 for the checklist to capture real screenshots on a physical device.
 

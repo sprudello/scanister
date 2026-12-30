@@ -3,6 +3,7 @@ import { listPasskeys, addPasskey, renamePasskey, deletePasskey } from '../../au
 import type { PasskeySummary } from '../../auth/webauthn'
 import { formatDate } from '../../lib/formatDate'
 import { en } from '../../i18n/en'
+import { userFacingError } from '../../lib/errors'
 import Button from '../ui/Button'
 import Card from '../ui/Card'
 import ErrorState from '../ui/ErrorState'
@@ -12,6 +13,7 @@ export default function PasskeyList() {
   const [passkeys, setPasskeys] = useState<PasskeySummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [errorPlacement, setErrorPlacement] = useState<'list' | 'add' | 'item'>('list')
   const [busy, setBusy] = useState(false)
   const [newLabel, setNewLabel] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -26,7 +28,8 @@ export default function PasskeyList() {
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : en.passkeys.errors.loadFailed)
+          setError(userFacingError(err, en.passkeys.errors.loadFailed))
+          setErrorPlacement('list')
         }
       })
       .finally(() => {
@@ -44,7 +47,8 @@ export default function PasskeyList() {
       const data = await listPasskeys()
       setPasskeys(data)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.passkeys.errors.loadFailed)
+      setError(userFacingError(err, en.passkeys.errors.loadFailed))
+      setErrorPlacement('list')
     } finally {
       setLoading(false)
     }
@@ -59,7 +63,8 @@ export default function PasskeyList() {
       setNewLabel('')
       await reloadPasskeys()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.passkeys.errors.addFailed)
+      setError(userFacingError(err, en.passkeys.errors.addFailed))
+      setErrorPlacement('add')
     } finally {
       setBusy(false)
     }
@@ -74,7 +79,8 @@ export default function PasskeyList() {
       setRenameLabel('')
       await reloadPasskeys()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.passkeys.errors.renameFailed)
+      setError(userFacingError(err, en.passkeys.errors.renameFailed))
+      setErrorPlacement('item')
     } finally {
       setBusy(false)
     }
@@ -88,13 +94,14 @@ export default function PasskeyList() {
       setPendingDeleteId(null)
       await reloadPasskeys()
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : en.passkeys.errors.deleteFailed
+      const message = userFacingError(err, en.passkeys.errors.deleteFailed)
       // Server rejects deleting the last passkey (e.g. 409 "Cannot delete your only passkey").
       if (/only passkey/i.test(message)) {
         setError(en.passkeys.errors.lastPasskey)
       } else {
         setError(message)
       }
+      setErrorPlacement('item')
     } finally {
       setBusy(false)
     }
@@ -117,8 +124,6 @@ export default function PasskeyList() {
   return (
     <section className="flex flex-col gap-4">
       <h2 className="m-0 text-xl font-bold">{en.passkeys.title}</h2>
-
-      {error && <ErrorState message={error} />}
 
       {passkeys.length === 0 ? (
         <p className="text-text-muted">{en.passkeys.empty}</p>
@@ -144,7 +149,8 @@ export default function PasskeyList() {
                       <div className="flex gap-2">
                         <Button
                           onClick={() => handleRename(pk.id)}
-                          disabled={busy || !renameLabel.trim()}
+                          loading={busy && renamingId === pk.id}
+                          disabled={!renameLabel.trim()}
                         >
                           {en.passkeys.save}
                         </Button>
@@ -176,7 +182,7 @@ export default function PasskeyList() {
                             <Button
                               className="bg-red-600 text-white hover:bg-red-700"
                               onClick={() => handleDelete(pk.id)}
-                              disabled={busy}
+                              loading={busy && pendingDeleteId === pk.id}
                             >
                               {en.passkeys.confirmDelete}
                             </Button>
@@ -204,6 +210,7 @@ export default function PasskeyList() {
               </li>
             ))}
           </ul>
+          {error && errorPlacement === 'item' && <ErrorState message={error} />}
         </>
       )}
 
@@ -220,10 +227,11 @@ export default function PasskeyList() {
             className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
           />
         </label>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" loading={busy}>
           {busy ? en.passkeys.adding : en.passkeys.addButton}
         </Button>
       </form>
+      {error && errorPlacement !== 'item' && <ErrorState message={error} />}
     </section>
   )
 }

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import type { AuthUser } from '../auth/webauthn'
 import { decodeCreationOptions, credentialToJson, isPasskeySupported } from '../auth/webauthn'
 import { en } from '../i18n/en'
+import { userFacingError } from '../lib/errors'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
@@ -45,7 +46,7 @@ export default function RecoveryComplete({ token, onAuthenticated }: Props) {
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : en.recovery.errors.loadFailed)
+          setError(userFacingError(err, en.recovery.errors.loadFailed))
           setLoading(false)
         }
       })
@@ -103,7 +104,7 @@ export default function RecoveryComplete({ token, onAuthenticated }: Props) {
         onAuthenticated(result.user)
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.recovery.errors.registerFailed)
+      setError(userFacingError(err, en.recovery.errors.registerFailed))
     } finally {
       setBusy(false)
     }
@@ -151,10 +152,10 @@ export default function RecoveryComplete({ token, onAuthenticated }: Props) {
           {en.recovery.displayNamePrefix} <strong>{recoveryData.displayName}</strong>
         </p>
         <p>{en.recovery.prompt}</p>
-        {error && <ErrorState message={error} />}
-        <Button onClick={handleRegister} disabled={busy}>
+        <Button onClick={handleRegister} loading={busy}>
           {busy ? en.recovery.registering : en.recovery.registerButton}
         </Button>
+        {error && <ErrorState message={error} />}
       </Card>
     </main>
   )

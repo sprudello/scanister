@@ -39,35 +39,58 @@ _____________________________________________________________________
 
 ### 2. Device check page
 
-Open the device check page (e.g. `/settings/device-check` or similar) and verify:
+Open the device check page: tap **Me → Device check**, or go directly to `/device-check` (also available at `/settings/device-check`). The page includes a **Live scanner test** card with an **Open live scanner test** button that opens `/device-check/scan`. Verify:
 
 - [ ] **Standalone:** reports "yes" (app is running in standalone mode, not Safari).
 - [ ] **Camera permission:** granted or prompt shown.
 - [ ] **BarcodeDetector:** reports "missing" (iOS Safari does not support native BarcodeDetector API; app uses ZXing WASM instead).
 - [ ] **WASM scanner loaded:** reports "loaded from own origin" (ZXing WASM is served locally, not from CDN).
-- [ ] **Torch control:** shown or hidden based on device support.
+- [ ] **Torch control:** shown or hidden based on device support. After the torch check completes (success or error), the camera stream is stopped and the camera indicator turns off.
 - [ ] **Passkey available:** reports "yes" (WebAuthn is supported).
 - [ ] **Push subscription permission:** prompt shown after tap (not on first launch).
 - [ ] **Test notification received:** send a test push from settings; verify it arrives in the installed app and not in Safari.
+- [ ] **Live scanner test card:** visible with "Open live scanner test" button; tapping it opens `/device-check/scan`.
 
-**Expected result:** All checks pass or show expected behavior (e.g. BarcodeDetector missing is expected on iOS).
+**Expected result:** All checks pass or show expected behavior (e.g. BarcodeDetector missing is expected on iOS). Camera indicator turns off after torch check.
 
 **Notes:**  
 _____________________________________________________________________
 
 ### 3. Scanner test
 
-- [ ] **Scan a can EAN-13:** open scanner, scan a real can barcode; verify it detects the EAN and shows the correct product.
+The scanner is currently a clearly marked **TEST PAGE** (`TEST PAGE: Scanner test` badge) until the full scanner screen arrives in E1-S4. Open it from the central **Scan** tab/button (marked as test with a message that the full scanner screen arrives in E1-S4) or from Device check → **Live scanner test** card → **Open live scanner test**. Both routes `/device-check/scan` and `/settings/device-check/scan` serve the same page.
+
+- [ ] **Test badge:** verify the page shows a clearly visible `TEST PAGE: Scanner test` badge, a description/hint, and a "Back to device check" button.
+- [ ] **Live preview:** full-screen camera preview starts; last detected EAN is shown on the page.
+- [ ] **Scan a can EAN-13:** scan a real can barcode; verify it detects the EAN and shows the correct product.
+- [ ] **Scan EAN-8 / UPC:** scan an EAN-8 or UPC barcode if available; verify detection works.
 - [ ] **Manual EAN entry:** type an EAN manually; verify it looks up the product correctly.
 - [ ] **Torch toggle:** if torch control is shown, toggle it on/off; verify it works.
-- [ ] **Offline scanner:** turn on airplane mode (or make server unreachable), open scanner; verify it still loads and works (WASM and scanner assets are precached).
+- [ ] **Camera indicator off after leaving/background:** leave the scanner page (Back button) and switch the app to background; verify the camera tracks are stopped and the camera indicator turns off.
+- [ ] **Offline scan test page:** turn on airplane mode (or make server unreachable), reopen the installed app, open the Scan tab or Device check → live scanner test; verify the test page still loads (service worker shell) and the offline hint is shown.
 
-**Expected result:** Scanner works online and offline, manual entry works, torch toggles if supported.
+**Expected result:** Scanner works online and offline, manual entry works, torch toggles if supported, camera indicator turns off after leaving/background, offline scan test page accessible via service worker shell.
 
 **Notes:**  
 _____________________________________________________________________
 
-### 4. Push test
+### 4. Offline startup and cached user
+
+After one successful sign-in, the app caches the last known user in localStorage (`scanister.lastUser`). This allows the app to start offline without logging out or crashing. Verify:
+
+- [ ] **Sign in once:** complete a passkey login while online; verify the app works normally.
+- [ ] **Airplane mode:** turn on airplane mode (or make server unreachable).
+- [ ] **Reopen installed app:** close and reopen the installed app from home screen; verify it starts offline with the last signed-in user shown and an offline hint ("Offline — showing the last signed-in user. Server features need a connection."). No logout, no crash, no raw browser error (e.g. "Load failed" or "Failed to fetch").
+- [ ] **Scan test page opens offline:** tap Scan tab or Device check → live scanner test; verify the test page loads via service worker shell and shows the offline hint.
+- [ ] **Sign out clears cache:** turn off airplane mode, sign out; verify the cached user is cleared from localStorage.
+- [ ] **Server still requires valid session cookie:** even with cached user shown offline, server requests (e.g. `/api/admin/users`) return 401 when session cookie is invalid or missing; the app clears the cached user on a real 401/unauthorized event and redirects to login.
+
+**Expected result:** App starts offline with last signed-in user and offline hint, no logout/crash/raw error, scan test page accessible via service worker shell, sign out clears cache, server still rejects requests with 401 when session invalid.
+
+**Notes:**  
+_____________________________________________________________________
+
+### 5. Push test
 
 - [ ] **Enable test push in settings:** go to Settings → Notifications, enable a category (e.g. "Discoveries"), tap "Enable notifications", grant permission.
 - [ ] **Lock phone:** lock the iPhone screen.
@@ -80,7 +103,7 @@ _____________________________________________________________________
 **Notes:**  
 _____________________________________________________________________
 
-### 5. Install/passkey recovery (optional)
+### 6. Install/passkey recovery (optional)
 
 - [ ] **Generate recovery link:** as admin, generate a recovery link for a test user.
 - [ ] **Open recovery link:** open the recovery link in Safari or the installed app.
@@ -92,7 +115,7 @@ _____________________________________________________________________
 **Notes:**  
 _____________________________________________________________________
 
-### 6. Report form
+### 7. Report form
 
 Fill out the report form (or create a GitHub issue) with:
 
@@ -104,6 +127,21 @@ Fill out the report form (or create a GitHub issue) with:
 - **Whether torch available:** yes/no
 - **Whether push arrived:** yes/no
 - **Whether offline scanner loaded:** yes/no
+
+**Notes:**  
+_____________________________________________________________________
+
+### 8. Invite link in messenger in-app browser
+
+When an invite link is opened in a messenger in-app browser (WhatsApp, Instagram, Facebook, etc.), the app shows guidance to open it in Safari first. Verify:
+
+- [ ] **Open invite in WhatsApp/Instagram/Facebook/messenger:** tap the invite link from the message; verify the page loads in the in-app browser and shows prominent guidance: "Open this link in Safari first" with instructions (tap menu/Share → Open in Safari, then add to Home Screen).
+- [ ] **Placeholder screenshots hidden:** verify that placeholder install screenshots are not shown in the in-app InstallGuide until real screenshots exist.
+
+**Expected result:** In-app browser shows clear guidance to open in Safari first; placeholder screenshots are hidden from the InstallGuide.
+
+**Notes:**  
+_____________________________________________________________________
 
 ---
 
@@ -118,7 +156,7 @@ Capture the following screenshots and save them in `docs/images/install/`:
 
 Use the iPhone's built-in screenshot feature (Side button + Volume Up, or Home button + Side button depending on model). Crop screenshots to remove status bar if desired, but keep enough context to show the UI clearly.
 
-**Current status:** The files under `docs/images/install/` are **placeholders** (generated with Pillow showing "PLACEHOLDER" banners and replacement instructions). They must be replaced with real iPhone screenshots captured during device testing. See the checklist below for outstanding real-device verification tasks.
+**Current status:** The files under `docs/images/install/` are **placeholders** (generated with Pillow showing "PLACEHOLDER" banners and replacement instructions). They remain in the repository but are **hidden from the in-app InstallGuide** until real screenshots exist. The placeholder files must be replaced with real iPhone screenshots captured during device testing. See the checklist below for outstanding real-device verification tasks.
 
 ---
 
@@ -130,9 +168,71 @@ The following checks remain **OPEN** and have not been verified on a real iPhone
 - [ ] **Offline WASM loading:** turn on airplane mode, open scanner; verify it still loads and works (WASM and scanner assets are precached).
 - [ ] **Face ID/Touch ID passkey:** register a new passkey using biometric authentication; verify it works for login.
 - [ ] **Push notification delivery:** enable notifications in the installed app, lock phone, trigger an event; verify push arrives on lock screen and tapping opens the app.
+- [ ] **Offline startup behavior:** sign in once, turn on airplane mode, reopen installed app; verify last user + offline hint shown, no logout/crash/raw error, scan test page accessible via service worker shell (section 4 above).
+- [ ] **Camera indicator off after torch check and leaving scanner page:** verify camera tracks stop after torch check completes and when leaving the scanner page or backgrounding the app; camera indicator turns off.
+- [ ] **Safari-first guidance in messenger in-app browser:** open invite link from WhatsApp/Instagram/Facebook/messenger; verify prominent "Open this link in Safari first" guidance shown (section 8 above).
 - [ ] **Real screenshots capture:** replace all placeholder files under `docs/images/install/` with real iPhone screenshots as described above.
 
-**Never claim these checks passed without actual device testing.** Report results in the report form (section 6) or create a GitHub issue with iOS version, iPhone model, and detailed observations.
+**Never claim these checks passed without actual device testing.** Report results in the report form (section 7) or create a GitHub issue with iOS version, iPhone model, and detailed observations.
+
+---
+
+## Results
+
+### Real iPhone test (iPhone 15 Pro Max, iOS 26) — PASSED items
+
+The following was tested on a real iPhone 15 Pro Max running iOS 26 with the installed PWA:
+
+- ✅ **Install:** app installs correctly from Safari via Share → Add to Home Screen.
+- ✅ **Invite flow:** invite accepted in installed app, passkey created and login works.
+- ✅ **Passkey sign-in:** Face ID/Touch ID authentication works for login.
+- ✅ **Push permission/setup:** push notification permission granted, subscription set up.
+- ✅ **Camera permission:** camera access granted when scanner opened.
+- ✅ **WASM loaded from own origin:** ZXing WASM served locally, not from CDN.
+- ✅ **Torch detected:** torch control shown (device supports torch).
+
+**Not tested or failed earlier (now fixed with test page):** barcode scanning and torch toggle were not testable because no scanner page was reachable before the E0-S10/E0-S11 fixes added the `/device-check/scan` test page. The following still need re-testing on a real iPhone:
+
+- ⏳ **Barcode scanning:** scan EAN-13/EAN-8/UPC using the new test page (section 3 above).
+- ⏳ **Torch toggle:** verify torch toggles on/off correctly using the new test page.
+- ⏳ **Offline startup behavior:** sign in once, airplane mode, reopen app; verify last user + offline hint shown, no logout/crash/raw error, scan test page accessible (section 4 above).
+- ⏳ **Camera indicator off:** verify camera tracks stop after torch check and when leaving scanner page or backgrounding the app.
+- ⏳ **Safari-first guidance in messenger in-app browser:** open invite link from WhatsApp/Instagram/Facebook/messenger; verify prominent "Open this link in Safari first" guidance shown (section 8 above).
+- ⏳ **Real install screenshots:** replace placeholder files under `docs/images/install/` with real iPhone captures.
+
+### Automated browser verification (headless Chromium and WebKit) — E0-S10/E0-S11
+
+Automated tests were run in headless browsers (Chromium and WebKit via Playwright) at 390x844 phone viewport, serving the production build from the app container. These are **not real iPhone tests**; they verify behavior in a browser environment with virtual/fake authenticators and cameras.
+
+**Chromium results (CDP virtual passkey + fake camera):**
+
+- ✅ Admin setup completed.
+- ✅ Central Scan opens test page with live `<video>` preview and TEST PAGE badge.
+- ✅ Background/visibility hidden stops camera tracks.
+- ✅ Device check headings shown; "Open live scanner test" button works.
+- ✅ Torch check stops stream after checking.
+- ✅ Service worker shell loaded.
+- ✅ Offline reload restores last user Alice + offline hint without raw `Load failed` or error message.
+- ✅ Me shows Alice (cached user restored).
+- ✅ Offline central Scan opens scan test page with offline hint.
+- ✅ Back online clears offline hint.
+- ✅ Clearing session cookie gives `/api/admin/users` 401 and clears cached user → passkey login required.
+- ✅ Offline logout clears cached user.
+- ✅ WhatsApp in-app browser `/invite/...` shows Safari-first guidance and 0 `<img>` tags (no placeholder notice).
+
+**WebKit results (Playwright WebKitGTK/WPE container with software ECDSA P-256 passkey authenticator shim, server-verified):**
+
+- ✅ Admin setup/sign-in completed using a real software authenticator that produces real WebAuthn attestation/assertion verified by the backend.
+- ✅ Service worker controls shell loaded.
+- ✅ Offline reload restores cached user (WebKitAdmin) + offline hint.
+- ✅ Me shows user (cached user restored).
+- ✅ Offline central Scan opens scan test page with offline hint.
+- ✅ Back online clears offline hint.
+- ✅ Server returns 401 without valid session cookie.
+- ✅ Cached user cleared on server 401.
+- ✅ Passkey login works after cache cleared.
+
+**Note:** Playwright WebKit has no CDP WebAuthn virtual authenticator; the test injected a software authenticator that produces real WebAuthn attestation/assertion verified by the backend. Screenshots from these automated tests are saved in `/tmp/opencode/e0s10s11-browser-shots/` (not committed to repo).
 
 ---
 

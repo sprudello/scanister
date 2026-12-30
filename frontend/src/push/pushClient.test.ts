@@ -6,6 +6,8 @@ import {
   disablePushNotifications,
   sendTestPush,
 } from './pushClient'
+import { NetworkError } from '../lib/errors'
+import { UNAUTHORIZED_EVENT, CACHED_USER_KEY, saveCachedUser } from '../auth/authCache'
 
 type MockSubscription = {
   endpoint: string
@@ -369,5 +371,76 @@ describe('sendTestPush', () => {
     )
 
     await expect(sendTestPush()).rejects.toThrow('No subscriptions')
+  })
+})
+
+describe('pushClient network and auth errors', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('throws NetworkError on network TypeError', async () => {
+    const mockFetch = vi.fn().mockRejectedValue(new TypeError('Load failed'))
+    vi.stubGlobal('fetch', mockFetch)
+
+    await expect(getVapidPublicKey()).rejects.toThrow(NetworkError)
+  })
+
+  it('dispatches unauthorized event and clears cache on 401 UNAUTHENTICATED', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(
+          { error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } },
+          401,
+        ),
+      )
+    vi.stubGlobal('fetch', mockFetch)
+
+    // Seed the cache so we can verify it is cleared by notifyUnauthorized.
+    saveCachedUser({ id: '1', displayName: 'Alice', role: 'ADMIN' })
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).not.toBeNull()
+
+    const unauthorizedHandler = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+
+    try {
+      await expect(getVapidPublicKey()).rejects.toThrow('Authentication required')
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+    }
+
+    expect(unauthorizedHandler).toHaveBeenCalled()
+    // notifyUnauthorized clears the cached user before dispatching the event.
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).toBeNull()
+  })
+
+  it('does not dispatch unauthorized event on 401 with a non-UNAUTHENTICATED code', async () => {
+    // A 401 that is not a session invalidation must not clear the cached user.
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(
+          { error: { code: 'CHALLENGE_INVALID', message: 'Passkey challenge invalid or expired' } },
+          401,
+        ),
+      )
+    vi.stubGlobal('fetch', mockFetch)
+
+    saveCachedUser({ id: '1', displayName: 'Alice', role: 'ADMIN' })
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).not.toBeNull()
+
+    const unauthorizedHandler = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+
+    try {
+      await expect(getVapidPublicKey()).rejects.toThrow('Passkey challenge invalid or expired')
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+    }
+
+    expect(unauthorizedHandler).not.toHaveBeenCalled()
+    // The cached user must survive a non-session 401.
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).not.toBeNull()
   })
 })

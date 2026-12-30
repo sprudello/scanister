@@ -138,6 +138,7 @@ describe('Scanner', () => {
     // Simulate visibility change to hidden
     Object.defineProperty(document, 'visibilityState', {
       writable: true,
+      configurable: true,
       value: 'hidden',
     })
     fireEvent(document, new Event('visibilitychange'))
@@ -145,6 +146,135 @@ describe('Scanner', () => {
     await waitFor(() => {
       expect(mockTrack.stop).toHaveBeenCalled()
     })
+  })
+
+  it('resets torch state when the page becomes hidden and back visible', async () => {
+    render(<Scanner active={true} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Toggle torch' })).toBeInTheDocument()
+    })
+
+    // Turn the torch on.
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle torch' }))
+    await waitFor(() => {
+      expect(mockTrack.applyConstraints).toHaveBeenCalledWith({
+        advanced: [{ torch: true }],
+      })
+    })
+    expect(screen.getByText('Torch on')).toBeInTheDocument()
+
+    // Go hidden: camera stops and torch state resets.
+    Object.defineProperty(document, 'visibilityState', {
+      writable: true,
+      configurable: true,
+      value: 'hidden',
+    })
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => {
+      expect(mockTrack.stop).toHaveBeenCalled()
+    })
+
+    // Come back visible: camera restarts fresh with the torch off.
+    Object.defineProperty(document, 'visibilityState', {
+      writable: true,
+      configurable: true,
+      value: 'visible',
+    })
+    fireEvent(document, new Event('visibilitychange'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Toggle torch' })).toBeInTheDocument()
+    })
+    // The button must show "Torch off", not the stale "Torch on".
+    expect(screen.queryByText('Torch on')).not.toBeInTheDocument()
+    expect(screen.getByText('Torch off')).toBeInTheDocument()
+  })
+
+  it('does not restart the camera when a new onDetected callback is passed', async () => {
+    const firstCallback = vi.fn()
+    const secondCallback = vi.fn()
+
+    // Mock detector to return a barcode so detection can be verified.
+    vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mockResolvedValue({
+      detect: vi.fn().mockResolvedValue([{ rawValue: '4001234567890', format: 'ean_13' }]),
+      source: 'wasm',
+    })
+
+    // Mock video element to have readyState >= 2 so the detection loop runs.
+    const mockVideo = document.createElement('video')
+    Object.defineProperty(mockVideo, 'readyState', {
+      writable: true,
+      configurable: true,
+      value: 4,
+    })
+    const originalCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      if (tagName === 'video') {
+        return mockVideo
+      }
+      return originalCreateElement(tagName)
+    })
+
+    const { rerender, unmount } = render(<Scanner active={true} onDetected={firstCallback} />)
+
+    await waitFor(() => {
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1)
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Toggle torch' })).toBeInTheDocument()
+    })
+
+    // Rerender with a new callback identity (e.g. parent state update).
+    rerender(<Scanner active={true} onDetected={secondCallback} />)
+
+    // The camera must not restart: no second getUserMedia, no track stop.
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(mockTrack.stop).not.toHaveBeenCalled()
+
+    // Detection still calls the latest callback (interval is 300ms).
+    await waitFor(
+      () => {
+        expect(secondCallback).toHaveBeenCalledWith('4001234567890')
+      },
+      { timeout: 1000 },
+    )
+    // The old callback must not be called anymore.
+    expect(firstCallback).not.toHaveBeenCalled()
+
+    unmount()
+    vi.restoreAllMocks()
+  })
+
+  it('stops tracks when the barcode detector fails to load', async () => {
+    vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mockRejectedValue(
+      new Error('wasm fetch failed'),
+    )
+
+    render(<Scanner active={true} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+
+    // The camera must be released even though the detector failed.
+    expect(mockTrack.stop).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(/Failed to start camera/)).toBeInTheDocument()
+  })
+
+  it('stops tracks on unmount while the barcode detector is still loading', async () => {
+    // Keep the detector load pending so the stream is live at unmount time.
+    vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mockReturnValue(new Promise(() => {}))
+
+    const { unmount } = render(<Scanner active={true} />)
+
+    await waitFor(() => {
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalled()
+    })
+
+    unmount()
+
+    expect(mockTrack.stop).toHaveBeenCalledTimes(1)
   })
 
   it('shows permission denied error when getUserMedia rejects with NotAllowedError', async () => {

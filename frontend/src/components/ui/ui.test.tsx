@@ -19,7 +19,7 @@ describe('Button', () => {
       </Button>,
     )
     const button = screen.getByRole('button', { name: 'Cancel' })
-    expect(button.className).toContain('bg-card')
+    expect(button.className).toContain('bg-canvas')
     expect(button).toBeDisabled()
     fireEvent.click(button)
   })
@@ -27,6 +27,36 @@ describe('Button', () => {
   it('renders primary variant with accent background', () => {
     render(<Button>Go</Button>)
     expect(screen.getByRole('button', { name: 'Go' }).className).toContain('bg-accent')
+  })
+
+  it('shows spinner and disables button when loading', () => {
+    render(<Button loading>Submit</Button>)
+    const button = screen.getByRole('button', { name: /Submit/ })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByTestId('button-spinner')).toBeInTheDocument()
+  })
+
+  it('does not show spinner when not loading', () => {
+    render(<Button>Submit</Button>)
+    const button = screen.getByRole('button', { name: 'Submit' })
+    expect(button).not.toBeDisabled()
+    expect(button).not.toHaveAttribute('aria-busy')
+    expect(screen.queryByTestId('button-spinner')).not.toBeInTheDocument()
+  })
+
+  it('renders secondary variant with visible border and background', () => {
+    render(<Button variant="secondary">Cancel</Button>)
+    const button = screen.getByRole('button', { name: 'Cancel' })
+    expect(button.className).toContain('bg-canvas')
+    expect(button.className).toContain('border-text/25')
+  })
+
+  it('renders ghost variant with visible outline', () => {
+    render(<Button variant="ghost">Skip</Button>)
+    const button = screen.getByRole('button', { name: 'Skip' })
+    expect(button.className).toContain('bg-transparent')
+    expect(button.className).toContain('border-text/15')
   })
 })
 

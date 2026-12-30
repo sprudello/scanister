@@ -1,3 +1,6 @@
+import { NetworkError } from '../lib/errors'
+import { notifyUnauthorized } from './authCache'
+
 export type AuthUser = {
   id: string
   displayName: string
@@ -191,15 +194,26 @@ export function isPasskeySupported(): boolean {
 }
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...options,
-    credentials: 'include',
-  })
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...options,
+      credentials: 'include',
+    })
+  } catch {
+    // Network failure (offline, DNS, etc.): surface a typed error so callers can react.
+    throw new NetworkError()
+  }
 
   if (!response.ok) {
     let errorMessage = `HTTP ${response.status}: ${response.statusText}`
     try {
       const errorData = (await response.json()) as { error?: { message?: string; code?: string } }
+      // Only an UNAUTHENTICATED session invalidation clears the cached user. Other 401s
+      // (e.g. REGISTRATION_FAILED, CHALLENGE_INVALID from passkey flows) must not log out.
+      if (response.status === 401 && errorData?.error?.code === 'UNAUTHENTICATED') {
+        notifyUnauthorized()
+      }
       if (errorData.error?.message) {
         errorMessage = errorData.error.message
       } else if (errorData.error?.code) {
@@ -352,15 +366,26 @@ export async function renamePasskey(id: string, label: string): Promise<void> {
  * Delete a passkey.
  */
 export async function deletePasskey(id: string): Promise<void> {
-  const response = await fetch(`/api/account/passkeys/${id}`, {
-    method: 'DELETE',
-    credentials: 'include',
-  })
+  let response: Response
+  try {
+    response = await fetch(`/api/account/passkeys/${id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    })
+  } catch {
+    // Network failure (offline, DNS, etc.): surface a typed error so callers can react.
+    throw new NetworkError()
+  }
 
   if (!response.ok) {
     let errorMessage = `HTTP ${response.status}: ${response.statusText}`
     try {
       const errorData = (await response.json()) as { error?: { message?: string; code?: string } }
+      // Only an UNAUTHENTICATED session invalidation clears the cached user. Other 401s
+      // (e.g. REGISTRATION_FAILED, CHALLENGE_INVALID from passkey flows) must not log out.
+      if (response.status === 401 && errorData?.error?.code === 'UNAUTHENTICATED') {
+        notifyUnauthorized()
+      }
       if (errorData.error?.message) {
         errorMessage = errorData.error.message
       } else if (errorData.error?.code) {

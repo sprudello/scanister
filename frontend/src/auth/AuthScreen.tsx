@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { getAuthStatus, setupAdmin, loginWithPasskey } from './webauthn'
 import type { AuthUser } from './webauthn'
 import { en } from '../i18n/en'
+import { userFacingError } from '../lib/errors'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
@@ -32,7 +33,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : en.auth.errors.statusFailed)
+          setError(userFacingError(err, en.auth.errors.statusFailed))
         }
       })
       .finally(() => {
@@ -55,7 +56,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
         onAuthenticated(status.user)
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.auth.errors.setupFailed)
+      setError(userFacingError(err, en.auth.errors.setupFailed))
     } finally {
       setBusy(false)
     }
@@ -72,7 +73,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
         onAuthenticated(status.user)
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : en.auth.errors.loginFailed)
+      setError(userFacingError(err, en.auth.errors.loginFailed))
     } finally {
       setBusy(false)
     }
@@ -96,7 +97,6 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
         </header>
         <Card className="flex flex-col gap-3">
           <p>{en.auth.setupPrompt}</p>
-          {error && <ErrorState message={error} />}
           <form onSubmit={handleSetup} className="flex flex-col gap-3">
             <label htmlFor="displayName" className="flex flex-col gap-1 text-sm">
               {en.auth.displayName}
@@ -110,10 +110,11 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
                 className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
               />
             </label>
-            <Button type="submit" disabled={busy || !displayName.trim()}>
+            <Button type="submit" loading={busy} disabled={!displayName.trim()}>
               {busy ? en.auth.creating : en.auth.setupButton}
             </Button>
           </form>
+          {error && <ErrorState message={error} />}
         </Card>
       </main>
     )
@@ -127,10 +128,10 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
       </header>
       <Card className="flex flex-col gap-3">
         <p>{en.auth.loginPrompt}</p>
-        {error && <ErrorState message={error} />}
-        <Button onClick={handleLogin} disabled={busy}>
+        <Button onClick={handleLogin} loading={busy}>
           {busy ? en.auth.loggingIn : en.auth.loginButton}
         </Button>
+        {error && <ErrorState message={error} />}
       </Card>
       {onInvite && (
         <Button variant="secondary" onClick={onInvite}>

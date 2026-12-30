@@ -1,15 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { en } from '../i18n/en'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
-import ErrorState from '../components/ui/ErrorState'
-import LoadingState from '../components/ui/LoadingState'
 import { isStandalone } from '../lib/deviceDetect'
 import { isPasskeySupported } from '../auth/webauthn'
 import { loadBarcodeDetector } from '../scanner/useBarcodeDetector'
 import type { DetectorHandle } from '../scanner/useBarcodeDetector'
 import { stopCameraStream } from '../scanner/Scanner'
 import { enablePushNotifications, pushSupported, sendTestPush } from '../push/pushClient'
+import { userFacingError } from '../lib/errors'
 
 type CameraPermissionState = 'granted' | 'denied' | 'prompt' | 'unknown'
 
@@ -52,9 +51,34 @@ export default function DeviceCheck() {
   // Push notification actions (only on button tap).
   const [pushBusy, setPushBusy] = useState(false)
   const [pushSubscribed, setPushSubscribed] = useState(false)
-  const [pushError, setPushError] = useState<string | null>(null)
+  const [enableError, setEnableError] = useState<string | null>(null)
   const [testBusy, setTestBusy] = useState(false)
   const [testResult, setTestResult] = useState<{ delivered: number; failed: number } | null>(null)
+  const [testError, setTestError] = useState<string | null>(null)
+
+  // Live camera stream used by the torch check; released on unmount/hidden.
+  const streamRef = useRef<MediaStream | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopCameraStream(streamRef.current)
+        streamRef.current = null
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      mountedRef.current = false
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      stopCameraStream(streamRef.current)
+      streamRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -123,6 +147,7 @@ export default function DeviceCheck() {
 
   const handleTorchCheck = async () => {
     setTorchChecking(true)
+    setTorchResult(null)
     setTorchError(null)
     let stream: MediaStream | null = null
     try {
@@ -130,29 +155,42 @@ export default function DeviceCheck() {
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       })
+      if (!mountedRef.current || document.visibilityState === 'hidden') {
+        // Unmounted or page hidden while getUserMedia was pending: do not use the
+        // camera. The finally block below stops the stream exactly once.
+        return
+      }
+      streamRef.current = stream
       const track = stream.getVideoTracks()[0]
       const caps = track?.getCapabilities?.() as { torch?: boolean } | undefined
       setTorchResult({ available: Boolean(caps?.torch) })
     } catch {
-      setTorchError(en.deviceCheck.torchError)
+      if (mountedRef.current) {
+        setTorchError(en.deviceCheck.torchError)
+      }
     } finally {
       stopCameraStream(stream)
-      setTorchChecking(false)
+      if (streamRef.current === stream) {
+        streamRef.current = null
+      }
+      if (mountedRef.current) {
+        setTorchChecking(false)
+      }
     }
   }
 
   const handleEnablePush = async () => {
     setPushBusy(true)
-    setPushError(null)
+    setEnableError(null)
     try {
       const result = await enablePushNotifications()
       if (result.subscribed) {
         setPushSubscribed(true)
       } else if (result.message) {
-        setPushError(result.message)
+        setEnableError(result.message)
       }
     } catch (err: unknown) {
-      setPushError(err instanceof Error ? err.message : en.common.errorTitle)
+      setEnableError(userFacingError(err, en.common.errorTitle))
     } finally {
       setPushBusy(false)
     }
@@ -160,12 +198,13 @@ export default function DeviceCheck() {
 
   const handleSendTest = async () => {
     setTestBusy(true)
-    setPushError(null)
+    setTestResult(null)
+    setTestError(null)
     try {
       const result = await sendTestPush()
       setTestResult({ delivered: result.delivered, failed: result.failed })
     } catch (err: unknown) {
-      setPushError(err instanceof Error ? err.message : en.common.errorTitle)
+      setTestError(userFacingError(err, en.common.errorTitle))
     } finally {
       setTestBusy(false)
     }
@@ -224,33 +263,40 @@ export default function DeviceCheck() {
 
       <Card className="flex flex-col gap-3">
         <h2 className="m-0 text-lg font-bold">{en.deviceCheck.wasmScanner}</h2>
-        <Button variant="secondary" onClick={handleLoadScanner} disabled={scannerLoading}>
+        <Button variant="secondary" loading={scannerLoading} onClick={handleLoadScanner}>
           {scannerLoading ? en.deviceCheck.loadingScanner : en.deviceCheck.loadScanner}
         </Button>
-        {scannerLoading && <LoadingState message={en.deviceCheck.loadingScanner} />}
         {scannerLoadedSource && (
-          <p aria-live="polite" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent">
             {scannerLoadedSource === 'wasm'
               ? en.deviceCheck.wasmLoadedFromOwnOrigin
               : en.deviceCheck.nativeLoadedFromOwnOrigin}
           </p>
         )}
-        {scannerError && <ErrorState message={scannerError} />}
+        {scannerError && (
+          <p role="alert" className="text-sm text-red-400">
+            {scannerError}
+          </p>
+        )}
       </Card>
 
       <Card className="flex flex-col gap-3">
         <h2 className="m-0 text-lg font-bold">{en.deviceCheck.torchCheck}</h2>
-        <Button variant="secondary" onClick={handleTorchCheck} disabled={torchChecking}>
+        <Button variant="secondary" loading={torchChecking} onClick={handleTorchCheck}>
           {torchChecking ? en.deviceCheck.checkingTorch : en.deviceCheck.checkTorch}
         </Button>
         {torchResult && (
-          <p aria-live="polite" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent">
             {torchResult.available
               ? en.deviceCheck.torchAvailable
               : en.deviceCheck.torchUnavailable}
           </p>
         )}
-        {torchError && <ErrorState message={torchError} />}
+        {torchError && (
+          <p role="alert" className="text-sm text-red-400">
+            {torchError}
+          </p>
+        )}
       </Card>
 
       <Card className="flex flex-col gap-3">
@@ -261,27 +307,50 @@ export default function DeviceCheck() {
         />
         <Button
           variant="secondary"
+          loading={pushBusy}
+          disabled={!pushAvailable}
           onClick={handleEnablePush}
-          disabled={pushBusy || !pushAvailable}
         >
           {pushBusy ? en.push.enabling : en.push.enableButton}
         </Button>
         {pushSubscribed && (
-          <p aria-live="polite" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent">
             {en.push.subscribed}
           </p>
         )}
-        <Button variant="secondary" onClick={handleSendTest} disabled={testBusy || !pushAvailable}>
+        {enableError && (
+          <p role="alert" className="text-sm text-red-400">
+            {enableError}
+          </p>
+        )}
+        <Button
+          variant="secondary"
+          loading={testBusy}
+          disabled={!pushAvailable}
+          onClick={handleSendTest}
+        >
           {testBusy ? en.push.sendingTest : en.push.testButton}
         </Button>
         {testResult && (
-          <p aria-live="polite" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent">
             {en.push.testResult
               .replace('{delivered}', String(testResult.delivered))
               .replace('{failed}', String(testResult.failed))}
           </p>
         )}
-        {pushError && <ErrorState message={pushError} />}
+        {testError && (
+          <p role="alert" className="text-sm text-red-400">
+            {testError}
+          </p>
+        )}
+      </Card>
+
+      <Card className="flex flex-col gap-3">
+        <h2 className="m-0 text-lg font-bold">{en.deviceCheck.scanTestSection}</h2>
+        <p className="m-0 text-sm text-text-muted">{en.deviceCheck.scanTestHint}</p>
+        <Button variant="secondary" onClick={() => window.location.assign('/device-check/scan')}>
+          {en.deviceCheck.openScanTest}
+        </Button>
       </Card>
     </main>
   )

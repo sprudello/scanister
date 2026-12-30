@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { base64UrlToBytes, bytesToBase64Url, credentialToJson } from './webauthn'
+import {
+  base64UrlToBytes,
+  bytesToBase64Url,
+  credentialToJson,
+  getAuthStatus,
+  listPasskeys,
+} from './webauthn'
+import { NetworkError } from '../lib/errors'
+import { UNAUTHORIZED_EVENT, CACHED_USER_KEY, saveCachedUser } from './authCache'
 
 describe('base64UrlToBytes', () => {
   it('decodes base64url string to bytes', () => {
@@ -147,5 +155,82 @@ describe('credentialToJson', () => {
     } as unknown as PublicKeyCredential
 
     expect(() => credentialToJson(mockCredential)).toThrow('Unsupported credential response type')
+  })
+})
+
+describe('fetchJson network and auth errors', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('throws NetworkError on network TypeError', async () => {
+    const mockFetch = vi.fn().mockRejectedValue(new TypeError('Load failed'))
+    vi.stubGlobal('fetch', mockFetch)
+
+    await expect(getAuthStatus()).rejects.toThrow(NetworkError)
+  })
+
+  it('dispatches unauthorized event and clears cache on 401 UNAUTHENTICATED', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } }),
+        {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    // Seed the cache so we can verify it is cleared by notifyUnauthorized.
+    saveCachedUser({ id: '1', displayName: 'Alice', role: 'ADMIN' })
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).not.toBeNull()
+
+    const unauthorizedHandler = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+
+    try {
+      await expect(getAuthStatus()).rejects.toThrow('Authentication required')
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+    }
+
+    expect(unauthorizedHandler).toHaveBeenCalled()
+    // notifyUnauthorized clears the cached user before dispatching the event.
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).toBeNull()
+  })
+
+  it('does not dispatch unauthorized event on 401 with a non-UNAUTHENTICATED code', async () => {
+    // Failed passkey registration returns 401 REGISTRATION_FAILED; that must not log out.
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: { code: 'REGISTRATION_FAILED', message: 'Passkey registration failed' },
+        }),
+        {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    saveCachedUser({ id: '1', displayName: 'Alice', role: 'ADMIN' })
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).not.toBeNull()
+
+    const unauthorizedHandler = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+
+    try {
+      // listPasskeys uses the same fetchJson path; jsdom lacks WebAuthn support,
+      // so addPasskey/setupAdmin cannot be exercised here.
+      await expect(listPasskeys()).rejects.toThrow('Passkey registration failed')
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+    }
+
+    expect(unauthorizedHandler).not.toHaveBeenCalled()
+    // The cached user must survive a non-session 401.
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).not.toBeNull()
   })
 })
