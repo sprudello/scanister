@@ -556,12 +556,26 @@ An active user with no finds gets score 0 and an empty breakdown but still a ran
 
 ### Ranking
 
-Rank is sequential 1..n over active members ordered by points desc, then discoveries desc, then account created_at asc, then user id asc (same tie-break as the ranking list; `/api/ranking` arrives in E4-S2). Ranking excludes inactive/disabled/deleted users. Tie-break order:
+Rank is sequential 1..n over active members ordered by points desc, then discoveries desc, then account created_at asc, then user id asc (same tie-break as the ranking list). Ranking excludes inactive/disabled/deleted users. Tie-break order:
 
 1. Points descending
 2. Discoveries descending (number of editions discovered)
 3. Account created earliest
 4. User id ascending
+
+#### Group ranking endpoint
+
+`GET /api/ranking` requires a session (401 `UNAUTHENTICATED` without) and responds with `Cache-Control: private, no-store`. The response is a plain JSON array ordered by rank ascending (no envelope). Each entry:
+
+- `rank`: sequential position 1..n.
+- `userId`, `displayName`, `role`: the member's identity.
+- `user`: nested summary `{id, displayName, role}`.
+- `points`: integer score, identical to the `score` from `/api/points/me`.
+- `ownedCount`: integer count of distinct owned active canonical clusters (same as the size of the points breakdown).
+- `discoveries`: integer count of active canonical clusters where the user owns the earliest effective find with a photo.
+- `isCurrentUser`: boolean, true for the requesting user's entry only.
+
+The group is a single shared list: all active members see the same ordered entries; only `isCurrentUser` differs per caller. Ordering and tie-break are as listed above. Ranking excludes disabled/deleted/former members immediately. A new member appears at the bottom with 0 points. The list is recomputed on every read using the same E4-S1 points engine (no stored rank table, caching, background jobs or polling); it reflects new member join, disable/enable/delete, find creation, merge/undo, and edition delete/restore immediately via read-time computation. An empty group (no active members, service-level) returns `[]`.
 
 ### Edition points DTO
 

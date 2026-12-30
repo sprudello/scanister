@@ -97,6 +97,93 @@ public class PointsService {
    *     rarityExplanation
    */
   public Map<String, Object> getMe(String userId) {
+    RankingSnapshot snapshot = computeRanking();
+
+    // Find the requested user's entry in the ranked list.
+    RankedUser myRecord = null;
+    int rank = -1;
+    for (int i = 0; i < snapshot.ranked().size(); i++) {
+      if (snapshot.ranked().get(i).user().id().equals(userId)) {
+        myRecord = snapshot.ranked().get(i);
+        rank = i + 1;
+        break;
+      }
+    }
+
+    Map<String, Object> result = new LinkedHashMap<>();
+
+    if (myRecord != null) {
+      // Sort breakdown by rarity desc, editionName case-insensitive asc, editionId asc.
+      List<Map<String, Object>> sortedBreakdown = new ArrayList<>(myRecord.breakdown());
+      sortedBreakdown.sort(
+          Comparator.<Map<String, Object>>comparingInt(m -> (Integer) m.get("rarity"))
+              .reversed()
+              .thenComparing(
+                  m -> ((String) m.get("editionName")).toLowerCase(Locale.ROOT),
+                  Comparator.naturalOrder())
+              .thenComparing(m -> (String) m.get("editionId")));
+
+      result.put("score", myRecord.score());
+      result.put("rank", rank);
+      result.put("discoveries", myRecord.discoveries());
+      result.put("activeMembers", snapshot.activeMembers());
+      result.put("raritySum", myRecord.raritySum());
+      result.put("bonusSum", myRecord.bonusSum());
+      result.put("breakdown", sortedBreakdown);
+    } else {
+      // Inactive or unknown user: zero entry with null rank.
+      result.put("score", 0);
+      result.put("rank", null);
+      result.put("discoveries", 0);
+      result.put("activeMembers", snapshot.activeMembers());
+      result.put("raritySum", 0);
+      result.put("bonusSum", 0);
+      result.put("breakdown", List.of());
+    }
+
+    result.put("rarityExplanation", RARITY_EXPLANATION);
+    return result;
+  }
+
+  /**
+   * Computes the group ranking for all active members.
+   *
+   * @param currentUserId id of the currently authenticated user (for isCurrentUser flag)
+   * @return list of ranked users with points, discoveries, and user summary
+   */
+  public List<Map<String, Object>> ranking(String currentUserId) {
+    RankingSnapshot snapshot = computeRanking();
+
+    List<Map<String, Object>> result = new ArrayList<>();
+    for (int i = 0; i < snapshot.ranked().size(); i++) {
+      RankedUser r = snapshot.ranked().get(i);
+
+      // Build nested user summary.
+      Map<String, Object> userSummary = new LinkedHashMap<>();
+      userSummary.put("id", r.user().id());
+      userSummary.put("displayName", r.user().displayName());
+      userSummary.put("role", r.user().role());
+
+      // Build entry with all required fields in order.
+      Map<String, Object> entry = new LinkedHashMap<>();
+      entry.put("rank", i + 1);
+      entry.put("userId", r.user().id());
+      entry.put("displayName", r.user().displayName());
+      entry.put("role", r.user().role());
+      entry.put("user", userSummary);
+      entry.put("points", r.score());
+      entry.put("ownedCount", r.breakdown().size());
+      entry.put("discoveries", r.discoveries());
+      entry.put("isCurrentUser", r.user().id().equals(currentUserId));
+
+      result.add(entry);
+    }
+
+    return result;
+  }
+
+  /** Computes the ranking snapshot for all active members. */
+  private RankingSnapshot computeRanking() {
     // Build set of active users (not disabled or deleted).
     List<UserRepository.UserRecord> allUsers = userRepository.findAll();
     Map<String, UserRepository.UserRecord> activeUsersById = new LinkedHashMap<>();
@@ -124,9 +211,9 @@ public class PointsService {
     }
 
     // Per-user accumulators.
-    Map<String, UserRecord> userRecords = new LinkedHashMap<>();
+    Map<String, RankedUser> userRecords = new LinkedHashMap<>();
     for (UserRepository.UserRecord user : activeUsersById.values()) {
-      userRecords.put(user.id(), new UserRecord(user, 0, 0, new ArrayList<>(), 0, 0));
+      userRecords.put(user.id(), new RankedUser(user, 0, 0, new ArrayList<>(), 0, 0));
     }
 
     // Process each canonical cluster.
@@ -177,11 +264,11 @@ public class PointsService {
 
       // Increment discoveries count for the discoverer if active.
       if (discoverer != null && activeUsersById.containsKey(discoverer.userId())) {
-        UserRecord record = userRecords.get(discoverer.userId());
+        RankedUser record = userRecords.get(discoverer.userId());
         if (record != null) {
           userRecords.put(
               discoverer.userId(),
-              new UserRecord(
+              new RankedUser(
                   record.user(),
                   record.score(),
                   record.discoveries() + 1,
@@ -201,7 +288,7 @@ public class PointsService {
                 ? discoverer.discoveryBonus()
                 : 0;
 
-        UserRecord record = userRecords.get(ownerId);
+        RankedUser record = userRecords.get(ownerId);
         if (record == null) {
           continue;
         }
@@ -228,7 +315,7 @@ public class PointsService {
 
         userRecords.put(
             ownerId,
-            new UserRecord(
+            new RankedUser(
                 record.user(),
                 newScore,
                 record.discoveries(),
@@ -239,58 +326,16 @@ public class PointsService {
     }
 
     // Build ranked list.
-    List<UserRecord> sortedRecords = new ArrayList<>(userRecords.values());
+    List<RankedUser> sortedRecords = new ArrayList<>(userRecords.values());
     sortedRecords.sort(
-        Comparator.comparingInt(UserRecord::score)
+        Comparator.comparingInt(RankedUser::score)
             .reversed()
-            .thenComparing(Comparator.comparingInt(UserRecord::discoveries).reversed())
+            .thenComparing(Comparator.comparingInt(RankedUser::discoveries).reversed())
             .thenComparing(
                 r -> r.user().createdAt(), Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(r -> r.user().id()));
 
-    // Assign ranks.
-    Map<String, Integer> rankByUserId = new LinkedHashMap<>();
-    for (int i = 0; i < sortedRecords.size(); i++) {
-      rankByUserId.put(sortedRecords.get(i).user().id(), i + 1);
-    }
-
-    // Find the requested user's entry.
-    UserRecord myRecord = userRecords.get(userId);
-    Map<String, Object> result = new LinkedHashMap<>();
-
-    if (myRecord != null) {
-      int rank = rankByUserId.get(userId);
-
-      // Sort breakdown by rarity desc, editionName case-insensitive asc, editionId asc.
-      List<Map<String, Object>> sortedBreakdown = new ArrayList<>(myRecord.breakdown());
-      sortedBreakdown.sort(
-          Comparator.<Map<String, Object>>comparingInt(m -> (Integer) m.get("rarity"))
-              .reversed()
-              .thenComparing(
-                  m -> ((String) m.get("editionName")).toLowerCase(Locale.ROOT),
-                  Comparator.naturalOrder())
-              .thenComparing(m -> (String) m.get("editionId")));
-
-      result.put("score", myRecord.score());
-      result.put("rank", rank);
-      result.put("discoveries", myRecord.discoveries());
-      result.put("activeMembers", M);
-      result.put("raritySum", myRecord.raritySum());
-      result.put("bonusSum", myRecord.bonusSum());
-      result.put("breakdown", sortedBreakdown);
-    } else {
-      // Inactive or unknown user: zero entry with null rank.
-      result.put("score", 0);
-      result.put("rank", null);
-      result.put("discoveries", 0);
-      result.put("activeMembers", M);
-      result.put("raritySum", 0);
-      result.put("bonusSum", 0);
-      result.put("breakdown", List.of());
-    }
-
-    result.put("rarityExplanation", RARITY_EXPLANATION);
-    return result;
+    return new RankingSnapshot(M, sortedRecords);
   }
 
   /**
@@ -303,11 +348,14 @@ public class PointsService {
   }
 
   /** Internal record for accumulating user points. */
-  private record UserRecord(
+  private record RankedUser(
       UserRepository.UserRecord user,
       int score,
       int discoveries,
       List<Map<String, Object>> breakdown,
       int raritySum,
       int bonusSum) {}
+
+  /** Snapshot of the computed ranking for all active members. */
+  private record RankingSnapshot(int activeMembers, List<RankedUser> ranked) {}
 }
