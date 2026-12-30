@@ -1,0 +1,440 @@
+import {
+  listBrands,
+  getBrand,
+  createBrand,
+  getFlavour,
+  createFlavour,
+  getEdition,
+  createEdition,
+  lookupEan,
+  createEan,
+} from './catalog'
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+describe('listBrands', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/brands and returns BrandWithCounts[]', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse([
+        {
+          id: 'b1',
+          name: 'Red Bull',
+          normalizedName: 'red bull',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          flavourCount: 2,
+          editionCount: 5,
+        },
+      ]),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await listBrands()
+
+    expect(result).toHaveLength(1)
+    expect(result[0].name).toBe('Red Bull')
+    expect(result[0].flavourCount).toBe(2)
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/brands', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('getBrand', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/brands/{id} with URL-encoded id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'b1',
+        name: 'Red Bull',
+        normalizedName: 'red bull',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        flavours: [],
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getBrand('b1')
+
+    expect(result.id).toBe('b1')
+    expect(result.flavours).toEqual([])
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/brands/b1', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'b/special',
+        name: 'Test',
+        normalizedName: 'test',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        flavours: [],
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await getBrand('b/special')
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/brands/b%2Fspecial', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('createBrand', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/catalog/brands with JSON body', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'b1',
+        name: 'Red Bull',
+        normalizedName: 'red bull',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await createBrand({ name: 'Red Bull' })
+
+    expect(result.id).toBe('b1')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/brands')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(JSON.parse(String(init.body))).toEqual({ name: 'Red Bull' })
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('includes source when provided', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'b1',
+        name: 'Test',
+        normalizedName: 'test',
+        source: 'OPEN_FOOD_FACTS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await createBrand({ name: 'Test', source: 'OPEN_FOOD_FACTS' })
+
+    const call = mockFetch.mock.calls[0]
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(JSON.parse(String(init.body))).toEqual({ name: 'Test', source: 'OPEN_FOOD_FACTS' })
+  })
+})
+
+describe('getFlavour', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/flavours/{id} with URL-encoded id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'f1',
+        brandId: 'b1',
+        name: 'Original',
+        normalizedName: 'original',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        brandName: 'Red Bull',
+        editions: [],
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getFlavour('f1')
+
+    expect(result.id).toBe('f1')
+    expect(result.brandName).toBe('Red Bull')
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/flavours/f1', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('createFlavour', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/catalog/flavours with JSON body', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'f1',
+        brandId: 'b1',
+        name: 'Original',
+        normalizedName: 'original',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await createFlavour({ brandId: 'b1', name: 'Original' })
+
+    expect(result.id).toBe('f1')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/flavours')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ brandId: 'b1', name: 'Original' })
+  })
+})
+
+describe('getEdition', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/editions/{id} with URL-encoded id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'e1',
+        flavourId: 'f1',
+        name: '330ml',
+        normalizedName: '330ml',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        flavourName: 'Original',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getEdition('e1')
+
+    expect(result.id).toBe('e1')
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/editions/e1', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('createEdition', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/catalog/editions with JSON body', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'e1',
+        flavourId: 'f1',
+        name: '330ml',
+        normalizedName: '330ml',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await createEdition({ flavourId: 'f1', name: '330ml' })
+
+    expect(result.id).toBe('e1')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/editions')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ flavourId: 'f1', name: '330ml' })
+  })
+})
+
+describe('lookupEan', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/eans/{code} and returns EanLookup', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: '4006381333931',
+        flavourId: 'f1',
+        editionId: null,
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: false,
+        flavour: {
+          id: 'f1',
+          brandId: 'b1',
+          brandName: 'Red Bull',
+          name: 'Original',
+          normalizedName: 'original',
+        },
+        edition: null,
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await lookupEan('4006381333931')
+
+    expect(result.code).toBe('4006381333931')
+    expect(result.flavour?.brandName).toBe('Red Bull')
+    expect(mockFetch).toHaveBeenCalledWith('/api/eans/4006381333931', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+
+  it('URL-encodes the code (though EANs are digits only)', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: '12345678',
+        flavourId: null,
+        editionId: 'e1',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: false,
+        flavour: null,
+        edition: {
+          id: 'e1',
+          flavourId: 'f1',
+          brandId: 'b1',
+          brandName: 'Test',
+          flavourName: 'Test Flavour',
+          name: 'Edition',
+          normalizedName: 'edition',
+        },
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await lookupEan('12345678')
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/eans/12345678', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('createEan', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/eans with JSON body', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: '4006381333931',
+        flavourId: 'f1',
+        editionId: null,
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: false,
+        flavour: {
+          id: 'f1',
+          brandId: 'b1',
+          brandName: 'Red Bull',
+          name: 'Original',
+          normalizedName: 'original',
+        },
+        edition: null,
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await createEan({ code: '4006381333931', flavourId: 'f1' })
+
+    expect(result.code).toBe('4006381333931')
+    expect(result.existing).toBe(false)
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/eans')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ code: '4006381333931', flavourId: 'f1' })
+  })
+
+  it('includes source when provided', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: '12345678',
+        flavourId: null,
+        editionId: 'e1',
+        source: 'OPEN_FOOD_FACTS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: true,
+        flavour: null,
+        edition: {
+          id: 'e1',
+          flavourId: 'f1',
+          brandId: 'b1',
+          brandName: 'Test',
+          flavourName: 'Flavour',
+          name: 'Edition',
+          normalizedName: 'edition',
+        },
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await createEan({ code: '12345678', editionId: 'e1', source: 'OPEN_FOOD_FACTS' })
+
+    const call = mockFetch.mock.calls[0]
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(JSON.parse(String(init.body))).toEqual({
+      code: '12345678',
+      editionId: 'e1',
+      source: 'OPEN_FOOD_FACTS',
+    })
+  })
+})

@@ -1,0 +1,225 @@
+/**
+ * Catalogue API functions: brands, flavours, editions and EANs.
+ * All calls go through apiFetch / apiJson from client.ts.
+ */
+
+import { apiFetch, apiJson } from './client'
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export type Source = 'OURS' | 'OPEN_FOOD_FACTS'
+
+export type Brand = {
+  id: string
+  name: string
+  normalizedName: string
+  source: Source
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type BrandWithCounts = Brand & {
+  flavourCount: number
+  editionCount: number
+  /** Distinct editions owned by the current user (E1-S8). */
+  ownedEditionCount?: number
+}
+
+export type Flavour = {
+  id: string
+  brandId: string
+  name: string
+  normalizedName: string
+  source: Source
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type FlavourWithCounts = Flavour & {
+  editionCount: number
+  /** Distinct editions owned by the current user (E1-S8). */
+  ownedEditionCount?: number
+}
+
+export type BrandDetail = Brand & {
+  flavours: FlavourWithCounts[]
+  /** Distinct editions owned by the current user, aggregated across flavours (E1-S8). */
+  ownedEditionCount?: number
+}
+
+export type EditionSummary = {
+  id: string
+  flavourId: string
+  name: string
+  normalizedName: string
+  source: Source
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  // Fields added in E1-S7 (optional so they can be extended without breaking):
+  titlePhotoId?: string | null
+  ownerCount?: number
+  discovererId?: string | null
+  discovererName?: string | null
+  discovered?: boolean
+  owned?: boolean
+}
+
+export type EditionDetail = {
+  id: string
+  flavourId: string
+  name: string
+  normalizedName: string
+  source: Source
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  flavourName: string
+  brandId: string
+  brandName: string
+  // Fields added in later stories (optional so they can be extended without breaking):
+  titlePhotoId?: string | null
+  discovererId?: string | null
+  discovererName?: string | null
+  ownerCount?: number
+  owners?: Array<{ userId: string; displayName: string; isDiscoverer: boolean }>
+  places?: Array<{
+    userId: string
+    displayName: string
+    placeText: string | null
+    placeCountry: string | null
+    foundAt: string
+  }>
+  myFind?: {
+    id: string
+    editionId: string
+    userId: string
+    displayName: string
+    photoId: string | null
+    clientFoundAt: string
+    effectiveFoundAt: string
+    receivedAt: string
+    placeText: string | null
+    placeCountry: string | null
+    discoveryBonus: number
+    isDiscoverer: boolean
+    createdAt: string
+  } | null
+  points?: {
+    rarity: number
+    ownerCount: number
+    activeMembers: number
+    discovererBonus: number
+    activeBonus: boolean
+  }
+  /** Set when this edition was merged into another; the merge target's id. */
+  mergedIntoId?: string | null
+  /** Soft-delete timestamp; set when the edition has been deleted. */
+  deletedAt?: string | null
+}
+
+export type FlavourDetail = Flavour & {
+  brandName: string
+  editions: EditionSummary[]
+  /** Distinct editions owned by the current user (E1-S8). */
+  ownedEditionCount?: number
+}
+
+export type EanTargetFlavour = {
+  id: string
+  brandId: string
+  brandName: string
+  name: string
+  normalizedName: string
+}
+
+export type EanTargetEdition = {
+  id: string
+  flavourId: string
+  brandId: string
+  brandName: string
+  flavourName: string
+  name: string
+  normalizedName: string
+}
+
+export type EanLookup = {
+  code: string
+  flavourId: string | null
+  editionId: string | null
+  source: Source
+  createdBy: string
+  createdAt: string
+  existing: boolean
+  flavour: EanTargetFlavour | null
+  edition: EanTargetEdition | null
+}
+
+// ---------------------------------------------------------------------------
+// Functions
+// ---------------------------------------------------------------------------
+
+/** List all brands with flavour and edition counts. */
+export function listBrands(): Promise<BrandWithCounts[]> {
+  return apiFetch<BrandWithCounts[]>('/api/catalog/brands')
+}
+
+/** Get a single brand with its flavours (ordered by name, then id). */
+export function getBrand(id: string): Promise<BrandDetail> {
+  return apiFetch<BrandDetail>(`/api/catalog/brands/${encodeURIComponent(id)}`)
+}
+
+/** Create a new brand. Returns the created Brand. */
+export function createBrand(input: { name: string; source?: Source }): Promise<Brand> {
+  return apiJson<Brand>('/api/catalog/brands', { method: 'POST', body: input })
+}
+
+/** Get a single flavour with its brand name and editions. */
+export function getFlavour(id: string): Promise<FlavourDetail> {
+  return apiFetch<FlavourDetail>(`/api/catalog/flavours/${encodeURIComponent(id)}`)
+}
+
+/** Create a new flavour under a brand. Returns the created Flavour. */
+export function createFlavour(input: {
+  brandId: string
+  name: string
+  source?: Source
+}): Promise<Flavour> {
+  return apiJson<Flavour>('/api/catalog/flavours', { method: 'POST', body: input })
+}
+
+/** Get a single edition with full detail. */
+export function getEdition(id: string): Promise<EditionDetail> {
+  return apiFetch<EditionDetail>(`/api/catalog/editions/${encodeURIComponent(id)}`)
+}
+
+/** Create a new edition under a flavour. Returns the Edition summary. */
+export function createEdition(input: {
+  flavourId: string
+  name: string
+  source?: Source
+}): Promise<EditionSummary> {
+  return apiJson<EditionSummary>('/api/catalog/editions', { method: 'POST', body: input })
+}
+
+/** Look up an EAN code. Returns the mapping with target details. */
+export function lookupEan(code: string): Promise<EanLookup> {
+  return apiFetch<EanLookup>(`/api/eans/${encodeURIComponent(code)}`)
+}
+
+/**
+ * Attach an EAN code to a flavour or edition.
+ * If the code already exists, returns the existing mapping (existing: true).
+ */
+export function createEan(input: {
+  code: string
+  flavourId?: string
+  editionId?: string
+  source?: Source
+}): Promise<EanLookup> {
+  return apiJson<EanLookup>('/api/eans', { method: 'POST', body: input })
+}
