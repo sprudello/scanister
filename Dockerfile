@@ -6,6 +6,9 @@ WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+ARG VITE_OPEN_FOOD_FACTS_BASE_URL=https://world.openfoodfacts.org
+ARG VITE_APP_VERSION=1.0
+ENV VITE_OPEN_FOOD_FACTS_BASE_URL=${VITE_OPEN_FOOD_FACTS_BASE_URL} VITE_APP_VERSION=${VITE_APP_VERSION}
 RUN npm run build
 
 FROM maven:3.9-eclipse-temurin-25 AS build

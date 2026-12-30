@@ -8,6 +8,8 @@ services:
         SCANISTER_UID: ${SCANISTER_UID:-1000}
         SCANISTER_GID: ${SCANISTER_GID:-1000}
         SCANISTER_VERSION: ${SCANISTER_VERSION:-0.0.0-dev}
+        VITE_OPEN_FOOD_FACTS_BASE_URL: ${OPEN_FOOD_FACTS_BASE_URL:-https://world.openfoodfacts.org}
+        VITE_APP_VERSION: ${OPEN_FOOD_FACTS_APP_VERSION:-1.0}
     image: scanister-app:local
     mem_limit: 256m
     ports:
