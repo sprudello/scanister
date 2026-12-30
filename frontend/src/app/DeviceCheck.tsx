@@ -6,7 +6,7 @@ import { isStandalone } from '../lib/deviceDetect'
 import { isPasskeySupported } from '../auth/webauthn'
 import { loadBarcodeDetector } from '../scanner/useBarcodeDetector'
 import type { DetectorHandle } from '../scanner/useBarcodeDetector'
-import { stopCameraStream } from '../scanner/Scanner'
+import { registerCameraStream, stopCameraStream } from '../scanner/Scanner'
 import { enablePushNotifications, pushSupported, sendTestPush } from '../push/pushClient'
 import { userFacingError } from '../lib/errors'
 
@@ -155,6 +155,9 @@ export default function DeviceCheck() {
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       })
+      // Track the opened stream immediately so it is released even when the
+      // component unmounts or the page goes hidden before this check finishes.
+      registerCameraStream(stream)
       if (!mountedRef.current || document.visibilityState === 'hidden') {
         // Unmounted or page hidden while getUserMedia was pending: do not use the
         // camera. The finally block below stops the stream exactly once.

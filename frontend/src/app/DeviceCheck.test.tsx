@@ -4,6 +4,7 @@ import * as deviceDetect from '../lib/deviceDetect'
 import * as webauthn from '../auth/webauthn'
 import * as useBarcodeDetectorModule from '../scanner/useBarcodeDetector'
 import * as pushClient from '../push/pushClient'
+import { getOpenCameraStreamCount } from '../scanner/Scanner'
 
 vi.mock('../lib/deviceDetect')
 vi.mock('../auth/webauthn')
@@ -95,6 +96,8 @@ describe('DeviceCheck', () => {
       configurable: true,
       value: originalVisibilityState,
     })
+    // Ensure no camera stream leaks between tests.
+    expect(getOpenCameraStreamCount()).toBe(0)
   })
 
   it('renders the heading and back button', () => {
@@ -238,6 +241,8 @@ describe('DeviceCheck', () => {
       audio: false,
     })
     expect(track.stop).toHaveBeenCalledTimes(1)
+    // The stream is untracked after the check completes.
+    expect(getOpenCameraStreamCount()).toBe(0)
   })
 
   it('shows torch not available when the capability is missing', async () => {
@@ -252,6 +257,8 @@ describe('DeviceCheck', () => {
 
     expect(await screen.findByText('Torch not available (control hidden)')).toBeInTheDocument()
     expect(track.stop).toHaveBeenCalledTimes(1)
+    // The stream is untracked after the check completes.
+    expect(getOpenCameraStreamCount()).toBe(0)
   })
 
   it('shows an error when the camera check fails', async () => {
@@ -265,6 +272,46 @@ describe('DeviceCheck', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check camera and torch' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not check the camera.')
+    // No stream was opened on failure.
+    expect(getOpenCameraStreamCount()).toBe(0)
+  })
+
+  it('stops all tracks of a multi-track stream and untracks it after the torch check', async () => {
+    const videoTrack: MockTrack = {
+      stop: vi.fn(),
+      getCapabilities: vi.fn().mockReturnValue({ torch: true }),
+    }
+    const audioTrack: MockTrack = {
+      stop: vi.fn(),
+      getCapabilities: vi.fn().mockReturnValue({}),
+    }
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getVideoTracks: () => [videoTrack],
+          getTracks: () => [videoTrack, audioTrack],
+        }),
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    render(<DeviceCheck />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check camera and torch' }))
+
+    expect(await screen.findByText('Torch available')).toBeInTheDocument()
+    // getUserMedia is still called video-only with audio disabled.
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false,
+    })
+    // Every track of the stream is stopped, not just the video track.
+    await waitFor(() => {
+      expect(videoTrack.stop).toHaveBeenCalledTimes(1)
+      expect(audioTrack.stop).toHaveBeenCalledTimes(1)
+    })
+    // The stream is untracked after the check completes.
+    expect(getOpenCameraStreamCount()).toBe(0)
   })
 
   it('stops tracks on unmount while getUserMedia is pending', async () => {
@@ -300,6 +347,8 @@ describe('DeviceCheck', () => {
     await waitFor(() => {
       expect(track.stop).toHaveBeenCalledTimes(1)
     })
+    // The stream is untracked after the pending check resolves.
+    expect(getOpenCameraStreamCount()).toBe(0)
   })
 
   it('does not use the camera when visibility becomes hidden while getUserMedia is pending', async () => {
@@ -343,6 +392,8 @@ describe('DeviceCheck', () => {
     // The check must not report a torch result while hidden.
     expect(screen.queryByText('Torch available')).not.toBeInTheDocument()
     expect(screen.queryByText('Torch not available (control hidden)')).not.toBeInTheDocument()
+    // The stream is untracked after the pending check resolves.
+    expect(getOpenCameraStreamCount()).toBe(0)
   })
 
   it('enables push notifications on tap', async () => {

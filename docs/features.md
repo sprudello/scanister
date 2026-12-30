@@ -34,6 +34,11 @@ Scanister is a web app for a group of friends who collect drink cans, like spott
 - Full-screen camera view with minimal chrome; close button top corner.
 - Works offline after first load (WASM and scanner assets cached by service worker).
 - **Temporary test page:** until E1-S4, the scanner is a clearly marked `TEST PAGE: Scanner test` accessible from the central Scan tab or Device check → Live scanner test card (`/device-check/scan`). The full scanner screen with product lookup arrives in E1-S4.
+- **Live preview on first open:** the `<video>` element is always rendered from the first render (loading/error overlays on top), so the camera picture appears immediately on first open — no black preview requiring a background switch. A single stable start function handles first open, return from background, and "Try again"; stale camera promises/timers are cancelled via run-id generation.
+- **Debug panel (test page only):** `/device-check/scan` shows small debug values: Video size, readyState, Paused, Track state, Open streams, Frames decoded, Last error, and Mode (Installed app / Browser tab).
+- **Frame timeout:** if no video frame arrives within 3 seconds after the camera starts, the scanner stops the camera and shows a clear message with a `Try again` button; play() rejections are recorded as the debug "Last error".
+- **Camera-only notice:** the test page always shows the exact notice "The camera is only used to read the barcode. Nothing is recorded." No MediaRecorder, captureStream, or getDisplayMedia APIs exist anywhere in the app or scanner libraries.
+- **Single video-only stream:** camera streams are requested with `audio: false` (video only), one stream at a time; open streams count is 1 while live and 0 after stopping. The torch button reflects the real torch state (reverts on failure). Backgrounding or leaving the page stops all tracks; returning from background restarts the camera automatically.
 
 ### Manual EAN entry
 

@@ -46,6 +46,10 @@ build/
 frontend/node_modules/
 frontend/dist/
 
+### E2E ###
+e2e/screenshots/
+e2e/node_modules/
+
 ### Local data and backups ###
 /data/
 /backups/

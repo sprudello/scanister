@@ -108,9 +108,10 @@ All backend and frontend build, run, test, lint, and format commands go through 
 | Check frontend formatting | `docker compose run --rm frontend npm run format:check` |
 | Apply frontend formatting | `docker compose run --rm frontend npm run format` |
 | Create an admin recovery link (when only admin loses phone) | `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` |
+| Run scanner E2E test (real Chromium + fake camera) | `docker compose --profile tools run --rm --name scratch-scanner-e2e e2e` |
 | Validate documentation links, anchors, and ADR index | `python3 scripts/check-docs.py` |
 
-The docs check is required whenever documentation changes; CI runs it on every push and pull request via the `docs-check` job in `.github/workflows/ci.yml`.
+The docs check is required whenever documentation changes; CI runs it on every push and pull request via the `docs-check` job in `.github/workflows/ci.yml`. The `e2e` service is also in the `tools` profile (optional, not part of CI): it needs a running app server reachable on port 24752 (e.g. a clean scratch container), uses `network_mode: host` (Linux), and writes screenshots to `e2e/screenshots/`.
 
 Never change the external port away from `24751`; it is configurable only through `HOST_PORT` in `.env`. The backend test command rebuilds the test image and starts SQLite automatically via the `test` profile. The default `app` service builds the JRE-only `runtime` Dockerfile stage (just the jar, non-root, with a healthcheck); Maven and Spotless commands use the `dev` service (`dev` stage with sources and a Maven cache, bind-mounted `src`, `pom.xml`, and `.mvn`), which is only available in the `test` profile; the `test` service also runs under the `test` profile. The `app` service does not bind-mount `mvnw`; it uses the executable wrapper from the image so the commands also work on Windows/Docker Desktop. The `frontend` service is in the `tools` profile, so `docker compose up` does not start it; `docker compose run` can still run it directly. `docker compose build app` builds the frontend and embeds its static assets in the Spring Boot jar. Compose bind mounts use the `:z` SELinux relabeling option so the documented commands work on SELinux-enforcing hosts; Docker ignores the label on non-SELinux hosts.
 

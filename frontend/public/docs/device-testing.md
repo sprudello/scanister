@@ -63,15 +63,20 @@ Open the device check page: tap **Me → Device check**, or go directly to `/dev
 The scanner is currently a clearly marked **TEST PAGE** (`TEST PAGE: Scanner test` badge) until the full scanner screen arrives in E1-S4. Open it from the central **Scan** tab/button (marked as test with a message that the full scanner screen arrives in E1-S4) or from Device check → **Live scanner test** card → **Open live scanner test**. Both routes `/device-check/scan` and `/settings/device-check/scan` serve the same page.
 
 - [ ] **Test badge:** verify the page shows a clearly visible `TEST PAGE: Scanner test` badge, a description/hint, and a "Back to device check" button.
-- [ ] **Live preview:** full-screen camera preview starts; last detected EAN is shown on the page.
+- [ ] **Live preview on first open:** full-screen camera preview shows a live picture immediately on first open (no black preview); last detected EAN is shown on the page. This was the black-preview bug: after the fix, the picture must appear without switching the app to background and back.
 - [ ] **Scan a can EAN-13:** scan a real can barcode; verify it detects the EAN and shows the correct product.
 - [ ] **Scan EAN-8 / UPC:** scan an EAN-8 or UPC barcode if available; verify detection works.
 - [ ] **Manual EAN entry:** type an EAN manually; verify it looks up the product correctly.
-- [ ] **Torch toggle:** if torch control is shown, toggle it on/off; verify it works.
+- [ ] **Torch toggle:** if torch control is shown, toggle it on/off; verify it works and that the button reflects the real torch state (it reverts if applying the torch fails).
+- [ ] **Debug panel values:** the test page shows a small debug panel with Video size, readyState, Paused, Track state, Open streams, Frames decoded, Last error, and Mode (`Installed app` or `Browser tab`). While the camera is live verify: video size is non-zero (e.g. 640×480), readyState is 4, Paused is no, Track state is live, Open streams is 1, Frames decoded increases, Last error shows none (`—`).
+- [ ] **Camera-only notice:** the page always shows the exact notice `The camera is only used to read the barcode. Nothing is recorded.` (the app uses no recording APIs).
+- [ ] **No-frame timeout + Try again:** if the camera starts but no video frames arrive within 3 seconds, the scanner stops the camera and shows a clear message ("The camera started but no video frames arrived...") with a `Try again` button; tap it and verify the camera restarts. (This normally does not trigger on a healthy device.)
+- [ ] **One stream at a time:** while the scanner is live, Open streams stays 1; after stopping (Back or background) it drops to 0 — no leaked streams when reopening repeatedly.
 - [ ] **Camera indicator off after leaving/background:** leave the scanner page (Back button) and switch the app to background; verify the camera tracks are stopped and the camera indicator turns off.
+- [ ] **Background stop / return restart:** switch the app to background (camera stops, debug Open streams goes to 0), then return; verify the picture restarts automatically and detection works again without needing `Try again`.
 - [ ] **Offline scan test page:** turn on airplane mode (or make server unreachable), reopen the installed app, open the Scan tab or Device check → live scanner test; verify the test page still loads (service worker shell) and the offline hint is shown.
 
-**Expected result:** Scanner works online and offline, manual entry works, torch toggles if supported, camera indicator turns off after leaving/background, offline scan test page accessible via service worker shell.
+**Expected result:** Scanner shows a live picture on first open, works online and offline, manual entry works, torch toggles if supported and reflects real state, camera indicator turns off after leaving/background, returning from background restarts the camera with a single stream, debug panel shows healthy values, camera-only notice always visible, offline scan test page accessible via service worker shell.
 
 **Notes:**
 
@@ -173,6 +178,12 @@ Use the iPhone's built-in screenshot feature (Side button + Volume Up, or Home b
 The following checks remain **OPEN** and have not been verified on a real iPhone:
 
 - [ ] **Torch availability:** verify torch control appears/hides correctly based on device support (Device check → Check camera and torch).
+- [ ] **First-open preview after black-preview fix:** open `/device-check/scan` fresh; verify the live picture appears immediately without backgrounding the app (this was broken on iPhone iOS 26 installed + Safari and Android before the fix).
+- [ ] **Torch state real:** toggle torch on/off on the test page; verify the button reflects the actual torch state.
+- [ ] **Background stop / return restart:** background the app while scanning (camera stops), return; verify the picture restarts automatically and detection works again.
+- [ ] **Debug panel values:** verify the debug panel shows healthy values while live (non-zero video size, readyState 4, track live, Open streams 1, Frames decoded increasing, Last error none) and Open streams drops to 0 after stopping.
+- [ ] **No-frame timeout + Try again:** if the no-frame message with `Try again` ever appears on a real device, report it (it should not appear on healthy hardware).
+- [ ] **Camera-only notice:** verify the exact notice `The camera is only used to read the barcode. Nothing is recorded.` is always shown; also note whether iOS shows a red camera indicator icon for the installed app (research was inconclusive — see Results below; do not assume it does or does not).
 - [ ] **Offline WASM loading:** turn on airplane mode, open scanner; verify it still loads and works (WASM and scanner assets are precached).
 - [ ] **Face ID/Touch ID passkey:** register a new passkey using biometric authentication; verify it works for login.
 - [ ] **Push notification delivery:** enable notifications in the installed app, lock phone, trigger an event; verify push arrives on lock screen and tapping opens the app.
@@ -241,6 +252,32 @@ Automated tests were run in headless browsers (Chromium and WebKit via Playwrigh
 - ✅ Passkey login works after cache cleared.
 
 **Note:** Playwright WebKit has no CDP WebAuthn virtual authenticator; the test injected a software authenticator that produces real WebAuthn attestation/assertion verified by the backend. Screenshots from these automated tests are saved in `/tmp/opencode/e0s10s11-browser-shots/` (not committed to repo).
+
+### Scanner black-preview fix verification (E0-S10) — automated, not a real device
+
+**Reported symptom:** on iPhone iOS 26 (installed app and Safari) and Android, the scanner showed a black preview on first open of `/device-check/scan`; switching the app to background and back made the picture appear.
+
+**Root cause (brief):** while the camera status was loading, the Scanner rendered a `LoadingState` overlay instead of the `<video>` element, so when `getUserMedia` resolved, `videoRef.current` was null and neither `srcObject` nor `play()` were ever called; after background→visible the effect reran with the video already mounted, which is why the picture appeared then. Fix: the `<video>` element is now always rendered from the first render (loading/error overlays on top), a single stable start function is used for first open, return from background, and "Try again", run-id generation cancels stale promises/timers, camera streams are video-only (`audio: false`) with one stream at a time, and no MediaRecorder/captureStream/getDisplayMedia APIs exist anywhere in the app or scanner libraries. If no video frame arrives within 3000 ms, the scanner stops the camera and shows a clear message with a `Try again` button; play() rejections are recorded as the debug "Last error" instead of being ignored.
+
+**Automated real-Chromium fake-camera E2E test:** a new end-to-end test (`e2e/scanner-test-page.cjs`) runs real Chromium (Playwright) against the app container with a generated fake camera video showing EAN-13 `4006381333931` (640×480 Y4M, generated by `e2e/generate-ean13-video.cjs`). Run it with the app server reachable on port 24752:
+
+```
+docker compose --profile tools run --rm --name scratch-scanner-e2e e2e
+```
+
+Results after the fix (all passed):
+
+- ✅ **First open:** live picture visible immediately (no background switch needed), `Detected code: 4006381333931`, camera-only notice shown, debug panel healthy (video size 640×480, readyState 4, Paused no, track live, Open streams 1, Frames decoded > 0, Last error `—`, Mode "Browser tab"). Screenshot: `e2e/screenshots/scanner-first-open.png`.
+- ✅ **Reopen:** open → Back → open again; picture and code detection work again. Screenshot: `e2e/screenshots/scanner-reopen.png`.
+- ✅ **Background/return without leak:** backgrounding (hidden) stops the camera (`video.srcObject` null, debug Open streams 0); returning restarts the picture and code detection with Open streams back to 1. Screenshots: `e2e/screenshots/scanner-background-return.png`.
+
+Before the fix, the same test reproduced the bug in real Chromium: first open had videoWidth=0, readyState=0, paused=true, no srcObject (black preview); only after hidden→visible did the picture appear (640×480, readyState 4) and detection work.
+
+**Caveats:**
+
+- Headless Chromium with a fake camera is **not a real iPhone**; it verifies the fix in a browser environment only.
+- **Red camera icon research was inconclusive:** no reliable source could confirm that iOS shows the red camera indicator for every installed web app using the camera (WebKit bug 252465 discusses the indicator with PWA camera failures; Apple docs describe the green camera indicator generally). The scan page therefore always shows the camera-only notice. Whether a red icon appears on a real iPhone still needs verification and must not be claimed as resolved.
+- **Real-device re-check is OPEN:** the fix has not yet been re-tested on a real iPhone or Android device; E0-S10/E0-S11 remain `[~]`.
 
 ---
 
