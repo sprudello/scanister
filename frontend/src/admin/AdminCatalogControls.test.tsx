@@ -4,10 +4,14 @@ import * as catalogApi from '../api/catalog'
 import type { DeletedEdition } from '../api/catalog'
 import { ApiError } from '../api/client'
 import { en } from '../i18n/en'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 vi.mock('../api/catalog')
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
+}))
+vi.mock('../offline/SyncManager', () => ({
+  notifyCatalogueMutation: vi.fn(),
 }))
 
 const mockDeletedEdition: DeletedEdition = {
@@ -82,6 +86,8 @@ describe('DeleteEditionControl', () => {
       expect(catalogApi.deleteEditionAdmin).toHaveBeenCalledWith('e1')
       expect(onDeleted).toHaveBeenCalled()
     })
+    // Successful delete triggers a catalogue sync.
+    expect(notifyCatalogueMutation).toHaveBeenCalledTimes(1)
   })
 
   it('shows deleting state while request is in flight', async () => {
@@ -110,6 +116,8 @@ describe('DeleteEditionControl', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Cannot delete merged edition')
     })
+    // Failed delete must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('shows generic fallback message for plain Error', async () => {
@@ -123,6 +131,8 @@ describe('DeleteEditionControl', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(en.catalogAdmin.deleteFailed)
     })
+    // Failed delete must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('retry after error keeps confirmation open and allows another attempt', async () => {
@@ -153,6 +163,8 @@ describe('DeleteEditionControl', () => {
       expect(catalogApi.deleteEditionAdmin).toHaveBeenCalledTimes(2)
       expect(onDeleted).toHaveBeenCalled()
     })
+    // Only the successful attempt triggers a catalogue sync.
+    expect(notifyCatalogueMutation).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -336,6 +348,8 @@ describe('DeletedEditionsAdminSection', () => {
       // List is reloaded after restore.
       expect(catalogApi.getDeletedEditionsAdmin).toHaveBeenCalledTimes(2)
     })
+    // Successful restore triggers a catalogue sync exactly once.
+    expect(notifyCatalogueMutation).toHaveBeenCalledTimes(1)
   })
 
   it('shows restoring state while request is in flight', async () => {
@@ -390,6 +404,8 @@ describe('DeletedEditionsAdminSection', () => {
     })
     // Confirmation stays open.
     expect(screen.getByText(en.catalogAdmin.restoreConfirm)).toBeInTheDocument()
+    // Failed restore must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('shows generic fallback message for plain Error on restore failure', async () => {
@@ -414,6 +430,8 @@ describe('DeletedEditionsAdminSection', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(en.catalogAdmin.restoreFailed)
     })
+    // Failed restore must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('restore button labels include edition name', async () => {

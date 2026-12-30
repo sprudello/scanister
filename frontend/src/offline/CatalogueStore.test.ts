@@ -942,6 +942,107 @@ describe('CatalogueStore', () => {
   })
 
   // -------------------------------------------------------------------------
+  // Optional synced points (E2-S7)
+  // -------------------------------------------------------------------------
+
+  it('accepts a valid optional points field on editions and preserves it', async () => {
+    const response = baseResponse({
+      cursor: 160,
+      brands: [brand('b1', 'Points Brand')],
+      flavours: [flavour('f1', 'b1', 'Points Flavour')],
+      editions: [
+        edition('e-points', 'f1', 'With Points', {
+          points: {
+            rarity: 3,
+            ownerCount: 2,
+            activeMembers: 4,
+            discovererBonus: 5,
+            activeBonus: true,
+          },
+        }),
+        edition('e-no-points', 'f1', 'Without Points'),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    const withPoints = await store.getEdition('e-points')
+    expect(withPoints?.points).toEqual({
+      rarity: 3,
+      ownerCount: 2,
+      activeMembers: 4,
+      discovererBonus: 5,
+      activeBonus: true,
+    })
+
+    const withoutPoints = await store.getEdition('e-no-points')
+    expect(withoutPoints?.points).toBeUndefined()
+
+    // listEditions preserves points too.
+    const editions = await store.listEditions()
+    const listed = editions.find((e) => e.id === 'e-points')
+    expect(listed?.points?.rarity).toBe(3)
+  })
+
+  it('rejects an edition with a malformed points field', async () => {
+    // Apply valid prior data first so the store has cursor=1; the invalid
+    // attempts below must leave that state untouched.
+    await store.applySyncResponse(baseResponse({ cursor: 1 }))
+
+    const invalidCases: unknown[] = [
+      { rarity: 'high', ownerCount: 1, activeMembers: 2, discovererBonus: 0, activeBonus: false },
+      { rarity: 3, ownerCount: NaN, activeMembers: 2, discovererBonus: 0, activeBonus: false },
+      { rarity: 3, ownerCount: 1, activeMembers: 2, discovererBonus: 0, activeBonus: 'yes' },
+      { rarity: 3, ownerCount: 1, activeMembers: 2, discovererBonus: 0 },
+      null,
+      [1, 2, 3],
+    ]
+
+    for (const points of invalidCases) {
+      const invalid = {
+        ...baseResponse({ cursor: 161 }),
+        editions: [{ ...edition('e-bad', 'f1', 'Bad Points'), points }],
+      } as unknown as SyncCatalogResponse
+      await expect(store.applySyncResponse(invalid)).rejects.toThrow('Invalid sync response')
+    }
+
+    // Previous data untouched.
+    const meta = await store.getMeta()
+    expect(meta.cursor).toBe(1)
+  })
+
+  it('preserves points through applySyncResponse in memory mode', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 162,
+        editions: [
+          edition('e-points-mem', 'f1', 'Memory Points', {
+            points: {
+              rarity: 5,
+              ownerCount: 1,
+              activeMembers: 1,
+              discovererBonus: 0,
+              activeBonus: false,
+            },
+          }),
+        ],
+      }),
+    )
+
+    // Named storedEdition to avoid shadowing the `edition` helper function.
+    const storedEdition = await memStore.getEdition('e-points-mem')
+    expect(storedEdition?.points).toEqual({
+      rarity: 5,
+      ownerCount: 1,
+      activeMembers: 1,
+      discovererBonus: 0,
+      activeBonus: false,
+    })
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
   // lookupEan merged canonical (fix 5)
   // -------------------------------------------------------------------------
 

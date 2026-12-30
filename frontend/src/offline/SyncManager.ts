@@ -65,6 +65,16 @@ export type SyncManager = {
   subscribe(listener: (state: SyncState) => void): () => void
 }
 
+/** Dispatch an outbox-changed event to trigger a sync run. */
+export function notifyCatalogueMutation(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  try {
+    window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
+  } catch {
+    // A failing listener must not break the mutation.
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -158,14 +168,31 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
 
   /** A local mutation was enqueued: flush the outbox and pull resulting changes. */
   function handleOutboxChanged(): void {
+    // Skip while offline: no network call will succeed anyway. The online event
+    // or visibility change will trigger a sync when connectivity returns.
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
     requestSync()
   }
 
   // --- sync logic -------------------------------------------------------------
 
-  async function runSync(gen: number): Promise<void> {
+  async function runSync(gen: number, allowWhenOffline = false): Promise<void> {
     const userId = activeUserId
     if (userId === null) return
+
+    // Browser reports offline: skip the whole run without touching the outbox.
+    // Flushing while offline would fail with NETWORK_ERROR and increment each
+    // item's attempt counter / push nextRetryAt into the future; a sync
+    // triggered moments after connectivity returns would then skip those items
+    // (nextRetryAt in the future, no timer). Leaving the outbox untouched means
+    // the `online` event triggers a run that flushes them normally.
+    // Exception: manual syncNow() passes allowWhenOffline=true so an explicit
+    // user action can attempt recovery even if navigator.onLine falsely reports
+    // offline (e.g. browser bug or stale state).
+    if (!allowWhenOffline && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setState({ phase: 'offline' })
+      return
+    }
 
     setState({ phase: 'syncing' })
 
@@ -197,7 +224,19 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
         // below then pulls any changes those mutations caused. `flushOutbox`
         // handles per-item submit errors internally and returns a summary; store
         // errors propagate here and map to the error phase like sync errors.
-        await flushOutboxDep({ store, signal: controller.signal })
+        // `force: true`: lifecycle/user triggers are explicit retry opportunities,
+        // so retryable items whose nextRetryAt is still in the future are retried
+        // now instead of waiting for a later trigger (no timers). Items already
+        // marked `failed` are never auto-retried by force — they stay manual.
+        // `dispatchEvent: false`: this flush runs inside an in-flight sync; the
+        // outbox-changed event it would dispatch on applied/replayed items is
+        // handled by this very run, so suppressing it avoids a redundant rerun.
+        await flushOutboxDep({
+          store,
+          signal: controller.signal,
+          force: true,
+          dispatchEvent: false,
+        })
 
         if (gen !== generation) return
       }
@@ -379,7 +418,10 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
     const p: Promise<void> = (async () => {
       do {
         rerunRequested = false
-        await runSync(gen)
+        // Manual sync always attempts the network even when navigator.onLine is
+        // false, so a browser falsely reporting offline cannot permanently block
+        // recovery via the "Sync now"/"Retry sync" buttons.
+        await runSync(gen, true)
       } while (rerunRequested && activeUserId !== null && gen === generation)
     })().finally(() => {
       if (inFlightPromise === p) {

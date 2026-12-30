@@ -11,6 +11,7 @@ import {
   resolvePendingScan,
   createPendingScanDraftMutations,
   consumePendingScanDraft,
+  PENDING_SCANS_CHANGED_EVENT,
 } from './PendingScans'
 import type { PendingScan, PendingScansStore } from './PendingScans'
 import { openCatalogueStore } from './CatalogueStore'
@@ -860,6 +861,125 @@ describe('PendingScans', () => {
         expect(listener).not.toHaveBeenCalled()
       } finally {
         window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+  })
+
+  describe('PENDING_SCANS_CHANGED_EVENT', () => {
+    it('is dispatched after savePendingScan', async () => {
+      const ean = '4006381333931'
+
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await savePendingScan({ ean }, store)
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is dispatched after updatePendingScanDraft when record exists', async () => {
+      const ean = '4006381333931'
+      await savePendingScan({ ean, draft: { brandName: 'Brand A' } }, store)
+
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await updatePendingScanDraft(ean, { brandName: 'New Brand' }, store)
+        // Listener attached after the save, so only the update dispatches.
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is not dispatched after updatePendingScanDraft when record is missing', async () => {
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await updatePendingScanDraft('9999999999999', { brandName: 'X' }, store)
+        expect(listener).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is dispatched after deletePendingScan', async () => {
+      const ean = '4006381333931'
+      await savePendingScan({ ean }, store)
+
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await deletePendingScan(ean, store)
+        // Listener attached after the save, so only the delete dispatches.
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is dispatched after clearPendingScans', async () => {
+      const ean = '4006381333931'
+      await savePendingScan({ ean }, store)
+
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await clearPendingScans(store)
+        // Listener attached after the save, so only the clear dispatches.
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is not dispatched when save throws due to stale epoch', async () => {
+      const ean = '4006381333931'
+      const originalGetEpoch = store.getDataEpoch.bind(store)
+      let callCount = 0
+
+      // Spy: first call returns current epoch, later calls return current+1.
+      const spy = vi.spyOn(store, 'getDataEpoch').mockImplementation(() => {
+        callCount++
+        if (callCount === 1) return originalGetEpoch()
+        return originalGetEpoch() + 1
+      })
+
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await expect(savePendingScan({ ean }, store)).rejects.toThrow('Pending scans were cleared')
+        expect(listener).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is not dispatched when clear fails', async () => {
+      const failingStore: PendingScansStore = {
+        memoryOnly: false,
+        getDataEpoch: () => 0,
+        list: async () => [],
+        get: async () => null,
+        save: async (input) => ({ ...input, scannedAt: '', createdAt: '', updatedAt: '' }),
+        updateDraft: async () => null,
+        delete: async () => {},
+        clear: async () => {
+          throw new Error('Clear failed')
+        },
+        close: () => {},
+      }
+
+      const listener = vi.fn()
+      window.addEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
+      try {
+        await expect(clearPendingScans(failingStore)).rejects.toThrow('Clear failed')
+        expect(listener).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener(PENDING_SCANS_CHANGED_EVENT, listener)
       }
     })
   })

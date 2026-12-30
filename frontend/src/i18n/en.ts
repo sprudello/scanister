@@ -642,6 +642,29 @@ export const en = {
       generic: 'Could not send this item. You can retry or delete it.',
     },
   },
+  pending: {
+    waitingForNetwork: '{count} waiting for network',
+    outboxCount: '{count} changes',
+    scansCount: '{count} scans',
+    itemWaiting: 'Waiting for network',
+    viewWaiting: 'View waiting items',
+  },
+  offline: {
+    catalogueNotSaved:
+      'This part of the catalogue is not saved on this phone yet. Connect once to download it.',
+    collectionNotSaved:
+      'Your collection is not saved on this phone yet. Connect once to download it.',
+    editionNotSaved: 'This edition is not saved on this phone yet. Connect once to download it.',
+    needsNetworkForEdits: 'Editing names, merging and revision history need a network connection.',
+    revisionsOffline: 'Revision history needs a network connection.',
+    mergeHistoryOffline: 'Merge history needs a network connection.',
+    ownerNamesNeedNetwork: 'Owner names need a network connection.',
+    photoUnavailable: 'Photo unavailable offline',
+    findOfflineHint: 'Offline — your find will be saved on this phone and uploaded when online.',
+    createEditionOfflineHint:
+      'Offline — new entries will be saved on this phone and uploaded when online. Photos need a network connection for now.',
+    pendingSave: 'Saved offline. It will upload when you are online.',
+  },
   pendingScans: {
     title: 'Pending scans',
     back: 'Back',

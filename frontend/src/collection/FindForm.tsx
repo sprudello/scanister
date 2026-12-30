@@ -10,11 +10,13 @@ import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import { enqueueOutboxMutation } from '../offline/Outbox'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 import { navigate } from '../app/router'
 import { en } from '../i18n/en'
 import { COUNTRIES, countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
 import { isNetworkError } from '../lib/errors'
+import useOnlineStatus from '../lib/useOnlineStatus'
 
 type Props = {
   editionId: string
@@ -22,6 +24,8 @@ type Props = {
   onCancel: () => void
   /** Optional edition name for the queued outbox entry label. */
   editionName?: string
+  /** Called after the find was queued in the outbox (offline or network fallback). */
+  onQueued?: () => void
 }
 
 /** Map known find/photo error codes to friendly messages. */
@@ -48,7 +52,8 @@ function errorMessageFor(error: unknown): string {
  * Step 1: capture photo with CapturePhoto component.
  * Step 2: optional place text + country select, then upload and create find.
  */
-export default function FindForm({ editionId, onCreated, onCancel, editionName }: Props) {
+export default function FindForm({ editionId, onCreated, onCancel, editionName, onQueued }: Props) {
+  const online = useOnlineStatus()
   const [photo, setPhoto] = useState<CompressedPhoto | null>(null)
   const [placeText, setPlaceText] = useState('')
   const [countryCode, setCountryCode] = useState('')
@@ -129,6 +134,19 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName }
       setQueued(true)
     }
 
+    // Offline: skip the network calls entirely and queue the find directly.
+    if (!online) {
+      try {
+        await enqueueFind()
+        onQueued?.()
+      } catch (err: unknown) {
+        setError(errorMessageFor(err))
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
+
     try {
       // Upload the photo first, unless we already uploaded it for this selection.
       let photoId = uploadedPhotoId
@@ -146,6 +164,7 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName }
           // own photo atomically). Non-network errors keep the normal path.
           if (isNetworkError(err)) {
             await enqueueFind()
+            onQueued?.()
             return
           }
           throw err
@@ -163,12 +182,14 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName }
         })
 
         onCreated(find)
+        notifyCatalogueMutation()
       } catch (err: unknown) {
         // Network unavailable after a successful upload: queue the find. The
         // server mutation creates its own photo; the earlier uploaded photo row
         // may remain, which is acceptable.
         if (isNetworkError(err)) {
           await enqueueFind()
+          onQueued?.()
           return
         }
         throw err
@@ -203,6 +224,11 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName }
   if (!photo) {
     return (
       <div className="flex flex-col gap-4">
+        {!online && (
+          <p role="status" className="m-0 text-sm text-text-muted">
+            {en.offline.findOfflineHint}
+          </p>
+        )}
         <h2 className="m-0 text-lg font-bold">{en.findForm.photoStepHeading}</h2>
         <CapturePhoto onConfirm={handlePhotoConfirmed} onCancel={onCancel} disabled={saving} />
       </div>
@@ -212,6 +238,11 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName }
   // Step 2: details form.
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      {!online && (
+        <p role="status" className="m-0 text-sm text-text-muted">
+          {en.offline.findOfflineHint}
+        </p>
+      )}
       <h2 className="m-0 text-lg font-bold">{en.findForm.detailsStepHeading}</h2>
 
       {error && <ErrorState message={error} />}

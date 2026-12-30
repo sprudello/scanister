@@ -73,6 +73,15 @@ export type SyncPlace = {
   foundAt: string
 }
 
+/** Points breakdown for an edition as delivered by the sync response. */
+export type SyncEditionPoints = {
+  rarity: number
+  ownerCount: number
+  activeMembers: number
+  discovererBonus: number
+  activeBonus: boolean
+}
+
 /** An edition row as delivered by `GET /api/sync/catalog`. */
 export type SyncEdition = {
   id: string
@@ -93,6 +102,7 @@ export type SyncEdition = {
   discovererName: string | null
   titlePhotoId: string | null
   places: SyncPlace[]
+  points?: SyncEditionPoints
 }
 
 /** An EAN mapping row as delivered by `GET /api/sync/catalog`. */

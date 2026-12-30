@@ -183,6 +183,22 @@ function isStringOrNull(value: unknown): boolean {
   return value === null || typeof value === 'string'
 }
 
+/** Validate the optional synced points breakdown on an edition. */
+function isValidEditionPoints(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  return (
+    typeof value.rarity === 'number' &&
+    Number.isFinite(value.rarity) &&
+    typeof value.ownerCount === 'number' &&
+    Number.isFinite(value.ownerCount) &&
+    typeof value.activeMembers === 'number' &&
+    Number.isFinite(value.activeMembers) &&
+    typeof value.discovererBonus === 'number' &&
+    Number.isFinite(value.discovererBonus) &&
+    typeof value.activeBonus === 'boolean'
+  )
+}
+
 /**
  * Validate the shape of a sync response. Throws `Error('Invalid sync response')`
  * when any required field is missing or has the wrong type, so callers can roll
@@ -287,7 +303,8 @@ function validateSyncResponse(response: unknown): asserts response is SyncCatalo
 
   // editions: id/flavourId/name/normalizedName strings, source valid, mergedIntoId
   // string|null, deleted boolean, deletedAt string|null, canonicalId string,
-  // eans array of strings, ownerCount number, places array of objects.
+  // eans array of strings, ownerCount number, places array of objects, optional
+  // points breakdown.
   for (const edition of response.editions as unknown[]) {
     if (
       !isPlainObject(edition) ||
@@ -304,7 +321,8 @@ function validateSyncResponse(response: unknown): asserts response is SyncCatalo
       !(edition.eans as unknown[]).every((code) => typeof code === 'string') ||
       typeof edition.ownerCount !== 'number' ||
       !Array.isArray(edition.places) ||
-      !(edition.places as unknown[]).every((place) => isPlainObject(place))
+      !(edition.places as unknown[]).every((place) => isPlainObject(place)) ||
+      (edition.points !== undefined && !isValidEditionPoints(edition.points))
     ) {
       throw new Error('Invalid sync response')
     }

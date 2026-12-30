@@ -155,6 +155,14 @@ vi.mock('./points/Leaderboard', () => ({
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
 }))
+vi.mock('./offline/Outbox', async () => {
+  const actual = await vi.importActual<typeof import('./offline/Outbox')>('./offline/Outbox')
+  return { ...actual, dispatchOutboxChanged: vi.fn() }
+})
+vi.mock('./app/PendingBanner', () => ({
+  default: ({ active }: { active?: boolean }) =>
+    active ? <div data-testid="pending-banner" /> : null,
+}))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
   onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {
@@ -205,6 +213,8 @@ describe('App', () => {
     })
     // Should show setup form since setupRequired is true
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+    // PendingBanner is hidden on unauthenticated screens (active={Boolean(user)}).
+    expect(screen.queryByTestId('pending-banner')).not.toBeInTheDocument()
   })
 
   it('renders authenticated shell with tagline, nav and signed-in user', async () => {
@@ -226,6 +236,8 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Catalogue' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Feed' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    // PendingBanner renders on authenticated screens.
+    expect(screen.getByTestId('pending-banner')).toBeInTheDocument()
     // Default tab is Catalogue; switch to Me for account content
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
     expect(await screen.findByText(/Signed in as/)).toBeInTheDocument()
@@ -314,6 +326,13 @@ describe('App', () => {
     // Pending scans are cleared on logout alongside the catalogue store.
     const { clearPendingScans } = await import('./offline/PendingScans')
     expect(clearPendingScans).toHaveBeenCalled()
+
+    // E2-S7 finding: after clearing, outbox-changed is dispatched so mounted
+    // screens (notably PendingBanner) refresh and any stale pending banner resets.
+    const { dispatchOutboxChanged } = await import('./offline/Outbox')
+    await waitFor(() => {
+      expect(vi.mocked(dispatchOutboxChanged)).toHaveBeenCalled()
+    })
   })
 
   it('shows an error state with retry when the auth status fetch fails', async () => {

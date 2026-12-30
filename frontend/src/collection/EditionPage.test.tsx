@@ -2,12 +2,55 @@ import { render, screen, waitFor, within, fireEvent } from '@testing-library/rea
 import EditionPage from './EditionPage'
 import * as catalogApi from '../api/catalog'
 import type { ContentRevision, EditionDetail, MergeRecord } from '../api/catalog'
+import * as outbox from '../offline/Outbox'
 import { en } from '../i18n/en'
+import useOnlineStatus from '../lib/useOnlineStatus'
+import { readLocalEdition, isLocalCatalogueSynced } from '../offline/localCatalog'
+import type { LocalEditionDetail } from '../offline/localCatalog'
+import type { CompressedPhoto } from '../photos/compressImage'
 
 vi.mock('../api/catalog')
+vi.mock('../offline/Outbox', () => ({
+  enqueueOutboxMutation: vi.fn(),
+  OUTBOX_CHANGED_EVENT: 'scanister:outbox-changed',
+}))
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
 }))
+vi.mock('../lib/useOnlineStatus', () => ({
+  default: vi.fn(() => true),
+}))
+vi.mock('../offline/SyncManager', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../offline/SyncManager')>()
+  return {
+    ...actual,
+    notifyCatalogueMutation: vi.fn(),
+  }
+})
+vi.mock('../offline/localCatalog', () => ({
+  readLocalEdition: vi.fn(() => Promise.resolve(null)),
+  isLocalCatalogueSynced: vi.fn(() => Promise.resolve(false)),
+}))
+// Offline find flow: the real CapturePhoto compresses via canvas APIs that are
+// unavailable in jsdom, so mock it like FindForm.test.tsx does.
+vi.mock('../photos/CapturePhoto', () => ({
+  default: ({ onConfirm }: { onConfirm: (photo: CompressedPhoto) => void }) => (
+    <div data-testid="capture-photo">
+      <button type="button" onClick={() => onConfirm(makePhoto())}>
+        {en.photoCapture.confirm}
+      </button>
+    </div>
+  ),
+}))
+
+function makePhoto(): CompressedPhoto {
+  return {
+    full: new Blob([new Uint8Array(1024)], { type: 'image/jpeg' }),
+    preview: new Blob([new Uint8Array(512)], { type: 'image/jpeg' }),
+    width: 1024,
+    height: 768,
+  }
+}
 
 const mockEdition: EditionDetail = {
   id: 'e1',
@@ -44,6 +87,13 @@ const mockEdition: EditionDetail = {
 describe('EditionPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Mock URL.createObjectURL and revokeObjectURL for preview (FindForm renders it).
+    window.URL.createObjectURL = vi.fn(() => 'blob:test') as unknown as typeof URL.createObjectURL
+    window.URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL
+    // Default: online, no local edition cached.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
+    vi.mocked(readLocalEdition).mockResolvedValue(null)
+    vi.mocked(isLocalCatalogueSynced).mockResolvedValue(false)
     // RevisionHistory and MergeHistory render on load; keep their fetches resolved
     // so existing tests stay green.
     vi.mocked(catalogApi.getEditionRevisions).mockResolvedValue([])
@@ -644,5 +694,325 @@ describe('EditionPage', () => {
       expect(catalogApi.deleteEditionAdmin).toHaveBeenCalledWith('canonical-id')
       expect(router.navigate).toHaveBeenCalledWith('/catalog')
     })
+  })
+
+  // ---------------------------------------------------------------------------
+  // Offline tests (E2-S7)
+  // ---------------------------------------------------------------------------
+
+  it('renders local edition when offline', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = {
+      ...mockEdition,
+      eans: ['123456'],
+      myFindPending: false,
+      ownersUnavailable: false,
+    }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '330ml' })).toBeInTheDocument()
+    })
+    // Edit controls hidden offline.
+    expect(screen.queryByRole('button', { name: 'Edit name' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Merge edition' })).not.toBeInTheDocument()
+    // Offline notice shown.
+    expect(screen.getByText(en.offline.needsNetworkForEdits)).toBeInTheDocument()
+  })
+
+  it('hides revision history and shows offline notice when offline', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = { ...mockEdition }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '330ml' })).toBeInTheDocument()
+    })
+    // Revision history replaced by offline notice.
+    expect(screen.queryByTestId('revision-history')).not.toBeInTheDocument()
+    expect(screen.getByText(en.offline.revisionsOffline)).toBeInTheDocument()
+    // Merge history replaced by offline notice too (E2-S7).
+    expect(screen.queryByTestId('merge-history')).not.toBeInTheDocument()
+    expect(screen.getByText(en.offline.mergeHistoryOffline)).toBeInTheDocument()
+  })
+
+  it('shows ownerNamesNeedNetwork when owners unavailable', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = {
+      ...mockEdition,
+      owners: [],
+      ownerCount: 3,
+      ownersUnavailable: true,
+    }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText(en.offline.ownerNamesNeedNetwork)).toBeInTheDocument()
+    })
+  })
+
+  it('shows photoUnavailable placeholder when title photo fails to load', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const img = await screen.findByAltText('330ml')
+    // Simulate image load error.
+    fireEvent.error(img)
+
+    await waitFor(() => {
+      expect(screen.getByText(en.offline.photoUnavailable)).toBeInTheDocument()
+    })
+  })
+
+  it('shows pending badge when myFindPending is true', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = {
+      ...mockEdition,
+      myFind: {
+        id: 'fnd1',
+        editionId: 'e1',
+        userId: 'u1',
+        displayName: 'Alice',
+        photoId: 'p1',
+        clientFoundAt: '2026-01-01T10:00:00.000Z',
+        effectiveFoundAt: '2026-01-01T10:00:00.000Z',
+        receivedAt: '2026-01-01T10:00:01.000Z',
+        placeText: null,
+        placeCountry: null,
+        discoveryBonus: 0,
+        isDiscoverer: false,
+        createdAt: '2026-01-01T10:00:01.000Z',
+      },
+      myFindPending: true,
+    }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+    })
+  })
+
+  it('shows editionNotSaved notice when offline and local null unsynced', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(readLocalEdition).mockResolvedValue(null)
+    vi.mocked(isLocalCatalogueSynced).mockResolvedValue(false)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText(en.offline.editionNotSaved)).toBeInTheDocument()
+    })
+    // Retry button present.
+    expect(screen.getByRole('button', { name: en.common.retry })).toBeInTheDocument()
+  })
+
+  it('shows error when offline and local null but synced', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(readLocalEdition).mockResolvedValue(null)
+    vi.mocked(isLocalCatalogueSynced).mockResolvedValue(true)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    expect(screen.getByText(en.editionPage.errors.loadFailed)).toBeInTheDocument()
+  })
+
+  it('shows error state when readLocalEdition rejects offline', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(readLocalEdition).mockRejectedValue(new Error('IDB failure'))
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    expect(screen.getByText(en.editionPage.errors.loadFailed)).toBeInTheDocument()
+  })
+
+  it('clears offline notice and fetches API when transitioning online', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(readLocalEdition).mockResolvedValue(null)
+    vi.mocked(isLocalCatalogueSynced).mockResolvedValue(false)
+
+    const { rerender } = render(<EditionPage editionId="e1" />)
+
+    // Offline notice shown.
+    await screen.findByText(en.offline.editionNotSaved)
+
+    // Transition to online: notice clears, API fetch runs.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    rerender(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.queryByText(en.offline.editionNotSaved)).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(catalogApi.getEdition).toHaveBeenCalledWith('e1')
+    })
+  })
+
+  it('passes canonical edition id to FindForm when route prop is a merged alias', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = { ...mockEdition, id: 'canonical-id' }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+    vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+    render(<EditionPage editionId="alias-id" initialShowFindForm={true} />)
+
+    // Step 1 of the find form with the offline hint.
+    await screen.findByText(en.findForm.photoStepHeading)
+
+    // Confirm a photo, then submit: the offline path enqueues without network.
+    fireEvent.click(await screen.findByRole('button', { name: en.photoCapture.confirm }))
+    await screen.findByText(en.findForm.detailsStepHeading)
+    fireEvent.click(screen.getByRole('button', { name: en.findForm.saveButton }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+
+    // The payload uses the canonical edition id, not the alias route prop.
+    const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0]![0]
+    expect(call.payload).toMatchObject({ editionId: 'canonical-id' })
+  })
+
+  it('keeps the queued status card visible after an offline find is queued', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    // Local edition without a find: queuing adds one and triggers a reload.
+    const localEdition: LocalEditionDetail = { ...mockEdition, myFindPending: false }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+    vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+    render(<EditionPage editionId="e1" initialShowFindForm={true} />)
+
+    // Step 1 of the find form with the offline hint.
+    await screen.findByText(en.findForm.photoStepHeading)
+    expect(screen.getByText(en.offline.findOfflineHint)).toBeInTheDocument()
+
+    // Confirm a photo, then submit: the offline path enqueues without network.
+    fireEvent.click(await screen.findByRole('button', { name: en.photoCapture.confirm }))
+    await screen.findByText(en.findForm.detailsStepHeading)
+    fireEvent.click(screen.getByRole('button', { name: en.findForm.saveButton }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+
+    // The queued status card stays visible even though the reload now returns a
+    // local edition with myFind (E2-S7 defect fix).
+    await screen.findByText(en.findForm.savedOffline)
+    expect(screen.getByRole('button', { name: en.outbox.title })).toBeInTheDocument()
+
+    // Closing hides the card and resets the queued state.
+    fireEvent.click(screen.getByRole('button', { name: en.findForm.close }))
+    await waitFor(() => {
+      expect(screen.queryByText(en.findForm.savedOffline)).not.toBeInTheDocument()
+    })
+  })
+
+  it('merges pending local myFind over API response when online but not yet flushed', async () => {
+    // Online, API returns edition without myFind, but local has a pending find.
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const localEdition: LocalEditionDetail = {
+      ...mockEdition,
+      myFind: {
+        id: 'fnd-pending',
+        editionId: 'e1',
+        userId: 'u1',
+        displayName: 'Alice',
+        photoId: null,
+        clientFoundAt: '2026-01-08T10:00:00.000Z',
+        effectiveFoundAt: '2026-01-08T10:00:00.000Z',
+        receivedAt: '2026-01-08T10:00:01.000Z',
+        placeText: null,
+        placeCountry: null,
+        discoveryBonus: 0,
+        isDiscoverer: false,
+        createdAt: '2026-01-08T10:00:01.000Z',
+      },
+      myFindPending: true,
+    }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    // The pending badge should appear because myFindPending is true.
+    await waitFor(() => {
+      expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+    })
+  })
+
+  it('shows error state when API fails with non-network error and local data exists', async () => {
+    // Non-network server error (e.g. 500) should show error, not fall back to local.
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.getEdition).mockRejectedValue(
+      new ApiError(500, 'INTERNAL_ERROR', 'Server error'),
+    )
+    const localEdition: LocalEditionDetail = { ...mockEdition }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    // Should show the ApiError message, not the local edition.
+    expect(screen.getByText('Server error')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '330ml' })).not.toBeInTheDocument()
+  })
+
+  it('falls back to local edition when API returns 404 and local has pending edition', async () => {
+    // 404 with a pending local edition (created offline) should show the local edition.
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.getEdition).mockRejectedValue(
+      new ApiError(404, 'EDITION_NOT_FOUND', 'Edition not found'),
+    )
+    const localEdition: LocalEditionDetail = {
+      ...mockEdition,
+      editionPending: true,
+    }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    // Should show the local edition, not an error.
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '330ml' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows error state when API returns 500 and local has pending edition', async () => {
+    // A server error (500) must not fall back to the pending local edition;
+    // only network errors and 404s do.
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.getEdition).mockRejectedValue(
+      new ApiError(500, 'INTERNAL_ERROR', 'Server error'),
+    )
+    const localEdition: LocalEditionDetail = {
+      ...mockEdition,
+      editionPending: true,
+    }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    // Should show the ApiError message, not the local pending edition.
+    expect(screen.getByText('Server error')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '330ml' })).not.toBeInTheDocument()
   })
 })

@@ -4,7 +4,7 @@
 
 ## Status overview
 
-Epic 0, Epic 1, Epic 2, Epic 3 and Epic 4 are complete and archived; Epic 5 is next; later stories below are `[ ]` todo.
+Epic 0, Epic 1, Epic 3 and Epic 4 are complete and archived; **Epic 2 is reopened** after the first real-iPhone offline test failed (offline screens still relied on API calls); Epic 5 is active and Epic 11 feedback stories must be completed before Epic 6; later stories below are `[ ]` todo unless marked otherwise.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -39,6 +39,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E2-S4 | Effective scan time and clock-skew protection | `[x]` done |
 | E2-S5 | Offline unknown scans and pending scan resolution | `[x]` done |
 | E2-S6 | Service worker offline assets and private-data hardening | `[x]` done |
+| E2-S7 | Offline-first screens, pending UI and real offline browser E2E | `[x]` done |
 | E3-S1 | Duplicate warnings and similar-name detection | `[x]` done |
 | E3-S2 | Typo corrections with visible revision history | `[x]` done |
 | E3-S3 | Reversible edition merge | `[x]` done |
@@ -51,6 +52,10 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E5-S2 | Search screen with filters and sort | `[x]` done |
 | E5-S3 | Wish list | `[ ]` todo |
 | E5-S4 | Member collections and comparison | `[ ]` todo |
+| E11-S1 | Robust multi-frame barcode scanner and scan confirmation | `[ ]` todo (before Epic 6) |
+| E11-S2 | Create edition with photo saves find atomically | `[ ]` todo (before Epic 6) |
+| E11-S3 | Standard edition type, flavour-scoped duplicates and migration | `[ ]` todo (before Epic 6) |
+| E11-S4 | Searchable one-hand country picker | `[ ]` todo (before Epic 6) |
 | E6-S1 | Achievement store, rule engine and evaluation | `[ ]` todo |
 | E6-S2 | Achievements screen and badge UI | `[ ]` todo |
 | E6-S3 | Achievement persistence across merges, undo, deletes and account deletion | `[ ]` todo |
@@ -412,9 +417,30 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-epics).
 
-### Epic 2 — Offline-first (Milestone M2)
+### Epic 2 — Offline-first (Milestone M2) — REOPENED after device feedback
 
-Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-epics).
+Original stories and Done notes are in [`docs/implementation-archive.md`](docs/implementation-archive.md#epic-2--offline-first-milestone-m2). Reopened on 2026-12-30 because the first real-iPhone offline test failed: catalogue browse, edition pages and My collection call REST APIs directly, and online changes were not guaranteed to be in the local store before going offline. Closed by E2-S7 (2026-12-30): E2-S2, E2-S3, E2-S5 and E2-S6 are `[x]` done again after the real offline browser E2E passed; the screen/action offline audit is in `docs/features.md` → Offline screen behavior (E2-S7).
+
+#### E2-S7 — Offline-first screens, pending UI and real offline browser E2E — `[x]` done
+
+**Priority:** Must (blocker before any next story claiming offline support)  
+**Size:** L  
+**Dependencies:** E2-S2, E2-S3, E2-S5, E2-S6, E1-S7, E1-S8, E1-S9  
+
+**Goal:** Make real screens use the phone's local catalogue/finds/outbox so the app works with the network off: catalogue browse, edition pages, My collection, local find creation with photos, known/unknown scans, pending state counts, clear "needs network" notices before input, and a real-browser production-build service-worker E2E proving nothing is lost or duplicated.
+
+**Acceptance criteria:**
+- Catalogue tab, brand/flavour/edition lists, edition pages and My collection read from the local IndexedDB catalogue first (including pending outbox overlays) and refresh on `CATALOGUE_UPDATED_EVENT`; offline they show saved data rather than API error screens; online mutations reach local store reliably (write-through or immediate sync trigger) so closing the app right after creating an edition/find still has it offline.
+- Offline edition page shows truthful locally available data (names, EANs, owner count/discoverer/title/photo state, places, my find/places, local rarity/points info); data not present locally is not fabricated; unsupported network-only actions (merge/name edit/admin/revisions/leaderboard/points fetch/etc.) clearly say they need network *before* the user fills input, with controls disabled/hidden and explanation.
+- Adding a find with photo works offline for known editions: photo blobs retained in IndexedDB, pending find visible in My collection/edition/outbox; known can scanned offline opens local edition; unknown can saved as pending scan; no input or photo lost; retry never duplicates finds/photos.
+- Pending count + "waiting for network" indicator globally visible (e.g. app shell/banner and pending links) whenever outbox/pending scans are non-empty; updates on enqueue/flush; pending items clearly listed.
+- Known and unknown scans offline with photos work end-to-end; when online, outbox flushes exactly once (client mutation idempotency verified).
+- Every screen/action offline behavior documented in a table in `docs/features.md` (works offline / needs network + why); all network-only forms warn before input.
+- Real-browser E2E test (production runtime build, real service worker, no mocks, phone viewport) covers: sign in → create edition and find → go offline → close/reopen app → catalogue and collection visible → scan known and unknown cans with photos → go online → both are on server exactly once. Script under repo/e2e or documented `/tmp` path plus CI/documented command as feasible.
+- AGENTS.md rule added: a story claiming offline support is only done after such a real-browser offline test.
+- Tests: component/unit tests for local-first screens, offline warnings, pending counts, idempotent retry; full backend/frontend suites; docs check; two knobler reviews.
+
+**Done notes:** Root cause of the reopened offline defect confirmed by real-browser repro: screens called REST APIs directly and online mutations did not trigger catalogue sync. Implemented `frontend/src/offline/localCatalog.ts` read adapters (brands, brand/flavours, flavour/editions, edition detail, collection, sync check) mapping `CatalogueStore` + pending outbox overlays to API DTO shapes; collection resolves canonical merged ids, dedupes to earliest find per canonical and hides deleted canonical clusters; edition detail includes `myFindPending`/`editionPending`, owner list unavailable (`ownersUnavailable`) offline, synced optional `edition.points` or derived rarity fallback, local places/myFind, no fabricated data; `pending` markers preserved on local brand/flavour/edition summaries. `useOnlineStatus` tracks navigator state. BrandList/FlavourList/FlavourPage/EditionPage/MyCollection read API online and local offline, silently fall back to local only on network errors (EditionPage also for a pending offline-created edition on 404; HTTP/API errors show normal error state), show calm unsynced notices with Retry when never synced, and silently refresh on `CATALOGUE_UPDATED_EVENT`/`OUTBOX_CHANGED_EVENT`; online successful reads merge local `pending: true` overlays (pending brands/flavours/editions/collection items, pending myFind) without merging non-pending stale rows. EditionPage hides edit/merge/admin/revision/merge-history controls with notices before input offline, catches local read failures, clears stale notices on reconnect, passes canonical `edition.id` to FindForm, keeps "Saved offline..." card visible after pending overlay reload and shows pending badge. FindForm offline/network-failure path queues `CREATE_FIND` with photo blobs, keeps offline hint, no input/photo lost. CreateEditionFlow/FindForm/NameEditor/MergeDialog/MergeHistory/AdminCatalogControls (delete/restore) call `notifyCatalogueMutation()` after successful online mutations to trigger sync. New global `PendingBanner` on authenticated screens below OfflineBanner (`active={Boolean(user)}`, request-id race guard, text-only `role=status`, ≥44px View waiting items -> `/outbox` or `/pending-scans`) counts outbox + pending scans, refreshes on outbox/pending-scans/catalogue-updated/online/offline/visibility events; logout/401 clears data then dispatches outbox-changed. `PENDING_SCANS_CHANGED_EVENT` dispatched after pending scan save/update/delete/clear; `OUTBOX_CHANGED_EVENT` dispatched on enqueue/retry/delete even offline; `flushOutbox` accepts `dispatchEvent:false`. SyncManager skips network work while `navigator.onLine === false` (no failed attempts/backoff), sets phase offline, passes `force:true, dispatchEvent:false` to flush (retryable backoff items retried on next trigger, no self-triggered rerun, failed items stay manual), and manual `syncNow()` bypasses the offline skip. Offline behavior table + design/architecture/development/AGENTS docs updated; new durable script `e2e/offline-e2e.cjs` + Compose `e2e-offline` service + freshness guard; AGENTS rule requires real-browser offline test. Verified: frontend `npm run format:check`, lint 0 errors/3 pre-existing Scanner warnings, 83 files / 1778 tests, build; backend `./mvnw -B spotless:apply test` 423 tests; `python3 scripts/check-docs.py`; production runtime build + real service worker offline E2E passed (sign in, create edition/find, offline close/reopen, catalogue/collection/edition, known EAN find with photo queued, unknown EAN pending scan, reopen pending badge, online exactly-once server counts `{created:1,collected:1,classic:1,total:2}`, pending scan preserved; screenshots `e2e/screenshots/`); two knobler reviews + re-reviews applied fixes (canonical alias find id, strict network-only fallback, synced-empty fallback, canonical collection semantics, online mutation sync triggers, pending overlays online, PendingBanner gating/race/logout/accessibility, sync rerun/manual retry, E2E freshness/waits, pending marker ghost filtering) and final correctness/security re-reviews clean. Residual: local points fallback without synced `edition.points` derives only current user's discoverer bonus (other discoverer bonus may show 0 until sync); pending outbox count includes failed items needing manual retry; pre-existing failed outbox item blocks later queued items; direct online `POST /api/finds` has no idempotency key (addressed in E11-S2); synced photos are not service-worker cached (placeholders offline); unknown scan offline saves a pending scan without photo (create-with-photo E11-S2); browser `navigator.onLine` false positives handled by network fallback/force retry/manual sync, remaining stuck-false UI gating is a browser limitation.
 
 ### Epic 3 — Editions, duplicates, corrections, merges and delete (Milestone M3)
 
@@ -967,6 +993,82 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 **Docs:** docs/features.md optional contributions subsection, docs/architecture.md API summary/diagram/assumptions/data model note, docs/operations.md env vars + admin runbook with staging warning, AGENTS.md invariant/testing rules, ADR-016.
 
 **Parallel notes:** Priority Could backlog story scheduled after M3; depends on E1-S5 EAN lookup and E1-S7 finds/edition (available after M1/M3). Does not touch the offline flow; safe to implement independently of later epics.
+
+---
+
+### Epic 11 — Real-device feedback follow-ups (priority before Epic 6)
+
+**Goal:** Fix issues found on the first real iPhone test: unreliable barcode reads, create-with-photo not counting as found, noisy duplicate warnings and country picker usability. These stories must be completed after E2-S7 and before starting Epic 6; existing Epic 5 stories remain in the plan.
+
+#### E11-S1 — Robust multi-frame barcode scanner and scan confirmation — `[ ]` todo
+
+**Priority:** Must (before Epic 6)  
+**Size:** L  
+**Dependencies:** E0-S10, E1-S4, E1-S5  
+
+**Goal:** Make scanning accept only confirmed, valid barcodes in poor light: multi-frame agreement, check-digit/symbology validation, ROI/higher resolution/continuous autofocus, scanning feedback, and a large post-scan confirmation with one-tap Scan again before anything is saved.
+
+**Acceptance criteria:**
+- Accept a code only after the same value is read in several consecutive frames within a short time window; start with 3 matching EAN-13 reads (tunable by tests); any different value resets the counter.
+- Validate check digit and allow only EAN-13, EAN-8, UPC-A and UPC-E; reject invalid check digits and unsupported symbologies. EAN-8 and UPC-E require clearly more matching reads than EAN-13 (because they misread more easily).
+- Read only the area inside the on-screen scan frame plus a small margin (ROI crop/region hint); request higher camera resolution and continuous autofocus where supported.
+- While reading show "Hold still…"; after a few seconds without a result, suggest torch and manual entry (torch available only when device supports it).
+- After a scan show the code large with "Scan again" next to it; scanning again returns to live scanner without saving anything; saving/lookup proceeds only after confirmation (or clearly defined confirmation flow).
+- Test with fake camera videos: dark, noisy, blurred and tilted; report wrong reads and time-to-detection before and after in story Done notes/report; no wrong code accepted at the cost of slower scan.
+- Scanner logic pure/testable with fake video frames and fake clock/timers (no real sleeps except bounded harness); unit/component tests for frame consensus, reset on different value, check digit/symbology thresholds (EAN-13/EAN-8/UPC-A/UPC-E), ROI, hints, confirmation/Scan again; docs updated; browser real camera fake-device check at phone size.
+
+**Areas and files:** `frontend/src/scanner/` scanner modules/Screen/ManualEntry, `frontend/src/api/catalog.ts` maybe lookup code constants, tests incl fake video assets/scripts, docs/features.md scanning, docs/design.md scanner pattern.
+
+#### E11-S2 — Create edition with photo saves find atomically — `[ ]` todo
+
+**Priority:** Must (before Epic 6)  
+**Size:** M  
+**Dependencies:** E1-S6, E1-S7, E2-S3, E2-S7  
+
+**Goal:** Creating an edition with a photo also counts as found in one atomic step: edition + photo + find with discoverer/points/date/place/country; without a photo only the edition is created, with clear messaging before saving and button text that states what happens.
+
+**Acceptance criteria:**
+- When a photo is added while creating brand/flavour/edition, save edition and my find together in one step: find appears in My collection, user is discoverer if first, points/date/country/place set; retry never creates a second find (idempotency key / single server transaction or outbox chain with idempotent sync mutation).
+- Without a photo only edition is created, no find; clear message before saving e.g. "Add a photo to put it in your collection".
+- Button text reflects action: "Create and add to my collection" when photo present, "Create only" without.
+- Works the same offline (photo + find queued atomically when online/offline failure, waits in outbox, uploads exactly once when back online) and existing create-without-photo flow stays offline-capable.
+- Tests: component/flow tests online/offline with/without photo, photo upload failure/network mid-flow no duplicates/loss, backend tests for atomic create-with-find idempotency/points/discoverer; docs/features/architecture updated; real-browser offline check.
+
+**Areas and files:** `frontend/src/catalog/CreateEditionFlow.tsx`, `frontend/src/api/catalog.ts`/`collection.ts`, `frontend/src/api/sync.ts`, `frontend/src/offline/Outbox.ts`, backend catalogue/find/sync endpoints + migration if needed, tests, docs.
+
+#### E11-S3 — Standard edition type, flavour-scoped duplicate warnings and migration — `[ ]` todo
+
+**Priority:** Must (before Epic 6)  
+**Size:** L  
+**Dependencies:** E1-S1, E1-S6, E3-S1, E2-S7  
+
+**Goal:** Replace free-text "Standard" edition names with a built-in standard edition type, scope duplicate warnings to the same brand/flavour, handle new barcodes for flavours with an existing Standard, preserve data through a migration, and present Standard discreetly in lists.
+
+**Acceptance criteria:**
+- Editions have a type distinction: Standard (built-in, first edition of a flavour preselected) vs Special edition (name required); Standard names are not typed; each flavour has at most one Standard edition.
+- Edition-name duplicate/similarity warnings compare only inside the same brand and flavour, never across brands/flavours (e.g. "Summer Edition" or "Standard" at multiple brands gives no warning); similar-name warnings for brands and flavours remain (flavours compared only within the same brand).
+- Scanning a new barcode for a flavour that already has a Standard edition shows no generic duplicate warning; ask "Same can with another barcode?" and offer to link the barcode to the existing Standard edition or create a special edition (both online and offline flows consistent).
+- Migration converts existing editions named "Standard" (any case) to the Standard type without losing finds/photos/points; if a flavour already has two such editions, keep both and report it (no auto-merge), with tested dry/report behavior.
+- Lists show Standard discreetly (flavour name is enough; only special editions show their name); edition page/search/merge/correction/sync DTOs updated appropriately with backward compatibility.
+- Tests: Standard at two brands no warning; second Standard in same flavour yields barcode question/linking; similar special edition name in same flavour warns; migration preserves data/reports duplicate-standard flavours; offline behavior same; docs/architecture/Flyway migration/ADR updated.
+
+**Areas and files:** new Flyway migration + backend catalogue/edition model/DTOs/sync/similarity/merge logic, frontend create-edition flow, edition lists/detail/search, SimilarityDetector, CreateEditionFlow, tests, docs.
+
+#### E11-S4 — Searchable one-hand country picker — `[ ]` todo
+
+**Priority:** Must (before Epic 6)  
+**Size:** M  
+**Dependencies:** E1-S7, E5-S1 (normalization/scoring), E2-S7  
+
+**Goal:** Replace the long country list with a search field that finds countries by code or localized names immediately, case-insensitively and typo-tolerantly, shows last used then core countries then alphabetical others, preselects last used and clears in one tap, usable one-handed with keyboard open and offline.
+
+**Acceptance criteria:**
+- Typing code (CH) or name (Switzerland, Schweiz, Suisse) finds the country at once, case-insensitive and typo-tolerant (reuse E5 normalization/scoring).
+- Before typing show last used countries first, then Switzerland, Germany, Austria, France, Italy, then all others alphabetically; deduplicate.
+- Preselect last used country (stored locally, offline) with one-tap clear; works in FindForm/edit flows using country picker; one-hand/keyboard-open layout (search input top, results in thumb reach, ≥44px rows, no obscured active field); all offline.
+- Tests: code/name multilingual/typo search, ordering/recents/defaults/preselection/clear, localStorage persistence/fallback, one-hand accessibility labels; docs/design/features updated; browser check at phone size.
+
+**Areas and files:** `frontend/src/lib/countries.ts`, new `CountryPicker` component + tests, FindForm/CreateEditionFlow/other country inputs, i18n, docs/design.md, docs/features.md.
 
 ---
 

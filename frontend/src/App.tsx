@@ -11,6 +11,7 @@ import {
 import { isNetworkError, userFacingError } from './lib/errors'
 import { getCatalogueStore } from './offline/CatalogueStore'
 import { clearPendingScans } from './offline/PendingScans'
+import { dispatchOutboxChanged } from './offline/Outbox'
 import AuthScreen from './auth/AuthScreen'
 import About from './app/About'
 import AdminUsers from './app/AdminUsers'
@@ -40,6 +41,7 @@ import Card from './components/ui/Card'
 import ErrorState from './components/ui/ErrorState'
 import LoadingState from './components/ui/LoadingState'
 import OfflineBanner from './components/ui/OfflineBanner'
+import PendingBanner from './app/PendingBanner'
 import UpdateBanner from './components/ui/UpdateBanner'
 import SyncStatus from './app/SyncStatus'
 import { createSyncManager } from './offline/SyncManager'
@@ -126,14 +128,19 @@ function safeDecode(value: string): string {
 
 /** Clear all local catalogue data (called on logout/401/unauthenticated). */
 function clearLocalCatalogueData(): void {
-  void getCatalogueStore()
-    .then((store) => store.clearAll())
-    .catch(() => {
-      // Non-critical: if the store is unavailable, nothing to clear.
-    })
-  void clearPendingScans().catch(() => {
-    // Non-critical: pending scans are cleared best-effort alongside the store.
-  })
+  // Clear the catalogue store and pending scans, then dispatch outbox-changed so
+  // mounted screens (notably PendingBanner) refresh their counts after the clear.
+  // Failures are non-critical: the event still fires so stale banners reset.
+  void Promise.allSettled([
+    getCatalogueStore()
+      .then((store) => store.clearAll())
+      .catch(() => {
+        // Non-critical: if the store is unavailable, nothing to clear.
+      }),
+    clearPendingScans().catch(() => {
+      // Non-critical: pending scans are cleared best-effort alongside the store.
+    }),
+  ]).finally(() => dispatchOutboxChanged())
 }
 
 export default function App() {
@@ -391,6 +398,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <Onboarding initialInviteToken={token} onAuthenticated={handleRouteAuthenticated} />
       </div>
     )
@@ -402,6 +410,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <RecoveryComplete token={token} onAuthenticated={handleRouteAuthenticated} />
       </div>
     )
@@ -424,6 +433,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <DeviceCheck />
       </div>
     )
@@ -435,6 +445,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <InstallGuide onDismiss={() => navigate('/')} />
       </div>
     )
@@ -469,6 +480,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         {showOnboarding ? (
           <Onboarding
             onAuthenticated={handleAuthenticated}
@@ -491,6 +503,7 @@ export default function App() {
         <div className="min-h-dvh bg-canvas text-text">
           {updateAvailable && <UpdateBanner />}
           <OfflineBanner forcedOffline={offline} />
+          <PendingBanner active={Boolean(user)} />
           <main className="shell">
             <ErrorState message={en.admin.errors.adminRequired} />
           </main>
@@ -502,6 +515,7 @@ export default function App() {
         <div className="min-h-dvh bg-canvas text-text">
           {updateAvailable && <UpdateBanner />}
           <OfflineBanner forcedOffline={offline} />
+          <PendingBanner active={Boolean(user)} />
           <main className="shell">
             <DeletedEditionsAdminSection />
           </main>
@@ -512,6 +526,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <AdminUsers />
       </div>
     )
@@ -523,6 +538,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <About onBack={() => navigate('/')} />
       </div>
     )
@@ -552,6 +568,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto max-w-[480px] p-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
           <CreateEditionFlow
             ean={ean}
@@ -572,6 +589,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
             <Button
@@ -600,6 +618,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <OutboxScreen
             onBack={() => navigate('/')}
@@ -617,6 +636,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <PendingScansScreen onBack={() => navigate('/')} syncNow={() => syncManager.syncNow()} />
         </main>
@@ -630,6 +650,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
             <Button variant="ghost" onClick={() => navigate('/')} aria-label={en.collection.back}>
@@ -649,6 +670,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
             <Button
@@ -674,6 +696,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
             <Button
@@ -697,6 +720,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
             <Button
@@ -719,6 +743,7 @@ export default function App() {
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
             <Button
@@ -800,6 +825,7 @@ export default function App() {
     <div className="min-h-dvh bg-canvas text-text">
       {updateAvailable && <UpdateBanner />}
       <OfflineBanner forcedOffline={offline} />
+      <PendingBanner active={Boolean(user)} />
       <header className="mx-auto flex max-w-[480px] items-center justify-between px-6 pt-[calc(16px+env(safe-area-inset-top))]">
         <div>
           <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>

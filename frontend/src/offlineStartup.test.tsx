@@ -86,6 +86,8 @@ vi.mock('./app/PendingScansScreen', () => ({
 }))
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
+  listPendingScans: vi.fn(async () => []),
+  PENDING_SCANS_CHANGED_EVENT: 'scanister:pending-scans-changed',
 }))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),

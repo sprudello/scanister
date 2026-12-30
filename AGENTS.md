@@ -53,6 +53,7 @@ Detailed per-feature behavior, with the story that introduced it, is in [`docs/f
 - Do not raise timeouts to hide races, and do not weaken assertions.
 - Backend tests use temp SQLite file per test context; no shared database state between tests.
 - Mock Open Food Facts and Web Push fetch calls in tests; OFF contribution writes use a fake HTTP server; never hit external services during automated testing; manual OFF checks use staging only.
+- A story that claims offline support is only done after a real-browser test against the production build with the real service worker (no mocks) covering the offline flow: sign in, create edition/find, go offline, close/reopen app, catalogue/collection visible, scan known/unknown cans with photos, go online, items on server exactly once.
 
 ---
 
@@ -77,7 +78,7 @@ Also in [`docs/development.md`](docs/development.md) and [`docs/workflow.md`](do
 
 - [ ] All acceptance criteria demonstrably met
 - [ ] Every user-facing feature added or changed is reachable by tapping through the app from the home screen (or via a shared public link such as an invite/recovery link); verify the entry point exists instead of relying on typing a URL
-- [ ] Tests/build/lint pass, including new tests for changed logic
+- [ ] Tests/build/lint pass, including new tests for changed logic; offline-support stories also require the real-browser production-build test (see Testing rules)
 - [ ] No regression in existing behavior
 - [ ] `IMPLEMENTATION.md` status, Done notes, and status overview table updated; completed epics/milestones archived unchanged to `docs/implementation-archive.md` with a link left in `IMPLEMENTATION.md`
 - [ ] `README.md`, `AGENTS.md`, `docs/features.md`, and `docs/architecture.md` updated if behavior, commands, or structure changed; the ADR file under `docs/adr/` and the `docs/adr.md` index row added when decisions change
@@ -109,9 +110,10 @@ All backend and frontend build, run, test, lint, and format commands go through 
 | Apply frontend formatting | `docker compose run --rm frontend npm run format` |
 | Create an admin recovery link (when only admin loses phone) | `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` |
 | Run scanner E2E test (real Chromium + fake camera) | `docker compose --profile tools run --rm --name scratch-scanner-e2e e2e` |
+| Run offline real-browser E2E (production build + real service worker) | `docker compose --profile tools run --rm --name scratch-offline-e2e e2e-offline` |
 | Validate documentation links, anchors, and ADR index | `python3 scripts/check-docs.py` |
 
-The docs check is required whenever documentation changes; CI runs it on every push and pull request via the `docs-check` job in `.github/workflows/ci.yml`. The `e2e` service is also in the `tools` profile (optional, not part of CI): it needs a running app server reachable on port 24752 (e.g. a clean scratch container), uses `network_mode: host` (Linux), and writes screenshots to `e2e/screenshots/`.
+The docs check is required whenever documentation changes; CI runs it on every push and pull request via the `docs-check` job in `.github/workflows/ci.yml`. The `e2e` service is also in the `tools` profile (optional, not part of CI): it needs a running app server reachable on port 24752 (e.g. a clean scratch container), uses `network_mode: host` (Linux), and writes screenshots to `e2e/screenshots/`. The `e2e-offline` service is also in the `tools` profile; it needs a fresh runtime-build server with an empty data dir on port 24752, uses `network_mode: host` (Linux), and writes screenshots to `e2e/screenshots/`.
 
 Never change the external port away from `24751`; it is configurable only through `HOST_PORT` in `.env`. The backend test command rebuilds the test image and starts SQLite automatically via the `test` profile. The default `app` service builds the JRE-only `runtime` Dockerfile stage (just the jar, non-root, with a healthcheck); Maven and Spotless commands use the `dev` service (`dev` stage with sources and a Maven cache, bind-mounted `src`, `pom.xml`, and `.mvn`), which is only available in the `test` profile; the `test` service also runs under the `test` profile. The `app` service does not bind-mount `mvnw`; it uses the executable wrapper from the image so the commands also work on Windows/Docker Desktop. The `frontend` service is in the `tools` profile, so `docker compose up` does not start it; `docker compose run` can still run it directly. `docker compose build app` builds the frontend and embeds its static assets in the Spring Boot jar. Compose bind mounts use the `:z` SELinux relabeling option so the documented commands work on SELinux-enforcing hosts; Docker ignores the label on non-SELinux hosts.
 

@@ -1,13 +1,29 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import FlavourList from './FlavourList'
 import * as catalogApi from '../api/catalog'
 import * as router from '../app/router'
 import type { BrandDetail, ContentRevision, FlavourWithCounts } from '../api/catalog'
+import type { LocalBrandDetail, LocalFlavourSummary } from '../offline/localCatalog'
+import { en } from '../i18n/en'
+import { NetworkError } from '../lib/errors'
+import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
+import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 
 vi.mock('../api/catalog')
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
 }))
+// Offline fallback modules (E2-S7): default to online with no local data.
+vi.mock('../lib/useOnlineStatus', () => ({
+  default: vi.fn(() => true),
+}))
+vi.mock('../offline/localCatalog', () => ({
+  readLocalBrand: vi.fn(async () => null),
+  isLocalCatalogueSynced: vi.fn(async () => false),
+}))
+
+import useOnlineStatus from '../lib/useOnlineStatus'
+import * as localCatalog from '../offline/localCatalog'
 
 function makeFlavour(
   overrides: Partial<FlavourWithCounts> & { id: string; name: string },
@@ -41,6 +57,10 @@ function makeBrand(overrides: Partial<BrandDetail> & { id: string; name: string 
 describe('FlavourList', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Reset offline fallback defaults so per-test overrides don't leak.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(null)
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(false)
     // RevisionHistory renders on load; keep its fetch resolved so existing tests stay green.
     vi.mocked(catalogApi.getBrandRevisions).mockResolvedValue([])
     vi.mocked(catalogApi.updateBrandName).mockImplementation(async (id: string, name: string) => ({
@@ -97,7 +117,7 @@ describe('FlavourList', () => {
   })
 
   it('shows error state with retry when fetch fails', async () => {
-    vi.mocked(catalogApi.getBrand).mockRejectedValue(new Error('Network down'))
+    vi.mocked(catalogApi.getBrand).mockRejectedValue(new NetworkError())
     render(<FlavourList brandId="b1" />)
 
     await waitFor(() => {
@@ -256,5 +276,238 @@ describe('FlavourList', () => {
       expect(within(history).getByText('Red Bull')).toBeInTheDocument()
       expect(within(history).getByText('Monster')).toBeInTheDocument()
     })
+  })
+
+  // --- E2-S7 offline fallback -------------------------------------------------
+
+  it('renders local brand when the API fails while online', async () => {
+    vi.mocked(catalogApi.getBrand).mockRejectedValue(new NetworkError())
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Original')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the error state for a server error even when local data exists', async () => {
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.getBrand).mockRejectedValue(
+      new ApiError(500, 'INTERNAL_ERROR', 'Server exploded'),
+    )
+    // Local data would be available but must not be used for HTTP/API errors.
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', flavours: [] }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    expect(screen.getByText(en.catalogBrowse.loadFailed)).toBeInTheDocument()
+    expect(localCatalog.readLocalBrand).not.toHaveBeenCalled()
+  })
+
+  it('renders local brand when offline without calling the API', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+    })
+    expect(catalogApi.getBrand).not.toHaveBeenCalled()
+  })
+
+  it('shows the offline notice when offline, unsynced and empty', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(null)
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(false)
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(en.offline.catalogueNotSaved)
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('shows the error state when offline, synced but brand missing', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(null)
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(true)
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    expect(screen.getByText(en.catalogBrowse.loadFailed)).toBeInTheDocument()
+  })
+
+  it('hides name editor and revision history when offline', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', flavours: [] }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+    })
+    // Name editor and revision history are hidden offline.
+    expect(screen.queryByRole('button', { name: 'Edit name' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('revision-history')).not.toBeInTheDocument()
+    // Notices are shown instead.
+    expect(screen.getByText(en.offline.needsNetworkForEdits)).toBeInTheDocument()
+    expect(screen.getByText(en.offline.revisionsOffline)).toBeInTheDocument()
+  })
+
+  it('refreshes silently on CATALOGUE_UPDATED_EVENT', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 0, flavours: [] }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+    })
+    expect(catalogApi.getBrand).toHaveBeenCalledTimes(1)
+
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 2, flavours: [] }),
+    )
+    act(() => {
+      window.dispatchEvent(new Event(CATALOGUE_UPDATED_EVENT))
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('2 of 0')).toBeInTheDocument()
+    })
+    expect(catalogApi.getBrand).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes silently on OUTBOX_CHANGED_EVENT', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 0, flavours: [] }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+    })
+    expect(catalogApi.getBrand).toHaveBeenCalledTimes(1)
+
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 3, flavours: [] }),
+    )
+    act(() => {
+      window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('3 of 0')).toBeInTheDocument()
+    })
+    expect(catalogApi.getBrand).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the offline notice and refetches when coming back online', async () => {
+    // Start offline with nothing saved locally: calm status notice.
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(null)
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(false)
+    const { rerender } = render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(en.offline.catalogueNotSaved)
+    })
+    expect(catalogApi.getBrand).not.toHaveBeenCalled()
+
+    // Back online: the notice clears and the API is called again.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(makeBrand({ id: 'b1', name: 'Red Bull' }))
+    rerender(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+    })
+    expect(screen.queryByText(en.offline.catalogueNotSaved)).not.toBeInTheDocument()
+    expect(catalogApi.getBrand).toHaveBeenCalledTimes(1)
+  })
+
+  it('merges pending local-only flavours into API response when online', async () => {
+    // Online, API returns one flavour, but local has a pending flavour not yet synced.
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [makeFlavour({ id: 'f1', name: 'Original', editionCount: 5 })],
+      }),
+    )
+    const localBrand: LocalBrandDetail = makeBrand({
+      id: 'b1',
+      name: 'Red Bull',
+      ownedEditionCount: 0,
+      flavours: [
+        makeFlavour({ id: 'f1', name: 'Original', editionCount: 5 }),
+        {
+          ...makeFlavour({ id: 'f-pending', name: 'Offline Flavour', editionCount: 0 }),
+          pending: true,
+        } as LocalFlavourSummary,
+      ],
+    })
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(localBrand)
+
+    render(<FlavourList brandId="b1" />)
+
+    // Both flavours should be rendered.
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('Offline Flavour')).toBeInTheDocument()
+    })
+  })
+
+  it('does not show a non-pending local flavour missing from the API response', async () => {
+    // Online, the API no longer returns f2 (server-deleted or merged). The
+    // cached local row is NOT a pending overlay and must not reappear.
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [makeFlavour({ id: 'f1', name: 'Original', editionCount: 5 })],
+      }),
+    )
+    const localBrand: LocalBrandDetail = makeBrand({
+      id: 'b1',
+      name: 'Red Bull',
+      ownedEditionCount: 0,
+      flavours: [
+        makeFlavour({ id: 'f1', name: 'Original', editionCount: 5 }),
+        makeFlavour({ id: 'f2', name: 'Ghost Flavour', editionCount: 0 }),
+      ],
+    })
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(localBrand)
+
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Ghost Flavour')).not.toBeInTheDocument()
   })
 })

@@ -142,6 +142,56 @@ What belongs where:
 - Mock Open Food Facts and Web Push fetch calls in tests; OFF contribution writes use a fake HTTP server (WireMock/MockWebServer); never hit external services during automated testing. Manual OFF checks use staging `https://world.openfoodfacts.net` only, never production.
 - Frontend offline tests use `fake-indexeddb` for IndexedDB mocking.
 
+### Offline real-browser E2E (E2-S7)
+
+Story E2-S7 requires a real-browser test against the production build with the real service worker (no mocks). The test covers: sign in, create edition/find, go offline, close/reopen app, catalogue/collection visible, scan known/unknown cans with photos, back online, items on server exactly once.
+
+**Requirements:**
+- Production runtime build (not dev/test)
+- Real service worker active and controlling the page
+- Phone viewport (390x844 mobile)
+- Fresh empty data directory (no existing database)
+- Server running on port 24752
+
+**Setup:**
+
+1. Build the runtime image:
+```bash
+docker build -f Dockerfile --target runtime -t scanister-offline-e2e:local .
+```
+
+2. Start a scratch app container with an empty data dir:
+```bash
+docker run -d --rm --name scratch-app-offline-e2e \
+  --memory 256m \
+  -p 24752:8080 \
+  -v /tmp/scanister-offline-e2e-data:/data:z \
+  -e PUBLIC_ORIGIN=http://localhost:24752 \
+  -e WEBAUTHN_RP_ID=localhost \
+  -e WEBAUTHN_ALLOWED_ORIGINS=http://localhost:24752 \
+  -e AUTH_COOKIE_SECURE=false \
+  scanister-offline-e2e:local
+```
+
+3. Wait for the app to be healthy (check `curl http://localhost:24752/health`).
+
+4. Run the offline E2E test:
+```bash
+docker compose --profile tools run --rm --name scratch-offline-e2e e2e-offline
+```
+
+5. Stop the app container when done:
+```bash
+docker kill scratch-app-offline-e2e
+```
+
+**Notes:**
+- CI doesn't run this automatically (optional tools profile).
+- Requires Linux host network (`network_mode: host`).
+- The script checks `/api/auth/status` before signing in and fails with a clear error if the server is not in setup mode (empty data dir), so reusing a non-empty server does not produce a confusing locator timeout.
+- The test uses a virtual WebAuthn authenticator via CDP and generates synthetic JPEG photos via canvas.
+- Screenshots are saved to `e2e/screenshots/` for debugging.
+
 ---
 
 ## Working efficiently in this environment

@@ -7,11 +7,19 @@ import Button from '../components/ui/Button'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
+import useOnlineStatus from '../lib/useOnlineStatus'
+import { isNetworkError } from '../lib/errors'
 import { countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
 import { navigate } from '../app/router'
+import { isLocalCatalogueSynced, readLocalCollection } from '../offline/localCatalog'
+import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
+import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 
 const PAGE_SIZE = 20
+
+/** A collection card; `pending` marks items still waiting to sync (E2-S7). */
+type CollectionCardItem = CollectionItem & { pending?: boolean }
 
 /** Can outline SVG for placeholder when no photo or image load fails. */
 function CanOutline() {
@@ -46,41 +54,122 @@ function errorMessageFor(error: unknown): string {
  * brand/flavour/edition names, found date, and place. Tap to navigate to edition page.
  */
 export default function MyCollection() {
-  const [items, setItems] = useState<CollectionItem[]>([])
+  const online = useOnlineStatus()
+  const [items, setItems] = useState<CollectionCardItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** Set when offline with no local data and the catalogue was never synced. */
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [failedImageIds, setFailedImageIds] = useState<Set<string>>(new Set())
   const [reloadKey, setReloadKey] = useState(0)
 
+  // Silent refresh on sync/outbox changes (E2-S7): bump reloadKey without
+  // flipping loading so the current data stays visible during the refetch.
+  useEffect(() => {
+    const handleUpdated = () => setReloadKey((k) => k + 1)
+    window.addEventListener(CATALOGUE_UPDATED_EVENT, handleUpdated)
+    window.addEventListener(OUTBOX_CHANGED_EVENT, handleUpdated)
+    return () => {
+      window.removeEventListener(CATALOGUE_UPDATED_EVENT, handleUpdated)
+      window.removeEventListener(OUTBOX_CHANGED_EVENT, handleUpdated)
+    }
+  }, [])
+
   useEffect(() => {
     let cancelled = false
-    getMyCollection()
-      .then((data) => {
-        if (!cancelled) {
-          setItems(data)
+
+    const loadLocal = async (): Promise<CollectionCardItem[] | null> => {
+      try {
+        return await readLocalCollection()
+      } catch {
+        // A broken local store must not crash the screen; treat as no data.
+        return null
+      }
+    }
+
+    const showOfflineNotice = async () => {
+      const synced = await isLocalCatalogueSynced().catch(() => false)
+      if (cancelled) return
+      setOfflineNotice(synced ? null : en.offline.collectionNotSaved)
+    }
+
+    const run = async () => {
+      // Clear any stale offline notice as soon as we know the outcome of this
+      // run, so a reconnected device does not keep showing it while refetching.
+      if (online) setOfflineNotice(null)
+
+      if (!online) {
+        // Offline: skip the API and read the local collection.
+        const local = await loadLocal()
+        if (cancelled) return
+        if (local !== null && local.length > 0) {
+          setItems(local)
           setVisibleCount(PAGE_SIZE)
           setFailedImageIds(new Set())
+          setError(null)
+          setOfflineNotice(null)
+        } else {
+          setItems([])
+          setError(null)
+          await showOfflineNotice()
         }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
+        if (!cancelled) setLoading(false)
+        return
+      }
+
+      try {
+        const data = await getMyCollection()
+        if (cancelled) return
+        // Merge pending local-only collection items (created offline, not yet synced).
+        const local = await loadLocal()
+        if (cancelled) return
+        const apiEditionIds = new Set(data.map((item) => item.editionId))
+        const pendingOnly = (local ?? []).filter(
+          (item) => item.pending === true && !apiEditionIds.has(item.editionId),
+        )
+        setItems([...pendingOnly, ...data])
+        setVisibleCount(PAGE_SIZE)
+        setFailedImageIds(new Set())
+        setError(null)
+        setOfflineNotice(null)
+      } catch (err: unknown) {
+        if (!isNetworkError(err)) {
+          // HTTP/API error while online: show the normal error screen; the
+          // local collection is not a valid fallback for server responses.
+          if (cancelled) return
+          setError(errorMessageFor(err))
+          return
+        }
+        // Network error while online: fall back to the local collection. An
+        // empty synced collection is a real empty state, not an error.
+        const local = await loadLocal()
+        if (cancelled) return
+        if (local !== null && (local.length > 0 || (await isLocalCatalogueSynced()))) {
+          setItems(local)
+          setVisibleCount(PAGE_SIZE)
+          setFailedImageIds(new Set())
+          setError(null)
+          setOfflineNotice(null)
+        } else {
           setError(errorMessageFor(err))
         }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false)
-        }
-      })
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    void run()
+
     return () => {
       cancelled = true
     }
-  }, [reloadKey])
+  }, [online, reloadKey])
 
   const retry = () => {
     setLoading(true)
     setError(null)
+    setOfflineNotice(null)
     setReloadKey((k) => k + 1)
   }
 
@@ -90,6 +179,19 @@ export default function MyCollection() {
 
   if (loading) {
     return <LoadingState message={en.collection.loading} />
+  }
+
+  if (offlineNotice !== null) {
+    // Offline with nothing saved locally and no synced catalogue: a calm
+    // status notice, not the generic error screen.
+    return (
+      <div role="status" className="flex flex-col items-start gap-3 py-4">
+        <p>{offlineNotice}</p>
+        <Button variant="secondary" onClick={retry}>
+          {en.common.retry}
+        </Button>
+      </div>
+    )
   }
 
   if (error) {
@@ -168,6 +270,11 @@ export default function MyCollection() {
                 {item.isDiscoverer && (
                   <div className="inline-block self-start rounded-full bg-accent px-2 py-0.5 text-xs font-bold text-[#141C30]">
                     {en.collection.discoverer}
+                  </div>
+                )}
+                {item.pending && (
+                  <div className="inline-block self-start rounded-full border border-text/25 px-2 py-0.5 text-xs text-text-muted">
+                    {en.pending.itemWaiting}
                   </div>
                 )}
               </div>

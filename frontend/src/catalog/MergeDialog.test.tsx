@@ -2,8 +2,12 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import MergeDialog from './MergeDialog'
 import * as catalogApi from '../api/catalog'
 import type { EditionDetail, FlavourDetail, EditionSummary, MergeRecord } from '../api/catalog'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 vi.mock('../api/catalog')
+vi.mock('../offline/SyncManager', () => ({
+  notifyCatalogueMutation: vi.fn(),
+}))
 
 function makeEdition(
   overrides: Partial<EditionDetail> & { id: string; name: string },
@@ -334,6 +338,8 @@ describe('MergeDialog', () => {
       expect(catalogApi.mergeEditions).toHaveBeenCalledWith('e1', 'e2')
       expect(onMerged).toHaveBeenCalledWith('e2')
     })
+    // Successful merge triggers a catalogue sync.
+    expect(notifyCatalogueMutation).toHaveBeenCalledTimes(1)
   })
 
   it('shows error when merge fails', async () => {
@@ -364,6 +370,8 @@ describe('MergeDialog', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Server exploded')
     })
+    // Failed merge must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('shows fallback error when merge fails with generic error', async () => {
@@ -396,6 +404,8 @@ describe('MergeDialog', () => {
         'Could not merge the edition. Please try again.',
       )
     })
+    // Failed merge must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('cancel button calls onClose', async () => {

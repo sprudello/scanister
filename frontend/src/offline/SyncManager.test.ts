@@ -3,7 +3,7 @@ import type { Mock } from 'vitest'
 import 'fake-indexeddb/auto'
 import type { CatalogueMeta, SyncCatalogResponse } from './schema'
 import type { CatalogueStore } from './CatalogueStore'
-import { createSyncManager, CATALOGUE_UPDATED_EVENT } from './SyncManager'
+import { createSyncManager, CATALOGUE_UPDATED_EVENT, notifyCatalogueMutation } from './SyncManager'
 import { OUTBOX_CHANGED_EVENT } from './Outbox'
 import type { FlushOptions, FlushSummary } from './Outbox'
 import { NetworkError } from '../lib/errors'
@@ -197,6 +197,53 @@ describe('SyncManager', () => {
     expect(callOrder[0]).toBe('flush')
     expect(callOrder[1]).toBe('fetch')
     expect(mockFlushOutbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes force: true to flushOutbox on start and on the online event', async () => {
+    // E2-S7 finding: a retryable item can carry a future nextRetryAt (e.g. it was
+    // queued while navigator.onLine lied online and the immediate flush failed
+    // with NETWORK_ERROR, or the network dropped during a flush). Without force,
+    // a trigger moments later would skip that item and — with no timers — it
+    // would never flush until some later trigger after the backoff elapsed. So
+    // every sync run forces the flush: lifecycle/user triggers are explicit
+    // retry opportunities and retry network-backoff items immediately (items
+    // already marked `failed` still stay manual).
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    // The start trigger must force the flush and suppress the self-triggered
+    // outbox-changed event (dispatchEvent:false) so no redundant rerun happens.
+    expect(mockFlushOutbox).toHaveBeenCalledTimes(1)
+    expect(mockFlushOutbox.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({ store: mockStore, force: true, dispatchEvent: false }),
+    )
+
+    const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+    // The online trigger must also force the flush.
+    windowEvents.dispatch('online')
+
+    await vi.waitFor(() => {
+      expect(mockFlushOutbox).toHaveBeenCalledTimes(flushCountBefore + 1)
+    })
+    expect(mockFlushOutbox.mock.calls[flushCountBefore]![0]).toEqual(
+      expect.objectContaining({ store: mockStore, force: true, dispatchEvent: false }),
+    )
   })
 
   it('user-switch flush guard: foreign outbox not flushed, snapshot still fetched and applied', async () => {
@@ -1204,5 +1251,330 @@ describe('SyncManager', () => {
     })
 
     expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
+  it('notifyCatalogueMutation dispatches OUTBOX_CHANGED_EVENT on window', () => {
+    const listener = vi.fn()
+    window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+    try {
+      notifyCatalogueMutation()
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+    }
+  })
+
+  it('handleOutboxChanged skips requestSync when navigator reports offline', async () => {
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      windowTarget,
+      documentTarget,
+    })
+
+    // Start while online so the initial sync completes and phase becomes 'synced'.
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    const fetchCountBefore = mockFetchCatalog.mock.calls.length
+
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+    try {
+      // Now go offline and dispatch outbox-changed; it should not trigger a sync.
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+
+      windowEvents.dispatch(OUTBOX_CHANGED_EVENT)
+
+      // Let all pending microtasks settle.
+      for (let i = 0; i < 20; i++) {
+        await Promise.resolve()
+      }
+
+      // No additional fetch should have been called.
+      expect(mockFetchCatalog.mock.calls.length).toBe(fetchCountBefore)
+      // Phase should remain 'synced' since outbox-changed was skipped without state change.
+      expect(manager.getState().phase).toBe('synced')
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        delete (navigator as { onLine?: boolean }).onLine
+      }
+    }
+  })
+
+  it('start while navigator offline: phase offline, no fetch/flush, lastSyncedAt unchanged', async () => {
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+
+    try {
+      // Create a store with an existing lastSyncedAt to verify it is preserved.
+      const meta: CatalogueMeta = {
+        key: 'sync',
+        cursor: 42,
+        serverTime: '2026-12-30T10:00:00Z',
+        lastSyncedAt: '2026-12-30T10:00:00Z',
+        userId: 'test-user',
+        schemaVersion: 1,
+      }
+
+      const storeWithMeta = {
+        memoryOnly: false,
+        getMeta: vi.fn(async () => ({ ...meta })),
+        applySyncResponse: vi.fn(),
+        getDataEpoch: vi.fn(() => 0),
+        listOutboxItems: vi.fn(async () => []),
+      } as unknown as CatalogueStore
+
+      const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+        emptyFlushSummary(),
+      )
+
+      const manager = createSyncManager({
+        store: storeWithMeta,
+        fetchCatalog: mockFetchCatalog,
+        flushOutbox: mockFlushOutbox,
+        windowTarget,
+        documentTarget,
+      })
+
+      // Start while offline. The start() method loads meta first, then calls requestSync().
+      manager.start('test-user')
+
+      // Wait for the initial state to settle (meta load + sync attempt).
+      await vi.waitFor(() => {
+        expect(manager.getState().phase).toBe('offline')
+      })
+
+      // No fetch should have been called.
+      expect(mockFetchCatalog).not.toHaveBeenCalled()
+
+      // No flush should have been called (regression guard: offline skips outbox).
+      expect(mockFlushOutbox).not.toHaveBeenCalled()
+
+      // lastSyncedAt should be preserved from meta, not reset to null.
+      expect(manager.getState().lastSyncedAt).toBe('2026-12-30T10:00:00Z')
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        delete (navigator as { onLine?: boolean }).onLine
+      }
+    }
+  })
+
+  it('offline start followed by online event: sync runs and phase becomes synced', async () => {
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+    let isOnline = false
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => isOnline })
+
+    try {
+      // Create a store with an existing lastSyncedAt to verify it is preserved.
+      const meta: CatalogueMeta = {
+        key: 'sync',
+        cursor: 42,
+        serverTime: '2026-12-30T10:00:00Z',
+        lastSyncedAt: '2026-12-30T10:00:00Z',
+        userId: 'test-user',
+        schemaVersion: 1,
+      }
+
+      const storeWithMeta = {
+        memoryOnly: false,
+        getMeta: vi.fn(async () => ({ ...meta })),
+        applySyncResponse: vi.fn(),
+        getDataEpoch: vi.fn(() => 0),
+        listOutboxItems: vi.fn(async () => []),
+      } as unknown as CatalogueStore
+
+      const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+        emptyFlushSummary(),
+      )
+
+      const manager = createSyncManager({
+        store: storeWithMeta,
+        fetchCatalog: mockFetchCatalog,
+        flushOutbox: mockFlushOutbox,
+        windowTarget,
+        documentTarget,
+      })
+
+      // Start while offline.
+      isOnline = false
+      manager.start('test-user')
+
+      await vi.waitFor(() => {
+        expect(manager.getState().phase).toBe('offline')
+      })
+
+      // No fetch or flush yet.
+      expect(mockFetchCatalog).not.toHaveBeenCalled()
+      expect(mockFlushOutbox).not.toHaveBeenCalled()
+
+      // lastSyncedAt should be preserved from meta, not reset to null.
+      expect(manager.getState().lastSyncedAt).toBe('2026-12-30T10:00:00Z')
+
+      // Restore connectivity and dispatch online event.
+      isOnline = true
+      windowEvents.dispatch('online')
+
+      // Now the sync should run.
+      await vi.waitFor(() => {
+        expect(manager.getState().phase).toBe('synced')
+      })
+
+      // Fetch and flush should have been called exactly once each.
+      expect(mockFetchCatalog).toHaveBeenCalledTimes(1)
+      expect(mockFlushOutbox).toHaveBeenCalledTimes(1)
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        delete (navigator as { onLine?: boolean }).onLine
+      }
+    }
+  })
+
+  it('syncNow while navigator offline: still attempts the network once', async () => {
+    // E2-S7 finding: a browser can falsely report offline. Manual syncNow() must
+    // still attempt one run so an explicit user action ("Sync now"/"Retry sync")
+    // can recover instead of being permanently blocked by navigator.onLine.
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+    let isOnline = true
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => isOnline })
+
+    try {
+      const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+        emptyFlushSummary(),
+      )
+
+      const manager = createSyncManager({
+        store: mockStore,
+        fetchCatalog: mockFetchCatalog,
+        flushOutbox: mockFlushOutbox,
+        windowTarget,
+        documentTarget,
+      })
+
+      // Start while online first to get a valid session.
+      manager.start('test-user')
+
+      await vi.waitFor(() => {
+        expect(manager.getState().phase).toBe('synced')
+      })
+
+      const fetchCountBefore = mockFetchCatalog.mock.calls.length
+      const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+      // Now go offline and call syncNow: it must still attempt the network.
+      isOnline = false
+      await manager.syncNow()
+
+      // The run should have reached 'synced' (flush + fetch succeeded).
+      expect(manager.getState().phase).toBe('synced')
+      expect(mockFlushOutbox.mock.calls.length).toBe(flushCountBefore + 1)
+      expect(mockFetchCatalog.mock.calls.length).toBe(fetchCountBefore + 1)
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        delete (navigator as { onLine?: boolean }).onLine
+      }
+    }
+  })
+
+  it('syncNow while navigator offline: NetworkError maps phase to offline', async () => {
+    // Same false-offline scenario, but the attempt fails with a network error:
+    // the phase becomes 'offline' (the attempt was still made).
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+    let isOnline = true
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => isOnline })
+
+    try {
+      const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+        emptyFlushSummary(),
+      )
+
+      const manager = createSyncManager({
+        store: mockStore,
+        fetchCatalog: mockFetchCatalog,
+        flushOutbox: mockFlushOutbox,
+        windowTarget,
+        documentTarget,
+      })
+
+      // Start while online first to get a valid session.
+      manager.start('test-user')
+
+      await vi.waitFor(() => {
+        expect(manager.getState().phase).toBe('synced')
+      })
+
+      // Go offline and make the next fetch fail with a network error.
+      isOnline = false
+      mockFetchCatalog.mockRejectedValueOnce(new NetworkError())
+
+      await manager.syncNow()
+
+      // The attempt was made (fetch called) and the phase reflects the failure.
+      expect(mockFetchCatalog).toHaveBeenCalledTimes(2)
+      expect(manager.getState().phase).toBe('offline')
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        delete (navigator as { onLine?: boolean }).onLine
+      }
+    }
+  })
+
+  it('regression: offline start does not increment outbox attempts via flushOutbox', async () => {
+    // This test guards the E2-S7 bug: when the app starts offline, SyncManager
+    // must NOT call flushOutbox (which would fail with NETWORK_ERROR and
+    // increment each item's attempt counter / push nextRetryAt into the future).
+    // If it did, a sync triggered moments after connectivity returns would skip
+    // those items because nextRetryAt is in the future and there is no timer.
+
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+
+    try {
+      // Track whether flushOutbox was called. We use a spy that records calls
+      // but does not actually simulate the NETWORK_ERROR path; the assertion is
+      // simply that it was never called while offline.
+      const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () => {
+        // This should never be reached when navigator.onLine === false.
+        return emptyFlushSummary()
+      })
+
+      const manager = createSyncManager({
+        store: mockStore,
+        fetchCatalog: mockFetchCatalog,
+        flushOutbox: mockFlushOutbox,
+        windowTarget,
+        documentTarget,
+      })
+
+      // Start while offline.
+      manager.start('test-user')
+
+      await vi.waitFor(() => {
+        expect(manager.getState().phase).toBe('offline')
+      })
+
+      // Regression guard: flushOutbox must NOT have been called.
+      expect(mockFlushOutbox).not.toHaveBeenCalled()
+
+      // Also verify fetchCatalog was not called.
+      expect(mockFetchCatalog).not.toHaveBeenCalled()
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        delete (navigator as { onLine?: boolean }).onLine
+      }
+    }
   })
 })

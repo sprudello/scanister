@@ -914,7 +914,7 @@ describe('Outbox', () => {
       }
     })
 
-    it('is not dispatched while the browser reports offline', async () => {
+    it('is dispatched on window even while the browser reports offline', async () => {
       const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
       Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
 
@@ -922,7 +922,7 @@ describe('Outbox', () => {
       window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
       try {
         await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
-        expect(listener).not.toHaveBeenCalled()
+        expect(listener).toHaveBeenCalledTimes(1)
       } finally {
         window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
         if (onLineDescriptor) {
@@ -930,6 +930,121 @@ describe('Outbox', () => {
         } else {
           delete (navigator as { onLine?: boolean }).onLine
         }
+      }
+    })
+
+    it('is dispatched after flushOutbox deletes items', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: body.clientMutationId,
+        type: body.type,
+        result: { id: 'brand-1' },
+      }))
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await flushOutbox({ store, submit: submitMock })
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('does not dispatch when flushOutbox runs with dispatchEvent false', async () => {
+      // E2-S7 finding: SyncManager's in-flight flush passes dispatchEvent:false so
+      // the applied/replayed event does not re-trigger itself and cause a second
+      // full sync run. The items are still flushed and the summary returned.
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: body.clientMutationId,
+        type: body.type,
+        result: { id: 'brand-1' },
+      }))
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        const summary = await flushOutbox({ store, submit: submitMock, dispatchEvent: false })
+        expect(summary.applied).toBe(1)
+        expect(listener).not.toHaveBeenCalled()
+        // The item was still flushed and deleted.
+        expect(await listOutboxItems(store)).toHaveLength(0)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('dispatches by default when dispatchEvent is omitted', async () => {
+      // Default behavior: the event fires after items were applied/replayed.
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: body.clientMutationId,
+        type: body.type,
+        result: { id: 'brand-1' },
+      }))
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await flushOutbox({ store, submit: submitMock })
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is dispatched after removeOutboxItem', async () => {
+      const record = await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await removeOutboxItem(record.clientMutationId, store)
+        // Listener attached after the enqueue, so only the remove dispatches.
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is dispatched after retryOutboxItem', async () => {
+      const record = await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+      await store.putOutboxItem({
+        ...record,
+        status: 'failed',
+        error: 'VALIDATION_ERROR',
+        attempts: 2,
+        nextRetryAt: null,
+      })
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await retryOutboxItem(record.clientMutationId, store)
+        // Listener attached after the enqueue, so only the retry dispatches.
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is not dispatched when flushOutbox has nothing to apply', async () => {
+      const submitMock = vi.fn()
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await flushOutbox({ store, submit: submitMock })
+        expect(listener).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
       }
     })
   })

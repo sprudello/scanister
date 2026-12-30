@@ -5,7 +5,9 @@ import * as photosApi from '../api/photos'
 import * as collectionApi from '../api/collection'
 import * as router from '../app/router'
 import * as outbox from '../offline/Outbox'
+import * as syncManager from '../offline/SyncManager'
 import * as pendingScans from '../offline/PendingScans'
+import useOnlineStatus from '../lib/useOnlineStatus'
 import { NetworkError } from '../lib/errors'
 import type { BrandDetail, BrandWithCounts, FlavourDetail, FlavourWithCounts } from '../api/catalog'
 import type { CompressedPhoto } from '../photos/compressImage'
@@ -33,6 +35,12 @@ vi.mock('../offline/Outbox', () => ({
 }))
 vi.mock('../offline/PendingScans', () => ({
   deletePendingScan: vi.fn(async () => {}),
+}))
+vi.mock('../offline/SyncManager', () => ({
+  notifyCatalogueMutation: vi.fn(),
+}))
+vi.mock('../lib/useOnlineStatus', () => ({
+  default: vi.fn(() => true),
 }))
 vi.mock('./SimilarityDetector', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./SimilarityDetector')>()
@@ -148,6 +156,8 @@ describe('CreateEditionFlow', () => {
     vi.mocked(detectSimilarFlavours).mockResolvedValue([])
     vi.mocked(detectSimilarEditions).mockResolvedValue([])
     vi.mocked(hasExactLocalDuplicate).mockResolvedValue(false)
+    // Default: online (navigator.onLine true in jsdom); individual tests override.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
   })
 
   afterEach(() => {
@@ -2139,6 +2149,155 @@ describe('CreateEditionFlow', () => {
       // Defensive guard: no API call and the blocked message is shown.
       expect(catalogApi.createEdition).not.toHaveBeenCalled()
       expect(screen.getByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Write consistency (E2-S7)
+  // -------------------------------------------------------------------------
+
+  describe('write consistency', () => {
+    it('calls notifyCatalogueMutation after a successful online brand create', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+
+      await waitFor(() => {
+        expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
+      })
+    })
+
+    it('calls notifyCatalogueMutation after a successful online flavour create', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      await waitFor(() => {
+        expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
+      })
+    })
+
+    it('calls notifyCatalogueMutation after a successful online edition create', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+
+      await waitFor(() => {
+        expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
+      })
+    })
+
+    it('calls notifyCatalogueMutation after a successful online photo upload', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+
+      await waitFor(() => {
+        expect(photosApi.uploadPhoto).toHaveBeenCalled()
+      })
+      // notifyCatalogueMutation called for both the edition create and the photo upload.
+      await waitFor(() => {
+        expect(
+          vi.mocked(syncManager.notifyCatalogueMutation).mock.calls.length,
+        ).toBeGreaterThanOrEqual(2)
+      })
+    })
+
+    it('calls notifyCatalogueMutation after a successful online EAN attach', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+
+      render(<CreateEditionFlow ean="4006381333931" />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+
+      await waitFor(() => {
+        expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
+      })
+    })
+
+    it('does not call notifyCatalogueMutation when the create path was queued offline', async () => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      // Queued offline: no online mutation notification.
+      expect(syncManager.notifyCatalogueMutation).not.toHaveBeenCalled()
+    })
+
+    it('shows the offline hint notice when useOnlineStatus returns false', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+
+      render(<CreateEditionFlow />)
+
+      const hint = await screen.findByText(en.offline.createEditionOfflineHint)
+      expect(hint).toBeInTheDocument()
+      expect(hint.closest('[role="status"]')).not.toBeNull()
+    })
+
+    it('does not show the offline hint notice when online', async () => {
+      render(<CreateEditionFlow />)
+
+      await screen.findByRole('heading', { name: 'Choose a brand' })
+      expect(screen.queryByText(en.offline.createEditionOfflineHint)).not.toBeInTheDocument()
     })
   })
 })

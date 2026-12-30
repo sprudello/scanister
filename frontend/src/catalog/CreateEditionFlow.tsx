@@ -38,7 +38,9 @@ import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { enqueueOutboxMutation, createClientMutationId } from '../offline/Outbox'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 import { deletePendingScan } from '../offline/PendingScans'
+import useOnlineStatus from '../lib/useOnlineStatus'
 import { isNetworkError } from '../lib/errors'
 import { en } from '../i18n/en'
 import { normalizeName } from '../lib/normalizeName'
@@ -85,6 +87,7 @@ function errorMessageFor(error: unknown, fallback: string): string {
  */
 export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, source }: Props) {
   const effectiveSource: Source = source ?? 'OURS'
+  const online = useOnlineStatus()
 
   const [step, setStep] = useState<Step>('brand')
   const [notice, setNotice] = useState<string | null>(null)
@@ -318,6 +321,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         await createEan({ code: ean, flavourId, source: effectiveSource })
         // EAN attached online: clear any stale pending scan for this code.
         void deletePendingScan(ean).catch(() => {})
+        notifyCatalogueMutation()
         setWarning(null)
       } catch (err: unknown) {
         // Network unavailable: queue the EAN attach so it syncs later. Keep the
@@ -400,6 +404,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       }
 
       const brand = await createBrand({ name, source: effectiveSource })
+      notifyCatalogueMutation()
       // New brand created here; the flavour step only shows the create form.
       setBrandSimilar([])
       setBrandSelection({ kind: 'new', id: brand.id, name })
@@ -509,6 +514,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       // Both 'existing' and 'new' brand selections carry the id; use it directly (no createBrand call).
       const brandId = brandSelection.id
       const flavour = await createFlavour({ brandId, name, source: effectiveSource })
+      notifyCatalogueMutation()
       // Clear stale editions state before entering the edition step.
       setFlavourDetail(null)
       setEditionsError(null)
@@ -637,10 +643,12 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         name,
         source: effectiveSource,
       })
+      notifyCatalogueMutation()
 
       if (photo) {
         try {
           await uploadPhoto({ editionId: created.id, file: photo.full, preview: photo.preview })
+          notifyCatalogueMutation()
         } catch {
           // Photo upload failure is non-blocking: the stub already exists.
           // Show warning and a continue button instead of navigating immediately.
@@ -1025,6 +1033,11 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       </header>
 
       {notice && <p className="m-0 text-sm text-text-muted">{notice}</p>}
+      {!online && (
+        <p role="status" className="m-0 rounded-lg bg-card p-3 text-sm text-text-muted">
+          {en.offline.createEditionOfflineHint}
+        </p>
+      )}
       {warning && (
         <div className="flex flex-col gap-2">
           <p role="status" className="m-0 rounded-lg bg-card p-3 text-sm text-accent">

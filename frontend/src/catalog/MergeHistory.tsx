@@ -8,6 +8,7 @@ import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
 import { formatDate } from '../lib/formatDate'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 type Props = {
   editionId: string
@@ -81,6 +82,7 @@ export default function MergeHistory({ editionId, refreshKey, onUndone }: Props)
     setUndoError(null)
     try {
       await undoMerge(merge.id)
+      notifyCatalogueMutation()
       // Refresh this list on its own and let the parent reload its detail view.
       setConfirmingId(null)
       setUndoError(null)

@@ -68,6 +68,9 @@ export const MAX_FIND_FIELD_LENGTH = 200
 /** Maximum length kept for the client-found-at timestamp string. */
 export const MAX_CLIENT_FOUND_AT_LENGTH = 64
 
+/** Event dispatched on `window` whenever a pending scan is saved, updated or removed. */
+export const PENDING_SCANS_CHANGED_EVENT = 'scanister:pending-scans-changed'
+
 /** Optional place/find details captured while scanning offline. */
 export type PendingScanFindDraft = {
   placeText?: string
@@ -284,6 +287,16 @@ function mergeDrafts(
 function byScannedAtDescThenEanAsc(a: PendingScan, b: PendingScan): number {
   if (a.scannedAt !== b.scannedAt) return a.scannedAt < b.scannedAt ? 1 : -1
   return a.ean.localeCompare(b.ean)
+}
+
+/** Dispatch the pending-scans-changed event when a window is available. */
+function dispatchPendingScansChanged(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  try {
+    window.dispatchEvent(new Event(PENDING_SCANS_CHANGED_EVENT))
+  } catch {
+    // A failing listener must not break the operation.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -764,7 +777,9 @@ export async function savePendingScan(
   store?: PendingScansStore,
 ): Promise<PendingScan> {
   const resolved = await resolvePendingStore(store)
-  return resolved.save(input)
+  const record = await resolved.save(input)
+  dispatchPendingScansChanged()
+  return record
 }
 
 /** List pending scans (newest first) from the default store. */
@@ -789,19 +804,25 @@ export async function updatePendingScanDraft(
   store?: PendingScansStore,
 ): Promise<PendingScan | null> {
   const resolved = await resolvePendingStore(store)
-  return resolved.updateDraft(ean, draft)
+  const record = await resolved.updateDraft(ean, draft)
+  if (record !== null) {
+    dispatchPendingScansChanged()
+  }
+  return record
 }
 
 /** Delete one pending scan; a missing or invalid EAN is a no-op. */
 export async function deletePendingScan(ean: string, store?: PendingScansStore): Promise<void> {
   const resolved = await resolvePendingStore(store)
-  return resolved.delete(ean)
+  await resolved.delete(ean)
+  dispatchPendingScansChanged()
 }
 
 /** Clear every pending scan in the default store. */
 export async function clearPendingScans(store?: PendingScansStore): Promise<void> {
   const resolved = await resolvePendingStore(store)
-  return resolved.clear()
+  await resolved.clear()
+  dispatchPendingScansChanged()
 }
 
 // ---------------------------------------------------------------------------
@@ -983,7 +1004,7 @@ export async function consumePendingScanDraft(
     // Best-effort: individual removeOutboxItem failures are ignored.
     for (const clientMutationId of ids.clientMutationIds) {
       try {
-        await removeOutboxItem(clientMutationId, outboxStore)
+        await removeOutboxItem(clientMutationId, outboxStore, { dispatchEvent: false })
       } catch {
         // Best-effort rollback; ignore individual failures.
       }

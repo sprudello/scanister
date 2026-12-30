@@ -117,6 +117,16 @@ Mobile-first card list on `/pending-scans` for unknown/offline scans the user ca
 - **States:** loading, empty and error+retry states (Retry shows a loading state while relisting); back button top-left in every state.
 - **Theming:** uses existing light/dark tokens only — no new colors.
 
+### Offline and pending states (E2-S7)
+
+Offline screens stay calm and truthful; no red error walls when the network is simply absent.
+
+- **Unsynced data:** a calm notice with `role="status"` and a Retry button when the catalogue was never synced — not an error screen. Data that was synced but is missing uses the standard ErrorState.
+- **Network-only actions:** hide controls and show a truthful notice before any input (`offline.needsNetworkForEdits`, revisions/merge history, owner names unavailable, photo unavailable placeholder, edition/collection not saved). No dead buttons or silent failures.
+- **Global pending banner:** yellow notice below the offline banner matching OfflineBanner styling; rendered on every authenticated screen while pending counts are above zero and hidden when both counts are zero. The live region (`role="status"`) contains only the text: "{count} waiting for network" (`pending.waitingForNetwork`) plus category counts (`pending.outboxCount`, `pending.scansCount`); the ≥44px "View waiting items" button (`pending.viewWaiting`) is a separate element routing to `/outbox` or `/pending-scans`.
+- **Pending find badge:** "Waiting for network" badge on collection cards and the edition page; offline find saved card shows `findForm.savedOffline` ("Saved offline. It will sync when you are back online.") with "Waiting to sync" (`outbox.title`) and "Close" (`findForm.close`) buttons (no input or photo lost).
+- **Mobile-first:** all tap targets ≥44px, one-hand placement (primary actions at bottom), all strings in i18n `offline` and `pending` blocks.
+
 ### Sheets and modals
 
 - Mobile-style bottom sheets that slide up from the bottom edge.

@@ -3,8 +3,12 @@ import MergeHistory from './MergeHistory'
 import * as catalogApi from '../api/catalog'
 import type { MergeRecord } from '../api/catalog'
 import { ApiError } from '../api/client'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 vi.mock('../api/catalog')
+vi.mock('../offline/SyncManager', () => ({
+  notifyCatalogueMutation: vi.fn(),
+}))
 
 function makeMerge(overrides: Partial<MergeRecord> & { id: string }): MergeRecord {
   return {
@@ -290,6 +294,8 @@ describe('MergeHistory', () => {
       expect(catalogApi.undoMerge).toHaveBeenCalledWith('m1')
       expect(onUndone).toHaveBeenCalled()
     })
+    // Successful undo triggers a catalogue sync exactly once.
+    expect(notifyCatalogueMutation).toHaveBeenCalledTimes(1)
   })
 
   it('shows hint for non-undoable active merges', async () => {
@@ -337,6 +343,8 @@ describe('MergeHistory', () => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
     })
     expect(screen.getByText('This merge is not the latest')).toBeInTheDocument()
+    // Failed undo must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('shows generic error fallback when undo fails without a message', async () => {
@@ -354,6 +362,8 @@ describe('MergeHistory', () => {
     await waitFor(() => {
       expect(screen.getByText('Could not undo the merge. Please try again.')).toBeInTheDocument()
     })
+    // Failed undo must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('shows generic error fallback when a non-ApiError is thrown', async () => {

@@ -6,6 +6,7 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 type Props = {
   edition: EditionDetail
@@ -122,6 +123,7 @@ export default function MergeDialog({ edition, onClose, onMerged }: Props) {
     setMergeError(null)
     try {
       const result = await mergeEditions(edition.id, selectedTargetId)
+      notifyCatalogueMutation()
       onMerged(result.canonicalEditionId || selectedTargetId)
     } catch (err: unknown) {
       const message = err instanceof Error && err.message ? err.message : en.merge.mergeFailed

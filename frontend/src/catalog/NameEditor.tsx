@@ -2,6 +2,7 @@ import { useState } from 'react'
 import Button from '../components/ui/Button'
 import { ApiError } from '../api/client'
 import { en } from '../i18n/en'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 type Props = {
   currentName: string
@@ -52,6 +53,7 @@ export default function NameEditor({ currentName, onSave, onSaved, inputId }: Pr
 
     try {
       await onSave(trimmed)
+      notifyCatalogueMutation()
       setEditing(false)
       onSaved()
     } catch (err) {

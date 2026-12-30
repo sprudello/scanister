@@ -1,6 +1,11 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import NameEditor from './NameEditor'
 import { ApiError } from '../api/client'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
+
+vi.mock('../offline/SyncManager', () => ({
+  notifyCatalogueMutation: vi.fn(),
+}))
 
 describe('NameEditor', () => {
   it('renders Edit name button initially', () => {
@@ -59,6 +64,8 @@ describe('NameEditor', () => {
       expect(onSave).toHaveBeenCalledWith('Updated Name')
     })
     expect(onSaved).toHaveBeenCalledTimes(1)
+    // Successful save triggers a catalogue sync.
+    expect(notifyCatalogueMutation).toHaveBeenCalledTimes(1)
     // Form should be closed (Edit name button visible again)
     expect(screen.getByRole('button', { name: 'Edit name' })).toBeInTheDocument()
   })
@@ -79,6 +86,8 @@ describe('NameEditor', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Name too long')
     })
     expect(onSaved).not.toHaveBeenCalled()
+    // Failed save must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('shows generic saveFailed message when save fails with non-ApiError', async () => {
@@ -97,6 +106,8 @@ describe('NameEditor', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Could not save the new name.')
     })
     expect(onSaved).not.toHaveBeenCalled()
+    // Failed save must not trigger a catalogue sync.
+    expect(notifyCatalogueMutation).not.toHaveBeenCalled()
   })
 
   it('cancel closes form and resets input to currentName', () => {

@@ -3,6 +3,7 @@ import FindForm from './FindForm'
 import * as photosApi from '../api/photos'
 import * as collectionApi from '../api/collection'
 import * as outbox from '../offline/Outbox'
+import * as syncManager from '../offline/SyncManager'
 import * as router from '../app/router'
 import { NetworkError } from '../lib/errors'
 import type { CompressedPhoto } from '../photos/compressImage'
@@ -10,6 +11,13 @@ import type { CompressedPhoto } from '../photos/compressImage'
 vi.mock('../api/photos')
 vi.mock('../api/collection')
 vi.mock('../offline/Outbox')
+vi.mock('../offline/SyncManager', () => ({
+  notifyCatalogueMutation: vi.fn(),
+}))
+let mockOnline = true
+vi.mock('../lib/useOnlineStatus', () => ({
+  default: () => mockOnline,
+}))
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
 }))
@@ -43,6 +51,7 @@ describe('FindForm', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockOnline = true
     // Mock URL.createObjectURL and revokeObjectURL for preview.
     window.URL.createObjectURL = vi.fn(
       () => 'blob:mock-url',
@@ -639,5 +648,155 @@ describe('FindForm', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  // -------------------------------------------------------------------------
+  // Offline support (E2-S7)
+  // -------------------------------------------------------------------------
+
+  it('shows offline hint in step 1 when offline', () => {
+    mockOnline = false
+    render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
+    expect(
+      screen.getByText('Offline — your find will be saved on this phone and uploaded when online.'),
+    ).toBeInTheDocument()
+  })
+
+  it('shows offline hint in step 2 when offline', async () => {
+    mockOnline = false
+    render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Offline — your find will be saved on this phone and uploaded when online.',
+        ),
+      ).toBeInTheDocument()
+    })
+  })
+
+  it('enqueues CREATE_FIND with full payload when offline without calling network APIs', async () => {
+    mockOnline = false
+    const onQueued = vi.fn()
+    vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+    render(
+      <FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} onQueued={onQueued} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Place (optional)')).toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByLabelText('Place (optional)'), {
+      target: { value: '  Berlin, Germany  ' },
+    })
+    fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: 'DE' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+
+    const enqueueCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+    expect(enqueueCall.type).toBe('CREATE_FIND')
+    expect(enqueueCall.fullBlob).toBeInstanceOf(Blob)
+    expect(enqueueCall.previewBlob).toBeInstanceOf(Blob)
+    const payload = enqueueCall.payload as Record<string, unknown>
+    expect(payload.editionId).toBe('e1')
+    expect(payload.clientFoundAt).toBeDefined()
+    expect(payload.placeText).toBe('Berlin, Germany')
+    expect(payload.placeCountry).toBe('DE')
+
+    // Network APIs not called; onQueued invoked; saved-offline status shown.
+    expect(photosApi.uploadPhoto).not.toHaveBeenCalled()
+    expect(collectionApi.createFind).not.toHaveBeenCalled()
+    expect(onQueued).toHaveBeenCalledTimes(1)
+    expect(
+      screen.getByText('Saved offline. It will sync when you are back online.'),
+    ).toBeInTheDocument()
+  })
+
+  it('calls notifyCatalogueMutation and onCreated on successful online submit', async () => {
+    const mockUpload = vi.fn().mockResolvedValue({ id: 'p1' })
+    const mockCreateFind = vi.fn().mockResolvedValue({
+      id: 'fnd1',
+      editionId: 'e1',
+      userId: 'u1',
+      displayName: 'Alice',
+      photoId: 'p1',
+      clientFoundAt: '2026-01-01T10:00:00.000Z',
+      effectiveFoundAt: '2026-01-01T10:00:00.000Z',
+      receivedAt: '2026-01-01T10:00:01.000Z',
+      placeText: null,
+      placeCountry: null,
+      discoveryBonus: 10,
+      isDiscoverer: true,
+      createdAt: '2026-01-01T10:00:01.000Z',
+    })
+    vi.mocked(photosApi.uploadPhoto).mockImplementation(mockUpload)
+    vi.mocked(collectionApi.createFind).mockImplementation(mockCreateFind)
+
+    render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Place (optional)')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
+
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledTimes(1)
+    })
+    expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
+  })
+
+  it('invokes onQueued when network fallback enqueues after upload failure', async () => {
+    const mockUpload = vi.fn().mockRejectedValue(new NetworkError('offline'))
+    const onQueued = vi.fn()
+    vi.mocked(photosApi.uploadPhoto).mockImplementation(mockUpload)
+    vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+    render(
+      <FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} onQueued={onQueued} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Place (optional)')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+    expect(onQueued).toHaveBeenCalledTimes(1)
+  })
+
+  it('invokes onQueued when network fallback enqueues after createFind failure', async () => {
+    const mockUpload = vi.fn().mockResolvedValue({ id: 'p1' })
+    const mockCreateFind = vi.fn().mockRejectedValue(new NetworkError('offline'))
+    const onQueued = vi.fn()
+    vi.mocked(photosApi.uploadPhoto).mockImplementation(mockUpload)
+    vi.mocked(collectionApi.createFind).mockImplementation(mockCreateFind)
+    vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+    render(
+      <FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} onQueued={onQueued} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Place (optional)')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+    })
+    expect(onQueued).toHaveBeenCalledTimes(1)
   })
 })

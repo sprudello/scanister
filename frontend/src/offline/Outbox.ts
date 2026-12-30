@@ -41,6 +41,13 @@ export type FlushOptions = {
   random?: () => number
   force?: boolean
   signal?: AbortSignal
+  /**
+   * When false, the outbox-changed event is not dispatched after items were
+   * applied/replayed (the summary is still returned). Defaults to dispatching.
+   * SyncManager passes false for its in-flight flush so the dispatch does not
+   * re-trigger itself and cause a redundant second sync run.
+   */
+  dispatchEvent?: boolean
 }
 
 /** Options for {@link enqueueOutboxMutations}. */
@@ -173,11 +180,9 @@ function serializeOnStore<T>(store: CatalogueStore, operation: () => Promise<T>)
   return run
 }
 
-/** Dispatch the outbox-changed event when a window is available and online. */
+/** Dispatch the outbox-changed event when a window is available. */
 export function dispatchOutboxChanged(): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
-  // Skip while offline: no flush will consume the change anyway.
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
   try {
     window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
   } catch {
@@ -412,11 +417,15 @@ export async function enqueueOutboxMutations(
 export async function removeOutboxItem(
   clientMutationId: string,
   store?: CatalogueStore,
+  options?: { dispatchEvent?: boolean },
 ): Promise<void> {
   const resolved = await resolveStore(store)
   return serializeOnStore(resolved, async () => {
     const epoch = resolved.getDataEpoch()
     await resolved.deleteOutboxItem(clientMutationId, epoch)
+    if (options?.dispatchEvent !== false) {
+      dispatchOutboxChanged()
+    }
   })
 }
 
@@ -450,6 +459,7 @@ export async function retryOutboxItem(
         },
         epoch,
       )
+      dispatchOutboxChanged()
     }
   })
 }
@@ -626,6 +636,13 @@ async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<
     } else if (item.status === 'pending' || item.status === 'sending') {
       pending++
     }
+  }
+
+  // Dispatch outbox-changed when items were applied/replayed or deleted,
+  // unless the caller suppressed it (SyncManager's in-flight flush passes
+  // `dispatchEvent: false` so its own event does not trigger a redundant rerun).
+  if ((applied > 0 || replayed > 0) && options?.dispatchEvent !== false) {
+    dispatchOutboxChanged()
   }
 
   return { applied, replayed, pending, failed }

@@ -9,6 +9,7 @@ import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { en } from '../i18n/en'
 import { formatDate } from '../lib/formatDate'
+import { notifyCatalogueMutation } from '../offline/SyncManager'
 
 type DeleteEditionControlProps = {
   editionId: string
@@ -35,6 +36,7 @@ export function DeleteEditionControl({
     setError(null)
     try {
       await deleteEditionAdmin(editionId)
+      notifyCatalogueMutation()
       onDeleted()
     } catch (err: unknown) {
       const message =
@@ -154,6 +156,7 @@ export function DeletedEditionsAdminSection() {
     setRestoreError(null)
     try {
       await restoreEditionAdmin(edition.id)
+      notifyCatalogueMutation()
       // Reload the list and clear the confirmation.
       setConfirmingId(null)
       setRestoreError(null)

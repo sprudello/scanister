@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { getEdition, updateEditionName } from '../api/catalog'
-import type { EditionDetail } from '../api/catalog'
 import { photoUrl } from '../api/photos'
 import { ApiError } from '../api/client'
 import Button from '../components/ui/Button'
@@ -17,6 +16,12 @@ import PointsChip from '../points/PointsChip'
 import { en } from '../i18n/en'
 import { countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
+import useOnlineStatus from '../lib/useOnlineStatus'
+import { isNetworkError } from '../lib/errors'
+import type { LocalEditionDetail } from '../offline/localCatalog'
+import { isLocalCatalogueSynced, readLocalEdition } from '../offline/localCatalog'
+import { CATALOGUE_UPDATED_EVENT, notifyCatalogueMutation } from '../offline/SyncManager'
+import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 import FindForm from './FindForm'
 
 type Props = {
@@ -63,21 +68,93 @@ function errorMessageFor(error: unknown): string {
  * owners, places visited, source badge, and "I have it" status with add button.
  */
 export default function EditionPage({ editionId, initialShowFindForm, isAdmin }: Props) {
-  const [edition, setEdition] = useState<EditionDetail | null>(null)
+  const online = useOnlineStatus()
+  const [edition, setEdition] = useState<LocalEditionDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [showFindForm, setShowFindForm] = useState<boolean>(initialShowFindForm ?? false)
+  // True once the find form queued a find offline; keeps the queued status card
+  // visible until the user closes it (E2-S7).
+  const [findQueued, setFindQueued] = useState(false)
   const [showMergeDialog, setShowMergeDialog] = useState(false)
+  const [titlePhotoFailedId, setTitlePhotoFailedId] = useState<string | null>(null)
+
+  // Reload silently when the catalogue or outbox changes elsewhere (E2-S7).
+  useEffect(() => {
+    const handleUpdated = () => setReloadKey((k) => k + 1)
+    window.addEventListener(CATALOGUE_UPDATED_EVENT, handleUpdated)
+    window.addEventListener(OUTBOX_CHANGED_EVENT, handleUpdated)
+    return () => {
+      window.removeEventListener(CATALOGUE_UPDATED_EVENT, handleUpdated)
+      window.removeEventListener(OUTBOX_CHANGED_EVENT, handleUpdated)
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
+    if (!online) {
+      readLocalEdition(editionId)
+        .then(async (local) => {
+          if (cancelled) return
+          if (local) {
+            setEdition(local)
+            setError(null)
+            setNotice(null)
+          } else {
+            const synced = await isLocalCatalogueSynced().catch(() => false)
+            if (cancelled) return
+            if (!synced) {
+              setNotice(en.offline.editionNotSaved)
+            } else {
+              setError(en.editionPage.errors.loadFailed)
+            }
+          }
+        })
+        .catch(() => {
+          if (cancelled) return
+          setError(en.editionPage.errors.loadFailed)
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false)
+        })
+      return () => {
+        cancelled = true
+      }
+    }
+    // Online: fetch; clear any offline notice once data or fallback resolves.
     getEdition(editionId)
-      .then((data) => {
-        if (!cancelled) setEdition(data)
+      .then(async (data) => {
+        if (cancelled) return
+        // Keep a pending outbox find visible while online but not yet flushed:
+        // the server has not received it, so merge it over the API response.
+        const local = await readLocalEdition(editionId).catch(() => null)
+        if (cancelled) return
+        setNotice(null)
+        if (local?.myFindPending && local.myFind && !data.myFind) {
+          setEdition({ ...data, myFind: local.myFind, myFindPending: true, editionPending: false })
+        } else {
+          setEdition(data)
+        }
       })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(errorMessageFor(err))
+      .catch(async (err: unknown) => {
+        if (cancelled) return
+        // Fall back to the local store only for network errors or a pending
+        // edition created offline that the server does not know yet (404).
+        const local = await readLocalEdition(editionId).catch(() => null)
+        if (cancelled) return
+        setNotice(null)
+        if (
+          local &&
+          (isNetworkError(err) ||
+            (local.editionPending === true && err instanceof ApiError && err.status === 404))
+        ) {
+          setEdition(local)
+          setError(null)
+        } else {
+          setError(errorMessageFor(err))
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -85,16 +162,19 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
     return () => {
       cancelled = true
     }
-  }, [editionId, reloadKey])
+  }, [editionId, reloadKey, online])
 
   const retry = () => {
     setLoading(true)
     setError(null)
+    setNotice(null)
     setReloadKey((k) => k + 1)
   }
 
   const handleFindCreated = () => {
     setShowFindForm(false)
+    setFindQueued(false)
+    notifyCatalogueMutation()
     retry()
   }
 
@@ -107,6 +187,24 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
   }
 
   if (!edition) {
+    // Offline notice: edition not in local store and catalogue never synced.
+    if (notice && !online) {
+      return (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm text-yellow-200"
+        >
+          <p className="m-0">{notice}</p>
+          <Button variant="secondary" onClick={retry}>
+            {en.common.retry}
+          </Button>
+        </div>
+      )
+    }
+    // Online with no edition and no error: show loading (fetch in flight or just cleared notice).
+    if (online) {
+      return <LoadingState message={en.editionPage.loading} />
+    }
     return null
   }
 
@@ -136,47 +234,59 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
       <h1 className="m-0 text-2xl font-bold">{edition.name}</h1>
 
       {/* Actions: edit name, merge */}
-      <div className="flex flex-wrap gap-2">
-        {/* Edit name (E3-S2) */}
-        <NameEditor
-          currentName={edition.name}
-          inputId="edit-edition-name"
-          onSave={async (name: string) => {
-            await updateEditionName(edition.id, name)
-          }}
-          onSaved={retry}
-        />
-
-        {/* Merge edition (E3-S3): only for active editions. */}
-        {!edition.mergedIntoId && (
-          <Button variant="secondary" onClick={() => setShowMergeDialog(true)}>
-            {en.merge.action}
-          </Button>
-        )}
-
-        {/* Admin soft-delete (E3-S5) */}
-        {isAdmin === true && (
-          <DeleteEditionControl
-            editionId={edition.id}
-            editionName={edition.name}
-            onDeleted={() => navigate('/catalog')}
+      {!online ? (
+        <p
+          role="status"
+          className="m-0 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-200"
+        >
+          {en.offline.needsNetworkForEdits}
+        </p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {/* Edit name (E3-S2) */}
+          <NameEditor
+            currentName={edition.name}
+            inputId="edit-edition-name"
+            onSave={async (name: string) => {
+              await updateEditionName(edition.id, name)
+            }}
+            onSaved={retry}
           />
-        )}
-      </div>
+
+          {/* Merge edition (E3-S3): only for active editions. */}
+          {!edition.mergedIntoId && (
+            <Button variant="secondary" onClick={() => setShowMergeDialog(true)}>
+              {en.merge.action}
+            </Button>
+          )}
+
+          {/* Admin soft-delete (E3-S5) */}
+          {isAdmin === true && (
+            <DeleteEditionControl
+              editionId={edition.id}
+              editionName={edition.name}
+              onDeleted={() => navigate('/catalog')}
+            />
+          )}
+        </div>
+      )}
 
       {/* Title photo or placeholder */}
-      {edition.titlePhotoId ? (
+      {edition.titlePhotoId && titlePhotoFailedId !== edition.id ? (
         <img
           src={photoUrl(edition.titlePhotoId)}
           alt={edition.name}
           className="w-full rounded-lg"
+          onError={() => setTitlePhotoFailedId(edition.id)}
         />
       ) : (
         <Card className="flex flex-col items-center justify-center gap-3 py-12 text-text-muted">
           <div role="img" aria-label={en.editionPage.placeholderAlt}>
             <CanOutline />
           </div>
-          <p className="m-0 text-sm">{en.editionPage.notDiscoveredYet}</p>
+          <p className="m-0 text-sm">
+            {edition.titlePhotoId ? en.offline.photoUnavailable : en.editionPage.notDiscoveredYet}
+          </p>
         </Card>
       )}
 
@@ -193,7 +303,7 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
       {edition.points && <PointsChip points={edition.points} />}
 
       {/* Owners */}
-      {owners.length > 0 && (
+      {(owners.length > 0 || ownerCount > 0) && (
         <Card className="flex flex-col gap-2">
           <h2 className="m-0 text-base font-bold">{en.editionPage.ownersHeading}</h2>
           {ownerCount === 1 && (
@@ -207,18 +317,24 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
           {ownerCount === 0 && (
             <p className="m-0 text-sm text-text-muted">{en.editionPage.ownerCountZero}</p>
           )}
-          <ul className="m-0 flex list-none flex-col gap-1 p-0">
-            {owners.map((owner) => (
-              <li key={owner.userId} className="flex items-center gap-2">
-                <span>{owner.displayName}</span>
-                {owner.isDiscoverer && (
-                  <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-bold text-[#141C30]">
-                    {en.editionPage.discovererBadge}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+          {owners.length > 0 ? (
+            <ul className="m-0 flex list-none flex-col gap-1 p-0">
+              {owners.map((owner) => (
+                <li key={owner.userId} className="flex items-center gap-2">
+                  <span>{owner.displayName}</span>
+                  {owner.isDiscoverer && (
+                    <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-bold text-[#141C30]">
+                      {en.editionPage.discovererBadge}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            ownerCount > 0 && (
+              <p className="m-0 text-sm text-text-muted">{en.offline.ownerNamesNeedNetwork}</p>
+            )
+          )}
         </Card>
       )}
 
@@ -276,6 +392,11 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
           {myFind.isDiscoverer && (
             <p className="m-0 text-sm font-bold text-accent">{en.editionPage.youDiscoveredThis}</p>
           )}
+          {(edition.myFindPending ?? false) && (
+            <p role="status" className="m-0 text-sm text-yellow-200">
+              {en.pending.itemWaiting}
+            </p>
+          )}
         </Card>
       ) : (
         !showFindForm && (
@@ -283,23 +404,44 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
         )
       )}
 
-      {/* Find form (inline below when shown) */}
-      {showFindForm && !myFind && (
+      {/* Find form (inline below when shown). Stays visible after a find was
+          queued offline so the "Saved offline..." card is not hidden by the
+          reload that adds the pending find to the local data (E2-S7). */}
+      {showFindForm && (!myFind || findQueued) && (
         <Card className="flex flex-col gap-4">
           <FindForm
-            editionId={editionId}
+            editionId={edition.id}
             onCreated={handleFindCreated}
-            onCancel={() => setShowFindForm(false)}
+            onCancel={() => {
+              setShowFindForm(false)
+              setFindQueued(false)
+            }}
             editionName={edition.name}
+            onQueued={() => {
+              setFindQueued(true)
+              setReloadKey((k) => k + 1)
+            }}
           />
         </Card>
       )}
 
-      {/* Revision history (E3-S2) */}
-      <RevisionHistory entityType="EDITION" entityId={edition.id} refreshKey={reloadKey} />
+      {/* Revision history (E3-S2): needs network; show notice offline. */}
+      {online ? (
+        <RevisionHistory entityType="EDITION" entityId={edition.id} refreshKey={reloadKey} />
+      ) : (
+        <p role="status" className="m-0 text-sm text-text-muted">
+          {en.offline.revisionsOffline}
+        </p>
+      )}
 
-      {/* Merge history with undo (E3-S4) */}
-      <MergeHistory editionId={edition.id} refreshKey={reloadKey} onUndone={retry} />
+      {/* Merge history with undo (E3-S4): needs network; show notice offline. */}
+      {online ? (
+        <MergeHistory editionId={edition.id} refreshKey={reloadKey} onUndone={retry} />
+      ) : (
+        <p role="status" className="m-0 text-sm text-text-muted">
+          {en.offline.mergeHistoryOffline}
+        </p>
+      )}
 
       {/* Merge dialog (E3-S3) */}
       {showMergeDialog && (

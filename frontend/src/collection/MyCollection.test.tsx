@@ -1,9 +1,10 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import MyCollection from './MyCollection'
 import * as collectionApi from '../api/collection'
 import type { CollectionItem } from '../api/collection'
 import * as router from '../app/router'
 import { en } from '../i18n/en'
+import { NetworkError } from '../lib/errors'
 
 vi.mock('../api/collection')
 vi.mock('../app/router', async (importOriginal) => {
@@ -13,6 +14,19 @@ vi.mock('../app/router', async (importOriginal) => {
     navigate: vi.fn(),
   }
 })
+// Offline fallback modules (E2-S7): default to online with no local data.
+vi.mock('../lib/useOnlineStatus', () => ({
+  default: vi.fn(() => true),
+}))
+vi.mock('../offline/localCatalog', () => ({
+  readLocalCollection: vi.fn(async () => []),
+  isLocalCatalogueSynced: vi.fn(async () => false),
+}))
+
+import useOnlineStatus from '../lib/useOnlineStatus'
+import * as localCatalog from '../offline/localCatalog'
+import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
+import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 
 const mockItem1: CollectionItem = {
   findId: 'f1',
@@ -51,6 +65,10 @@ const mockItem2: CollectionItem = {
 describe('MyCollection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Reset offline fallback defaults so per-test overrides don't leak.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([])
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(false)
   })
 
   it('shows loading state initially', () => {
@@ -60,7 +78,7 @@ describe('MyCollection', () => {
   })
 
   it('shows error state with retry when fetch fails', async () => {
-    vi.mocked(collectionApi.getMyCollection).mockRejectedValue(new Error('Network down'))
+    vi.mocked(collectionApi.getMyCollection).mockRejectedValue(new NetworkError())
     render(<MyCollection />)
 
     await waitFor(() => {
@@ -72,7 +90,7 @@ describe('MyCollection', () => {
   })
 
   it('retry button reloads the collection', async () => {
-    vi.mocked(collectionApi.getMyCollection).mockRejectedValueOnce(new Error('Network down'))
+    vi.mocked(collectionApi.getMyCollection).mockRejectedValueOnce(new NetworkError())
     vi.mocked(collectionApi.getMyCollection).mockResolvedValueOnce([mockItem1])
 
     render(<MyCollection />)
@@ -350,5 +368,194 @@ describe('MyCollection', () => {
     await waitFor(() => {
       expect(collectionApi.getMyCollection).toHaveBeenCalledTimes(1)
     })
+  })
+
+  // --- E2-S7 offline fallback -------------------------------------------------
+
+  it('renders local collection when the API fails while online', async () => {
+    vi.mocked(collectionApi.getMyCollection).mockRejectedValue(new NetworkError())
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([mockItem1])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the error state for a server error even when local data exists', async () => {
+    const { ApiError } = await import('../api/client')
+    vi.mocked(collectionApi.getMyCollection).mockRejectedValue(
+      new ApiError(500, 'INTERNAL_ERROR', 'Server exploded'),
+    )
+    // Local data would be available but must not be used for HTTP/API errors.
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([mockItem1])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    // ApiError messages are preserved by errorMessageFor.
+    expect(screen.getByText('Server exploded')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open 330ml' })).not.toBeInTheDocument()
+    expect(localCatalog.readLocalCollection).not.toHaveBeenCalled()
+  })
+
+  it('shows the empty state when a network error falls back to a synced empty local collection', async () => {
+    vi.mocked(collectionApi.getMyCollection).mockRejectedValue(new NetworkError())
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([])
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(true)
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Scan your first can to start your collection')).toBeInTheDocument()
+    })
+    // A synced empty collection is a real empty state, not an error.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('renders local collection when offline without calling the API', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([mockItem1])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(collectionApi.getMyCollection).not.toHaveBeenCalled()
+  })
+
+  it('shows the offline notice when offline, unsynced and empty', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([])
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(false)
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(en.offline.collectionNotSaved)
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('shows the existing empty state when offline, synced and empty', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([])
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(true)
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Scan your first can to start your collection')).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('shows the pending badge on items waiting to sync', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([{ ...mockItem1, pending: true }])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    // Pending badge is visible on the card.
+    expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+    // Card still navigates to the edition page.
+    fireEvent.click(screen.getByRole('button', { name: 'Open 330ml' }))
+    expect(router.navigate).toHaveBeenCalledWith('/editions/e1')
+  })
+
+  it('refreshes silently on CATALOGUE_UPDATED_EVENT', async () => {
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem2])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 500ml' })).toBeInTheDocument()
+    })
+    expect(collectionApi.getMyCollection).toHaveBeenCalledTimes(1)
+
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem1, mockItem2])
+    act(() => {
+      window.dispatchEvent(new Event(CATALOGUE_UPDATED_EVENT))
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(collectionApi.getMyCollection).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes silently on OUTBOX_CHANGED_EVENT', async () => {
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem2])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 500ml' })).toBeInTheDocument()
+    })
+    expect(collectionApi.getMyCollection).toHaveBeenCalledTimes(1)
+
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem1, mockItem2])
+    act(() => {
+      window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(collectionApi.getMyCollection).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the offline notice and refetches when coming back online', async () => {
+    // Start offline with nothing saved locally: calm status notice.
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([])
+    vi.mocked(localCatalog.isLocalCatalogueSynced).mockResolvedValue(false)
+    const { rerender } = render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(en.offline.collectionNotSaved)
+    })
+    expect(collectionApi.getMyCollection).not.toHaveBeenCalled()
+
+    // Back online: the notice clears and the API is called again.
+    vi.mocked(useOnlineStatus).mockReturnValue(true)
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem1])
+    rerender(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(screen.queryByText(en.offline.collectionNotSaved)).not.toBeInTheDocument()
+    expect(collectionApi.getMyCollection).toHaveBeenCalledTimes(1)
+  })
+
+  it('merges pending local-only collection items into API response when online', async () => {
+    // Online, API returns empty collection, but local has a pending item not yet synced.
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([])
+    const localItems = [{ ...mockItem1, pending: true }]
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue(localItems)
+
+    render(<MyCollection />)
+
+    // The pending item should be rendered with the badge.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(screen.getByText(en.pending.itemWaiting)).toBeInTheDocument()
+  })
+
+  it('prefers API data over local when same edition exists in both', async () => {
+    // Online, API returns one item, and local has the same edition (not pending).
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem1])
+    const localItems = [{ ...mockItem2 }, { ...mockItem1, pending: false }]
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue(localItems)
+
+    render(<MyCollection />)
+
+    // Only the API item should be rendered (no duplicate from local).
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: 'Open 500ml' })).not.toBeInTheDocument()
   })
 })
