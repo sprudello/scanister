@@ -4,7 +4,7 @@
 
 ## Status overview
 
-Epic 0 and Epic 1 are complete and archived; Epic 2 and later stories below are `[ ]` todo.
+Epic 0 and Epic 1 are complete and archived; Epic 2 is in progress; later stories below are `[ ]` todo.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -33,7 +33,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E1-S8 | Catalogue browse with progress and edition pages | `[x]` done |
 | E1-S9 | My collection view | `[x]` done |
 | E1-S10 | Backup and restore command with tested restore | `[x]` done |
-| E2-S1 | Catalogue change log and snapshot/delta sync API | `[ ]` todo |
+| E2-S1 | Catalogue change log and snapshot/delta sync API | `[x]` done |
 | E2-S2 | Client catalogue store and sync lifecycle | `[ ]` todo |
 | E2-S3 | Offline outbox, photo queue and idempotent mutation sync | `[ ]` todo |
 | E2-S4 | Effective scan time and clock-skew protection | `[ ]` todo |
@@ -224,7 +224,7 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 |---|---|---|
 | **wishlist_items** | user_id FK users, edition_id FK editions, created_at, PK (user_id, edition_id) | Wish list per user. |
 | **client_mutations** | user_id FK users, client_mutation_id UUID PK, result_json, created_at | Offline outbox idempotency keys; exactly-once processing. |
-| **sync_changes** | seq INTEGER PK AUTOINCREMENT, entity_type BRAND\|FLAVOUR\|EDITION\|EAN, entity_id, changed_at | Delta sync cursor for catalogue changes. |
+| **sync_changes** | seq INTEGER PK AUTOINCREMENT, entity_type BRAND\|FLAVOUR\|EDITION\|EAN\|FIND\|USER, entity_id, changed_at | Delta sync cursor for catalogue and user changes. |
 
 ### Push and notifications
 
@@ -416,7 +416,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Goal:** The app works without network: scans, photos and new entries wait on the phone and are sent later; nothing lost or sent twice; phone keeps catalogue copy and only asks for changes.
 
-#### E2-S1 — Catalogue change log and snapshot/delta sync API — `[ ]` todo
+#### E2-S1 — Catalogue change log and snapshot/delta sync API — `[x]` done
 
 **Priority:** Must  
 **Size:** L  
@@ -444,6 +444,8 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 **Docs:** docs/features.md offline and sync section, ADR-005 if needed, docs/architecture.md API section.
 
 **Parallel notes:** Depends on E1-S1 catalogue and E1-S7 finds; first Epic 2 story.
+
+**Done notes:** Added migration `V8__sync_changes.sql` (`sync_changes(seq AUTOINCREMENT, entity_type CHECK BRAND|FLAVOUR|EDITION|EAN|FIND|USER, entity_id, changed_at)` + index) and `sync` package (`SyncChangeRecorder`, `SyncRepository`, `SyncService`, `SyncController`). `GET /api/sync/catalog?cursor=<seq>` requires auth, returns full snapshot when cursor absent/blank/invalid-range (`fullReset: true`) and delta for a numeric cursor (`fullReset: false`, 500 change-row pages with `hasMore`, monotonic cursor, `Cache-Control: private, no-store`). Response always has `cursor, serverTime, fullReset, hasMore, currentUser{id,role}, users{id,displayName,role,active,formerMember}, brands, flavours, editions{...,mergedIntoId,deleted,deletedAt,canonicalId,eans,ownerCount,discovererId,discovererName,titlePhotoId,places}, eans, myFinds, wishlist` (wishlist `[]` until E5-S3); snapshot includes all rows/tombstones, delta current objects for changed ids; merge chain resolution is batched with deterministic cycle guard; batched `IN` queries chunked at 500 bind variables. Change entries are recorded in the same transaction on brand/flavour/edition create, new EAN (+ edition when edition-targeted; existing conflict records nothing), find create (FIND + EDITION owner/discoverer/title/place refresh), user create/role/disable/enable/delete/display-name (USER + affected EDITION; admin delete uses single `markDeleted`). Merge/undo/soft-delete/restore/correction hooks are deferred to E3-S2/S3/S4/S5 (V8 already carries their flags; those stories must call the recorder). Verified: `SyncIntegrationTest` 17 tests (snapshot/delta, pagination, transaction rollback, merge/delete/restore tombstones, find owner/place refresh, EAN conflict/no-change, user display/disable/enable/admin-delete Former member, pruned/blank/invalid/future cursor, 1005-edition snapshot chunking, auth 401), full backend suite 278 tests / 0 failures, `spotless:apply` and `python3 scripts/check-docs.py` passed. Docs updated in `docs/features.md`, `docs/architecture.md`.
 
 #### E2-S2 — Client catalogue store and sync lifecycle — `[ ]` todo
 

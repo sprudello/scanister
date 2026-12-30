@@ -431,9 +431,11 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 | Column | Type | Notes |
 |---|---|---|
 | seq | INTEGER | Primary key autoincrement; delta sync cursor |
-| entity_type | TEXT | `BRAND`, `FLAVOUR`, `EDITION`, `EAN` |
-| entity_id | TEXT | Foreign key to the entity |
+| entity_type | TEXT | `BRAND`, `FLAVOUR`, `EDITION`, `EAN`, `FIND`, `USER` (CHECK constraint) |
+| entity_id | TEXT | Polymorphic entity id (no foreign key; soft-deleted rows remain) |
 | changed_at | TEXT | ISO-8601 UTC timestamp |
+
+**Notes:** `seq` is an AUTOINCREMENT monotonic cursor; clients pass their last synced seq as `cursor`. Change rows are appended in the same transaction as the mutation they describe. V8 already carries `merged_into_id` and `deleted_at` tombstones on editions, but when the correction, merge, undo, soft-delete and restore endpoints land (E3-S2/S3/S4/S5) they must record the corresponding `EDITION` changes in `sync_changes` in the same transaction as the mutation. Index `idx_sync_changes_entity(entity_type, entity_id)` supports lookups per entity. No pruning/retention yet: a cursor older than min seq − 1 or greater than max seq forces a full snapshot.
 
 ### wrapped_snapshots
 
@@ -555,7 +557,7 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/sync/catalog?cursor=<cursor>` | Delta sync catalogue changes since cursor |
+| GET | `/api/sync/catalog?cursor=<cursor>` | Catalogue delta sync; requires session (401 without). Absent/blank cursor → full snapshot (`fullReset: true`, `hasMore: false`, `cursor` = current max seq, all lists contain every current row including tombstones/merged editions); the full snapshot contains the whole (small) friend-group catalogue. Numeric cursor → delta (`fullReset: false`) with at most 500 change rows per page (`hasMore: true` + `cursor` at page end when more follow; next request continues); catalogue lists (`users`, `brands`, `flavours`, `editions`, `eans`) contain only current full objects for ids changed after the cursor (including tombstones/merged aliases), while `myFinds` and `wishlist` are always the authenticated user's full personal state (`wishlist` is `[]` until E5-S3). Response keys: `{cursor, serverTime, fullReset, hasMore, currentUser: {id, role}, users, brands, flavours, editions, eans, myFinds, wishlist}`; `serverTime` is ISO UTC. User DTO keys: `{id, displayName, role, active, formerMember}`. Response sets `Cache-Control: private, no-store`. Invalid/non-numeric/negative cursor → 400 `VALIDATION_ERROR`; cursor > max seq or older than oldest retained change → full snapshot |
 | POST | `/api/sync/mutations` | Submit offline outbox mutations (client UUID idempotency) |
 
 ### Wish list
@@ -657,7 +659,7 @@ Client routes `/admin`, `/admin/users`, `/device-check`, `/settings/device-check
 
 ### Offline
 
-- **Catalogue delta sync:** phone keeps full catalogue copy in IndexedDB; delta cursor requests only changes since last sync.
+- **Catalogue delta sync:** phone keeps full catalogue copy in IndexedDB; a monotonic sequence cursor requests only changes since the last synced seq.
 - **Outbox with client UUID idempotency:** offline actions queued with idempotency keys; server deduplicates by key to ensure exactly-once processing.
 - **Effective time clamp:** `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS, received_at)` handles wrong clocks on phones.
 - **Pending items always visible:** offline actions not yet synced shown in UI with "Waiting to sync" badge.

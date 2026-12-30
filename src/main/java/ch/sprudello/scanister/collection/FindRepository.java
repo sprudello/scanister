@@ -153,6 +153,14 @@ public class FindRepository {
         userId);
   }
 
+  /** All finds of a user regardless of edition state, newest effective time first. */
+  public List<FindRecord> findAllByUserId(String userId) {
+    return jdbcTemplate.query(
+        "SELECT * FROM finds WHERE user_id = ? ORDER BY effective_found_at DESC, id DESC",
+        ROW_MAPPER,
+        userId);
+  }
+
   /** Edition detail info: discoverer find/user/name and title photo id. */
   public Optional<EditionFindInfo> findEditionInfo(String editionId) {
     List<FindRecord> finds = findByEditionIdOrdered(editionId);
@@ -200,15 +208,64 @@ public class FindRepository {
             + " WHERE f.edition_id = ? AND (f.place_text IS NOT NULL OR f.place_country IS NOT NULL)"
             + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL"
             + " ORDER BY f.effective_found_at DESC, f.id",
-        (rs, rowNum) ->
-            new PlaceRow(
-                rs.getString("user_id"),
-                rs.getString("display_name"),
-                rs.getString("place_text"),
-                rs.getString("place_country"),
-                Timestamps.parse(rs.getString("effective_found_at"))),
+        PLACE_ROW_MAPPER,
         editionId);
   }
+
+  /** Maximum number of bind variables in one {@code IN (...)} query. */
+  private static final int MAX_IN_BINDINGS = 500;
+
+  /** Splits ids into chunks of at most {@link #MAX_IN_BINDINGS} for batched queries. */
+  private static List<List<String>> chunkIds(List<String> ids) {
+    List<List<String>> chunks = new java.util.ArrayList<>();
+    for (int start = 0; start < ids.size(); start += MAX_IN_BINDINGS) {
+      chunks.add(ids.subList(start, Math.min(start + MAX_IN_BINDINGS, ids.size())));
+    }
+    return chunks;
+  }
+
+  /**
+   * Place rows per edition id in batched queries (no N+1): same columns and filters as {@link
+   * #findPlacesByEditionId}, grouped by edition; empty map for empty input. Edition ids are queried
+   * in chunks of 500 and the per-edition place order is preserved.
+   */
+  public Map<String, List<PlaceRow>> findPlacesByEditionIds(List<String> editionIds) {
+    Map<String, List<PlaceRow>> result = new LinkedHashMap<>();
+    if (editionIds == null || editionIds.isEmpty()) {
+      return result;
+    }
+    for (List<String> chunk : chunkIds(editionIds)) {
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      jdbcTemplate.query(
+          "SELECT f.edition_id AS edition_id, f.user_id AS user_id,"
+              + " u.display_name AS display_name,"
+              + " f.place_text AS place_text, f.place_country AS place_country,"
+              + " f.effective_found_at AS effective_found_at"
+              + " FROM finds f JOIN users u ON u.id = f.user_id"
+              + " WHERE f.edition_id IN ("
+              + placeholders
+              + ")"
+              + " AND (f.place_text IS NOT NULL OR f.place_country IS NOT NULL)"
+              + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL"
+              + " ORDER BY f.edition_id, f.effective_found_at DESC, f.id",
+          rs -> {
+            result
+                .computeIfAbsent(rs.getString("edition_id"), k -> new java.util.ArrayList<>())
+                .add(PLACE_ROW_MAPPER.mapRow(rs, 0));
+          },
+          chunk.toArray());
+    }
+    return result;
+  }
+
+  private static final RowMapper<PlaceRow> PLACE_ROW_MAPPER =
+      (rs, rowNum) ->
+          new PlaceRow(
+              rs.getString("user_id"),
+              rs.getString("display_name"),
+              rs.getString("place_text"),
+              rs.getString("place_country"),
+              Timestamps.parse(rs.getString("effective_found_at")));
 
   /** One place row for the edition places list. */
   public record PlaceRow(
@@ -275,9 +332,9 @@ public class FindRepository {
   }
 
   /**
-   * Find info per edition id in a constant number of queries (no N+1): one query for title photos
-   * and one window-function query for the discoverer find. Editions without a discoverer get an
-   * entry with null discoverer fields plus their title photo id (matching {@link
+   * Find info per edition id in a constant number of queries (no N+1): title photos and the
+   * discoverer find are queried per chunk of at most 500 edition ids and merged. Editions without a
+   * discoverer get an entry with null discoverer fields plus their title photo id (matching {@link
    * #findEditionInfo}); editions with neither are absent from the map.
    */
   public Map<String, EditionFindInfo> findEditionInfoByEditionIds(List<String> editionIds) {
@@ -285,79 +342,91 @@ public class FindRepository {
     if (editionIds == null || editionIds.isEmpty()) {
       return result;
     }
-    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
 
-    // Title photos per edition.
-    Map<String, String> titlePhotos = new HashMap<>();
-    jdbcTemplate.query(
-        "SELECT edition_id, id FROM photos WHERE edition_id IN ("
-            + placeholders
-            + ")"
-            + " AND is_title = 1 AND deleted_at IS NULL",
-        rs -> {
-          titlePhotos.put(rs.getString("edition_id"), rs.getString("id"));
-        },
-        editionIds.toArray());
+    for (List<String> chunk : chunkIds(editionIds)) {
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
 
-    // Discoverer find per edition: earliest effective find with photo (tie-break received_at, id).
-    Map<String, EditionFindInfo> discoverers = new HashMap<>();
-    jdbcTemplate.query(
-        "SELECT x.edition_id AS edition_id, x.id AS id, x.user_id AS user_id,"
-            + " CASE WHEN u.deleted_at IS NOT NULL THEN 'Former member' ELSE u.display_name END"
-            + " AS display_name"
-            + " FROM (SELECT f.edition_id, f.id, f.user_id,"
-            + " ROW_NUMBER() OVER (PARTITION BY f.edition_id"
-            + " ORDER BY f.effective_found_at, f.received_at, f.id) AS rn"
-            + " FROM finds f WHERE f.edition_id IN ("
-            + placeholders
-            + ")"
-            + " AND f.photo_id IS NOT NULL) x"
-            + " JOIN users u ON u.id = x.user_id"
-            + " WHERE x.rn = 1",
-        rs -> {
-          discoverers.put(
-              rs.getString("edition_id"),
-              new EditionFindInfo(
-                  rs.getString("id"), rs.getString("user_id"), rs.getString("display_name"), null));
-        },
-        editionIds.toArray());
+      // Title photos per edition.
+      Map<String, String> titlePhotos = new HashMap<>();
+      jdbcTemplate.query(
+          "SELECT edition_id, id FROM photos WHERE edition_id IN ("
+              + placeholders
+              + ")"
+              + " AND is_title = 1 AND deleted_at IS NULL",
+          rs -> {
+            titlePhotos.put(rs.getString("edition_id"), rs.getString("id"));
+          },
+          chunk.toArray());
 
-    for (String editionId : editionIds) {
-      EditionFindInfo discoverer = discoverers.get(editionId);
-      String titlePhotoId = titlePhotos.get(editionId);
-      if (discoverer == null && titlePhotoId == null) {
-        continue;
+      // Discoverer find per edition: earliest effective find with photo (tie-break received_at,
+      // id).
+      Map<String, EditionFindInfo> discoverers = new HashMap<>();
+      jdbcTemplate.query(
+          "SELECT x.edition_id AS edition_id, x.id AS id, x.user_id AS user_id,"
+              + " CASE WHEN u.deleted_at IS NOT NULL THEN 'Former member' ELSE u.display_name END"
+              + " AS display_name"
+              + " FROM (SELECT f.edition_id, f.id, f.user_id,"
+              + " ROW_NUMBER() OVER (PARTITION BY f.edition_id"
+              + " ORDER BY f.effective_found_at, f.received_at, f.id) AS rn"
+              + " FROM finds f WHERE f.edition_id IN ("
+              + placeholders
+              + ")"
+              + " AND f.photo_id IS NOT NULL) x"
+              + " JOIN users u ON u.id = x.user_id"
+              + " WHERE x.rn = 1",
+          rs -> {
+            discoverers.put(
+                rs.getString("edition_id"),
+                new EditionFindInfo(
+                    rs.getString("id"),
+                    rs.getString("user_id"),
+                    rs.getString("display_name"),
+                    null));
+          },
+          chunk.toArray());
+
+      for (String editionId : chunk) {
+        EditionFindInfo discoverer = discoverers.get(editionId);
+        String titlePhotoId = titlePhotos.get(editionId);
+        if (discoverer == null && titlePhotoId == null) {
+          continue;
+        }
+        result.put(
+            editionId,
+            new EditionFindInfo(
+                discoverer != null ? discoverer.discovererFindId() : null,
+                discoverer != null ? discoverer.discovererUserId() : null,
+                discoverer != null ? discoverer.discovererName() : null,
+                titlePhotoId));
       }
-      result.put(
-          editionId,
-          new EditionFindInfo(
-              discoverer != null ? discoverer.discovererFindId() : null,
-              discoverer != null ? discoverer.discovererUserId() : null,
-              discoverer != null ? discoverer.discovererName() : null,
-              titlePhotoId));
     }
     return result;
   }
 
-  /** Active owner count per edition id in one GROUP BY query (no N+1). */
+  /**
+   * Active owner count per edition id in GROUP BY queries (no N+1); ids are queried in chunks of
+   * 500.
+   */
   public Map<String, Integer> countActiveOwnersByEditionIds(List<String> editionIds) {
     Map<String, Integer> result = new HashMap<>();
     if (editionIds == null || editionIds.isEmpty()) {
       return result;
     }
-    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
-    jdbcTemplate.query(
-        "SELECT f.edition_id AS edition_id, COUNT(DISTINCT f.user_id) AS owner_count"
-            + " FROM finds f JOIN users u ON u.id = f.user_id"
-            + " WHERE f.edition_id IN ("
-            + placeholders
-            + ")"
-            + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL"
-            + " GROUP BY f.edition_id",
-        rs -> {
-          result.put(rs.getString("edition_id"), rs.getInt("owner_count"));
-        },
-        editionIds.toArray());
+    for (List<String> chunk : chunkIds(editionIds)) {
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      jdbcTemplate.query(
+          "SELECT f.edition_id AS edition_id, COUNT(DISTINCT f.user_id) AS owner_count"
+              + " FROM finds f JOIN users u ON u.id = f.user_id"
+              + " WHERE f.edition_id IN ("
+              + placeholders
+              + ")"
+              + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL"
+              + " GROUP BY f.edition_id",
+          rs -> {
+            result.put(rs.getString("edition_id"), rs.getInt("owner_count"));
+          },
+          chunk.toArray());
+    }
     return result;
   }
 }

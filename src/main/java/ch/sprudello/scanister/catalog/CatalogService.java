@@ -3,6 +3,7 @@ package ch.sprudello.scanister.catalog;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.collection.FindRepository;
+import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -27,6 +28,7 @@ public class CatalogService {
   private final FindRepository findRepository;
   private final JdbcTemplate jdbcTemplate;
   private final Clock clock;
+  private final SyncChangeRecorder changeRecorder;
 
   public CatalogService(
       BrandRepository brandRepository,
@@ -35,7 +37,8 @@ public class CatalogService {
       EanRepository eanRepository,
       FindRepository findRepository,
       JdbcTemplate jdbcTemplate,
-      Clock clock) {
+      Clock clock,
+      SyncChangeRecorder changeRecorder) {
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
     this.editionRepository = editionRepository;
@@ -43,6 +46,7 @@ public class CatalogService {
     this.findRepository = findRepository;
     this.jdbcTemplate = jdbcTemplate;
     this.clock = clock;
+    this.changeRecorder = changeRecorder;
   }
 
   /** Validates a name: stripped, non-empty, ≤120 code points, contains letters or digits. */
@@ -109,6 +113,7 @@ public class CatalogService {
       String id =
           brandRepository.insert(trimmedName, normalizedName, validatedSource, createdBy, now);
       BrandRepository.BrandRecord brand = brandRepository.findById(id).orElseThrow();
+      changeRecorder.recordBrand(id);
       return brandMap(brand);
     } catch (DataIntegrityViolationException e) {
       throw new ApiException(
@@ -188,6 +193,7 @@ public class CatalogService {
           flavourRepository.insert(
               brandId, trimmedName, normalizedName, validatedSource, createdBy, now);
       FlavourRepository.FlavourRecord flavour = flavourRepository.findById(id).orElseThrow();
+      changeRecorder.recordFlavour(id);
       return flavourMap(flavour);
     } catch (DataIntegrityViolationException e) {
       throw new ApiException(
@@ -295,6 +301,7 @@ public class CatalogService {
           editionRepository.insert(
               flavourId, trimmedName, normalizedName, validatedSource, createdBy, now);
       EditionRepository.EditionRecord edition = editionRepository.findById(id).orElseThrow();
+      changeRecorder.recordEdition(id);
       return editionSummaryMap(edition);
     } catch (DataIntegrityViolationException e) {
       // Race condition: another request inserted the same normalized name. Requery for details.
@@ -469,6 +476,10 @@ public class CatalogService {
           createdBy,
           now);
       EanRepository.EanRecord ean = eanRepository.findByCode(validatedCode).orElseThrow();
+      changeRecorder.recordEan(validatedCode);
+      if (hasEdition) {
+        changeRecorder.recordEdition(editionId);
+      }
       return eanLookupMap(ean, false);
     } catch (DataIntegrityViolationException e) {
       // Race condition: another request inserted the same EAN. Return the existing one.

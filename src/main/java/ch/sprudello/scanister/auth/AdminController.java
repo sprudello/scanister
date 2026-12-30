@@ -214,8 +214,7 @@ public class AdminController {
     }
 
     Instant now = clock.instant();
-    userRepository.setDisabledAt(id, now);
-    userRepository.setDeletedAt(id, now);
+    userRepository.markDeleted(id, now);
     sessionRepository.deleteByUserId(id);
     passkeyRepository.deleteByUserId(id);
 

@@ -3,6 +3,8 @@ package ch.sprudello.scanister.catalog;
 import ch.sprudello.scanister.auth.Timestamps;
 import java.sql.ResultSet;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +61,40 @@ public class BrandRepository {
     return jdbcTemplate.query(
         "SELECT * FROM brands WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id",
         ROW_MAPPER);
+  }
+
+  /** All brands including soft-deleted ones (for sync delta). */
+  public List<BrandRecord> findAll() {
+    return jdbcTemplate.query("SELECT * FROM brands ORDER BY name COLLATE NOCASE, id", ROW_MAPPER);
+  }
+
+  /** Maximum number of bind variables in one {@code IN (...)} query. */
+  private static final int MAX_IN_BINDINGS = 500;
+
+  /** Splits ids into chunks of at most {@link #MAX_IN_BINDINGS} for batched queries. */
+  private static List<List<String>> chunkIds(List<String> ids) {
+    List<List<String>> chunks = new java.util.ArrayList<>();
+    for (int start = 0; start < ids.size(); start += MAX_IN_BINDINGS) {
+      chunks.add(ids.subList(start, Math.min(start + MAX_IN_BINDINGS, ids.size())));
+    }
+    return chunks;
+  }
+
+  /** Brands with the given ids; empty list for empty ids. Ids are queried in chunks of 500. */
+  public List<BrandRecord> findByIds(Collection<String> ids) {
+    if (ids == null || ids.isEmpty()) {
+      return List.of();
+    }
+    List<BrandRecord> result = new java.util.ArrayList<>();
+    for (List<String> chunk : chunkIds(List.copyOf(ids))) {
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      result.addAll(
+          jdbcTemplate.query(
+              "SELECT * FROM brands WHERE id IN (" + placeholders + ")",
+              ROW_MAPPER,
+              chunk.toArray()));
+    }
+    return result;
   }
 
   public Optional<BrandRecord> findByNormalizedName(String normalizedName) {

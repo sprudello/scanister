@@ -5,6 +5,7 @@ import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.photos.PhotoRepository;
+import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -25,18 +26,21 @@ public class FindService {
   private final EditionRepository editionRepository;
   private final EffectiveTimeCalculator effectiveTimeCalculator;
   private final Clock clock;
+  private final SyncChangeRecorder changeRecorder;
 
   public FindService(
       FindRepository findRepository,
       PhotoRepository photoRepository,
       EditionRepository editionRepository,
       EffectiveTimeCalculator effectiveTimeCalculator,
-      Clock clock) {
+      Clock clock,
+      SyncChangeRecorder changeRecorder) {
     this.findRepository = findRepository;
     this.photoRepository = photoRepository;
     this.editionRepository = editionRepository;
     this.effectiveTimeCalculator = effectiveTimeCalculator;
     this.clock = clock;
+    this.changeRecorder = changeRecorder;
   }
 
   /** Creates a find for the authenticated user on an active edition with one of their photos. */
@@ -121,6 +125,9 @@ public class FindService {
     findRepository.updatePhotoFindId(photoId, findId);
 
     recomputeEditionDiscoveryState(editionId);
+
+    changeRecorder.recordFind(findId);
+    changeRecorder.recordEdition(editionId);
 
     return findDto(findRepository.findById(findId).orElseThrow());
   }
