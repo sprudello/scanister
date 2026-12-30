@@ -40,11 +40,12 @@ import CapturePhoto from '../photos/CapturePhoto'
 import type { CompressedPhoto } from '../photos/compressImage'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
+import CountryPicker from '../components/CountryPicker'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { submitSyncMutation } from '../api/sync'
-import { COUNTRIES, countryName } from '../lib/countries'
+import { getLastUsedCountry } from '../lib/countries'
 import {
   blobToBase64,
   enqueueOutboxMutation,
@@ -146,7 +147,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [editionNameInput, setEditionNameInput] = useState('')
   const [photo, setPhoto] = useState<CompressedPhoto | null>(null)
   const [placeText, setPlaceText] = useState('')
-  const [countryCode, setCountryCode] = useState('')
+  // Preselect the last country used anywhere in the app (validated by the helper).
+  const [countryCode, setCountryCode] = useState(() => getLastUsedCountry())
   const [creatingEdition, setCreatingEdition] = useState(false)
   const [editionFormError, setEditionFormError] = useState<string | null>(null)
   const [createdEditionId, setCreatedEditionId] = useState<string | null>(null)
@@ -627,7 +629,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setEditionNameInput('')
     setPhoto(null)
     setPlaceText('')
-    setCountryCode('')
+    // Reset country to the last-used default, not blank (E11-S4).
+    setCountryCode(getLastUsedCountry())
     setEditionFormError(null)
     setCreatedEditionId(null)
     setEditionScopedExact(false)
@@ -703,7 +706,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setEditionNameInput('')
       setPhoto(null)
       setPlaceText('')
-      setCountryCode('')
+      // Reset country to the last-used default, not blank (E11-S4).
+      setCountryCode(getLastUsedCountry())
       setEditionFormError(null)
       setCreatedEditionId(null)
       setEditionScopedExact(false)
@@ -747,7 +751,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           setEditionNameInput('')
           setPhoto(null)
           setPlaceText('')
-          setCountryCode('')
+          // Reset country to the last-used default, not blank (E11-S4).
+          setCountryCode(getLastUsedCountry())
           setEditionFormError(null)
           setCreatedEditionId(null)
           setEditionScopedExact(false)
@@ -906,7 +911,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setEditionNameInput('')
     setPhoto(null)
     setPlaceText('')
-    setCountryCode('')
+    // Reset country to the last-used default, not blank (E11-S4).
+    setCountryCode(getLastUsedCountry())
     setEditionFormError(null)
     setCreatedEditionId(null)
     setEditionScopedExact(false)
@@ -1268,7 +1274,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setEditionNameInput('')
       setPhoto(null)
       setPlaceText('')
-      setCountryCode('')
+      // Reset country to the last-used default, not blank (E11-S4).
+      setCountryCode(getLastUsedCountry())
       setEditionFormError(null)
       setCreatedEditionId(null)
       setEditionScopedExact(false)
@@ -1619,24 +1626,12 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
                 />
               </div>
 
-              <div className="flex flex-col gap-1">
-                <label htmlFor="create-edition-country" className="text-sm font-bold">
-                  {en.findForm.countryLabel}
-                </label>
-                <select
-                  id="create-edition-country"
-                  value={countryCode}
-                  onChange={(e) => setCountryCode(e.target.value)}
-                  className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
-                >
-                  <option value="">{en.findForm.noCountryOption}</option>
-                  {COUNTRIES.map((country) => (
-                    <option key={country.code} value={country.code}>
-                      {countryName(country.code)} ({country.code})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <CountryPicker
+                id="create-edition-country"
+                label={en.findForm.countryLabel}
+                value={countryCode}
+                onChange={setCountryCode}
+              />
             </>
           )}
 

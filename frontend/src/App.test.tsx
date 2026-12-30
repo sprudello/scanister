@@ -335,6 +335,70 @@ describe('App', () => {
     })
   })
 
+  it('clears country picker preferences on logout', async () => {
+    // E11-S4 security finding: last-used/recent country preferences persist in
+    // localStorage and must not preselect a previous user's country for the
+    // next one. They are cleared together with catalogue store and pending scans.
+
+    // Cache the authenticated user BEFORE render so applyAuthenticatedUser sees a
+    // matching cached user on mount and does NOT call clearLocalCatalogueData
+    // (which would clear the preference keys before the Log out click). Without
+    // this, the mocked getMeta returns userId: null, triggering a meta mismatch
+    // that clears local data on mount.
+    const { saveCachedUser } = await import('./auth/authCache')
+    saveCachedUser({ ...authenticatedUser })
+
+    window.localStorage.setItem('scanister.countryPicker.lastUsed', 'CH')
+    window.localStorage.setItem('scanister.countryPicker.recent', '["CH"]')
+
+    vi.mocked(webauthn.getAuthStatus)
+      .mockResolvedValueOnce({
+        authenticated: true,
+        setupRequired: false,
+        user: { ...authenticatedUser },
+      })
+      .mockResolvedValueOnce({
+        authenticated: false,
+        setupRequired: false,
+        user: null,
+      })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+    vi.mocked(webauthn.logout).mockResolvedValue(undefined)
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+
+    // Assert the preference keys are still present BEFORE clicking Log out.
+    // This proves they were not cleared by a mount-time clearLocalCatalogueData call.
+    expect(window.localStorage.getItem('scanister.countryPicker.lastUsed')).toBe('CH')
+    expect(window.localStorage.getItem('scanister.countryPicker.recent')).toBe('["CH"]')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const logoutButton = await screen.findByRole('button', { name: 'Log out' })
+    fireEvent.click(logoutButton)
+
+    await waitFor(() => {
+      expect(webauthn.logout).toHaveBeenCalled()
+    })
+
+    // After logout, AuthScreen remounts and calls getAuthStatus again (second mock returns unauthenticated)
+    expect(await screen.findByRole('button', { name: 'Sign in with passkey' })).toBeInTheDocument()
+
+    // Both preference keys are gone after logout.
+    await waitFor(() => {
+      expect(window.localStorage.getItem('scanister.countryPicker.lastUsed')).toBeNull()
+      expect(window.localStorage.getItem('scanister.countryPicker.recent')).toBeNull()
+    })
+
+    // The in-memory fallback is reset too, so no stale country leaks into the next session.
+    const { getLastUsedCountry } = await import('./lib/countries')
+    expect(getLastUsedCountry()).toBe('')
+  })
+
   it('shows an error state with retry when the auth status fetch fails', async () => {
     vi.mocked(webauthn.getAuthStatus).mockRejectedValueOnce(new Error('Network down'))
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
@@ -1338,6 +1402,10 @@ describe('App', () => {
     const { saveCachedUser } = await import('./auth/authCache')
     saveCachedUser({ id: 'user-a', displayName: 'Alice', role: 'ADMIN' })
 
+    // E11-S4 security finding: country picker preferences must be cleared on identity change.
+    window.localStorage.setItem('scanister.countryPicker.lastUsed', 'CH')
+    window.localStorage.setItem('scanister.countryPicker.recent', '["CH"]')
+
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -1371,6 +1439,14 @@ describe('App', () => {
     // Pending scans are cleared when the identity changes too.
     const { clearPendingScans } = await import('./offline/PendingScans')
     expect(clearPendingScans).toHaveBeenCalled()
+
+    // Country picker preferences are also cleared on identity change (E11-S4 security finding).
+    await waitFor(() => {
+      expect(window.localStorage.getItem('scanister.countryPicker.lastUsed')).toBeNull()
+      expect(window.localStorage.getItem('scanister.countryPicker.recent')).toBeNull()
+    })
+    const { getLastUsedCountry } = await import('./lib/countries')
+    expect(getLastUsedCountry()).toBe('')
   })
 
   it('clears pending scans on authenticated startup when no cached user exists', async () => {

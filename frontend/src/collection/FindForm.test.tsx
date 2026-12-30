@@ -45,12 +45,21 @@ function makePhoto(): CompressedPhoto {
   }
 }
 
+/** Pick a country in the CountryPicker: type into the search input, click the result. */
+async function pickCountry(query: string, buttonName: string) {
+  fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: query } })
+  const option = await screen.findByRole('button', { name: buttonName })
+  fireEvent.click(option)
+}
+
 describe('FindForm', () => {
   const onCreated = vi.fn()
   const onCancel = vi.fn()
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // Keep the last-used country from leaking between tests.
+    localStorage.clear()
     mockOnline = true
     // Mock URL.createObjectURL and revokeObjectURL for preview.
     window.URL.createObjectURL = vi.fn(
@@ -98,20 +107,54 @@ describe('FindForm', () => {
     expect(input).toHaveAttribute('maxLength', '100')
   })
 
-  it('renders country select with "No country" option and COUNTRIES list in step 2', async () => {
+  it('renders the country picker with search input and full suggestions list in step 2', async () => {
     render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
     fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
 
     await waitFor(() => {
       expect(screen.getByLabelText('Country (optional)')).toBeInTheDocument()
     })
-    const select = screen.getByLabelText('Country (optional)') as HTMLSelectElement
-    expect(select).toBeInTheDocument()
-    // First option is "No country" with empty value.
-    expect(select.options[0].value).toBe('')
-    expect(select.options[0].text).toBe('No country')
-    // Should have many options (at least 240 countries + the "No country" option).
-    expect(select.options.length).toBeGreaterThan(240)
+    const input = screen.getByLabelText('Country (optional)') as HTMLInputElement
+    expect(input).toBeInTheDocument()
+    expect(input).toHaveAttribute('type', 'search')
+    // Default is no country selected when nothing was used before (no clear button).
+    expect(screen.queryByRole('button', { name: 'Clear country' })).not.toBeInTheDocument()
+
+    // Suggestions list contains at least 240 country buttons, including CH and DE.
+    const suggestions = screen.getByRole('list', { name: 'Country suggestions' })
+    const buttons = suggestions.querySelectorAll('button')
+    expect(buttons.length).toBeGreaterThanOrEqual(240)
+    expect(screen.getByRole('button', { name: 'Switzerland (CH)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Germany (DE)' })).toBeInTheDocument()
+  })
+
+  it('preselects the last used country from localStorage', async () => {
+    // Set a previously used country; the picker should show it as selected.
+    localStorage.setItem('scanister.countryPicker.lastUsed', 'CH')
+    const mockUpload = vi.fn().mockResolvedValue({ id: 'p1' })
+    const mockCreateFind = vi.fn().mockResolvedValue({})
+    vi.mocked(photosApi.uploadPhoto).mockImplementation(mockUpload)
+    vi.mocked(collectionApi.createFind).mockImplementation(mockCreateFind)
+
+    render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Country (optional)')).toBeInTheDocument()
+    })
+    // Switzerland is preselected: the selected chip shows it and the clear button is visible.
+    // Scope to a span so the match does not collide with the same-text suggestion button.
+    expect(screen.getByText('Switzerland (CH)', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Clear country' })).toBeInTheDocument()
+
+    // Submitting sends the preselected code.
+    fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
+
+    await waitFor(() => {
+      expect(mockCreateFind).toHaveBeenCalled()
+    })
+    const createFindCall = mockCreateFind.mock.calls[0][0]
+    expect(createFindCall.placeCountry).toBe('CH')
   })
 
   it('renders scan time label and formatted date in step 2', async () => {
@@ -189,7 +232,7 @@ describe('FindForm', () => {
     fireEvent.change(screen.getByLabelText('Place (optional)'), {
       target: { value: '  Berlin, Germany  ' },
     })
-    fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: 'DE' } })
+    await pickCountry('DE', 'Germany (DE)')
 
     // Submit the form.
     const submitButton = screen.getByRole('button', { name: 'Save find' })
@@ -280,6 +323,33 @@ describe('FindForm', () => {
     })
 
     // Leave country empty.
+    fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
+
+    await waitFor(() => {
+      expect(mockCreateFind).toHaveBeenCalled()
+    })
+
+    const createFindCall = mockCreateFind.mock.calls[0][0]
+    expect(createFindCall.placeCountry).toBeUndefined()
+  })
+
+  it('sends undefined for country after selecting then clearing it', async () => {
+    const mockUpload = vi.fn().mockResolvedValue({ id: 'p1' })
+    const mockCreateFind = vi.fn().mockResolvedValue({})
+    vi.mocked(photosApi.uploadPhoto).mockImplementation(mockUpload)
+    vi.mocked(collectionApi.createFind).mockImplementation(mockCreateFind)
+
+    render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Country (optional)')).toBeInTheDocument()
+    })
+
+    // Select Germany, then clear it again.
+    await pickCountry('DE', 'Germany (DE)')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear country' }))
+
     fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
 
     await waitFor(() => {
@@ -468,7 +538,7 @@ describe('FindForm', () => {
     fireEvent.change(screen.getByLabelText('Place (optional)'), {
       target: { value: '  Berlin, Germany  ' },
     })
-    fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: 'DE' } })
+    await pickCountry('DE', 'Germany (DE)')
     fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
 
     await waitFor(() => {
@@ -693,7 +763,7 @@ describe('FindForm', () => {
     fireEvent.change(screen.getByLabelText('Place (optional)'), {
       target: { value: '  Berlin, Germany  ' },
     })
-    fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: 'DE' } })
+    await pickCountry('DE', 'Germany (DE)')
     fireEvent.click(screen.getByRole('button', { name: 'Save find' }))
 
     await waitFor(() => {

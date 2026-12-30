@@ -141,6 +141,9 @@ function makeStandardEdition(overrides: Partial<EditionSummary> & { id: string }
 describe('CreateEditionFlow', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Clear the last-used country so it does not leak between tests and cause
+    // an unexpected placeCountry in payload assertions.
+    localStorage.clear()
     vi.mocked(catalogApi.listBrands).mockResolvedValue([])
     vi.mocked(catalogApi.getBrand).mockResolvedValue({
       ...makeBrand({ id: 'b1', name: 'Red Bull' }),
@@ -2518,9 +2521,11 @@ describe('CreateEditionFlow', () => {
       fireEvent.change(screen.getByLabelText('Place (optional)'), {
         target: { value: 'Berlin, Germany' },
       })
+      // Type into the country picker search and pick the suggestion.
       fireEvent.change(screen.getByLabelText('Country (optional)'), {
         target: { value: 'DE' },
       })
+      fireEvent.click(screen.getByRole('button', { name: 'Germany (DE)' }))
 
       fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
 
@@ -2535,6 +2540,64 @@ describe('CreateEditionFlow', () => {
           photo: { fullBase64: expect.any(String), previewBase64: expect.any(String) },
         })
       })
+    })
+
+    it('preselects the last-used country and omits placeCountry after clearing it', async () => {
+      // A country used elsewhere in the app is remembered via localStorage.
+      localStorage.setItem('scanister.countryPicker.lastUsed', 'DE')
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+
+      // The last-used country is preselected in the picker: its chip shows the
+      // selected country and a clear button. Scope to span so the suggestion
+      // list button with the same text does not make the query ambiguous.
+      expect(screen.getByText('Germany (DE)', { selector: 'span' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Clear country' })).toBeInTheDocument()
+
+      // Clear it so no country is selected again. The suggestion list button
+      // with the same text remains, so assert on the chip span and clear button.
+      fireEvent.click(screen.getByRole('button', { name: 'Clear country' }))
+      expect(screen.queryByRole('button', { name: 'Clear country' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Germany (DE)', { selector: 'span' })).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalledWith({
+          clientMutationId: 'abc123',
+          type: 'CREATE_EDITION_FIND',
+          payload: expect.objectContaining({
+            localId: 'local-abc123',
+            flavourId: 'f-new',
+            name: 'My Edition',
+            source: 'OURS',
+          }),
+          photo: { fullBase64: expect.any(String), previewBase64: expect.any(String) },
+        })
+      })
+      const call = vi.mocked(syncApi.submitSyncMutation).mock.calls[0][0]
+      expect(call.payload).not.toHaveProperty('placeCountry')
     })
 
     it('queues CREATE_EDITION_FIND with same clientMutationId on network error during submit', async () => {

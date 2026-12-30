@@ -21,6 +21,8 @@ import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { formatDate } from '../lib/formatDate'
 import { editionDisplayName } from '../catalog/editionDisplay'
+import CountryPicker from '../components/CountryPicker'
+import { getLastUsedCountry } from '../lib/countries'
 import { en } from '../i18n/en'
 
 type Props = {
@@ -75,7 +77,14 @@ function DraftForm({
   const [flavourName, setFlavourName] = useState(scan.draft?.flavourName ?? '')
   const [editionName, setEditionName] = useState(scan.draft?.editionName ?? '')
   const [placeText, setPlaceText] = useState(scan.draft?.find?.placeText ?? '')
-  const [placeCountry, setPlaceCountry] = useState(scan.draft?.find?.placeCountry ?? '')
+  // A genuinely new draft (no saved draft at all) preselects the last country
+  // used; an existing draft keeps its own value ('' when none was saved), so a
+  // missing or corrupt stored value is never silently replaced by last-used.
+  const existingCountry = scan.draft?.find?.placeCountry
+  const initialCountry = typeof existingCountry === 'string' ? existingCountry : ''
+  const [placeCountry, setPlaceCountry] = useState(
+    scan.draft ? initialCountry : getLastUsedCountry(),
+  )
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -155,16 +164,12 @@ function DraftForm({
           className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text"
         />
       </label>
-      <label className="flex flex-col gap-1 text-sm">
-        {en.pendingScans.draftCountry}
-        <input
-          type="text"
-          value={placeCountry}
-          maxLength={200}
-          onChange={(event) => setPlaceCountry(event.target.value)}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text"
-        />
-      </label>
+      <CountryPicker
+        id="pending-scan-country"
+        label={en.pendingScans.draftCountry}
+        value={placeCountry}
+        onChange={setPlaceCountry}
+      />
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={busy} loading={busy}>
           {en.pendingScans.saveDetails}

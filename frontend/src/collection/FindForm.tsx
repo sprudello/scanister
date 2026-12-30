@@ -8,12 +8,13 @@ import CapturePhoto from '../photos/CapturePhoto'
 import type { CompressedPhoto } from '../photos/compressImage'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
+import CountryPicker from '../components/CountryPicker'
 import ErrorState from '../components/ui/ErrorState'
 import { enqueueOutboxMutation } from '../offline/Outbox'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
 import { navigate } from '../app/router'
 import { en } from '../i18n/en'
-import { COUNTRIES, countryName } from '../lib/countries'
+import { getLastUsedCountry } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
 import { isNetworkError } from '../lib/errors'
 import useOnlineStatus from '../lib/useOnlineStatus'
@@ -50,13 +51,14 @@ function errorMessageFor(error: unknown): string {
 /**
  * Find form (E1-S7): two-step flow to add a find for an edition.
  * Step 1: capture photo with CapturePhoto component.
- * Step 2: optional place text + country select, then upload and create find.
+ * Step 2: optional place text + country picker, then upload and create find.
  */
 export default function FindForm({ editionId, onCreated, onCancel, editionName, onQueued }: Props) {
   const online = useOnlineStatus()
   const [photo, setPhoto] = useState<CompressedPhoto | null>(null)
   const [placeText, setPlaceText] = useState('')
-  const [countryCode, setCountryCode] = useState('')
+  // Preselect the last country used anywhere in the app (validated by the helper).
+  const [countryCode, setCountryCode] = useState(() => getLastUsedCountry())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -280,25 +282,13 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName, 
         />
       </div>
 
-      {/* Country select */}
-      <div className="flex flex-col gap-1">
-        <label htmlFor="find-country" className="text-sm font-bold">
-          {en.findForm.countryLabel}
-        </label>
-        <select
-          id="find-country"
-          value={countryCode}
-          onChange={(e) => setCountryCode(e.target.value)}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
-        >
-          <option value="">{en.findForm.noCountryOption}</option>
-          {COUNTRIES.map((country) => (
-            <option key={country.code} value={country.code}>
-              {countryName(country.code)} ({country.code})
-            </option>
-          ))}
-        </select>
-      </div>
+      {/* Country picker */}
+      <CountryPicker
+        id="find-country"
+        label={en.findForm.countryLabel}
+        value={countryCode}
+        onChange={setCountryCode}
+      />
 
       {/* Actions at the bottom for thumb reach */}
       <div className="flex flex-col gap-2">

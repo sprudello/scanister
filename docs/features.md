@@ -159,6 +159,20 @@ Known editions may exist in the catalogue without any owner. They are shown as a
 - ISO 3166-1 alpha-2 country code from the fixed list (stored uppercase; lowercase input normalized).
 - No GPS; location is never tracked automatically.
 
+**Country picker (E11-S4).** Country entry uses a reusable searchable `CountryPicker` component (`frontend/src/components/CountryPicker.tsx`) in place of the old long select in FindForm and CreateEditionFlow photo form, and the free-text country input in PendingScansScreen draft details. The picker shows a search input at the top with results in a scrollable list (max ~45vh) — fully offline from the bundled country list, no network calls.
+
+**Search:** typing a code (`CH`) or name (`Switzerland`, `Schweiz`, `Suisse`, `Deutschland`, `Österreich`, etc.) finds the country immediately. Matching is case-insensitive, diacritics-insensitive and typo-tolerant by reusing the E5 search normalization/scoring (`normalizeSearchQuery`/`scoreFields`). Matches are found against the ISO code, English name and curated localized aliases (German/French/Italian names for common countries).
+
+**Default ordering (before typing):** last used countries first (most recent first, max 5, stored locally in localStorage key `scanister.countryPicker.recent`), then Switzerland, Germany, Austria, France, Italy, then all other countries alphabetically. The list is deduplicated so every country appears once.
+
+**Preselection and clear:** the last used country is preselected in new find/create-with-photo/pending-scan draft forms from localStorage key `scanister.countryPicker.lastUsed` (only valid known codes are accepted). A "Clear country" button clears the selection in one tap; clearing sends no country. Selecting a country remembers it as last used/recent.
+
+**Fallback:** if localStorage is unavailable or throws, helpers never throw and fall back to an in-memory session list (no persistence across reloads). If writes fail (quota exceeded or private mode) while reads still work, the in-memory session list is used for last-used/recents until a later successful selection writes again or the preferences are cleared.
+
+**Logout/identity clear:** country picker preferences (`scanister.countryPicker.lastUsed` and `scanister.countryPicker.recent`) are cleared on logout/401/unauthenticated/identity change together with the local catalogue and pending scans, so the previous user's country is not preselected for the next user on a shared device.
+
+**Accessibility and layout:** search input at top, results in a scrollable list within thumb reach; rows ≥44px tap targets; accessible labels and results list with a no-results message. Pending scan legacy free-text country values are displayed as raw text (without a code suffix) and preserved until changed or cleared, while known codes display as `Name (CODE)`. Last-used preselection applies only to a genuinely new draft; an existing draft without a saved country stays without country until the user picks one (and existing legacy free-text/valueless stored values are shown/guarded safely).
+
 ### Edition page
 
 The edition page shows:

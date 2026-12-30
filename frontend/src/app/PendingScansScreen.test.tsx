@@ -111,6 +111,8 @@ function offResolution(cached = false): PendingResolution {
 describe('PendingScansScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Keep the last-used country from leaking between tests.
+    localStorage.clear()
     vi.mocked(PendingScans.listPendingScans).mockResolvedValue([])
     vi.mocked(PendingScans.deletePendingScan).mockResolvedValue(undefined)
     // null matches the contract for a missing record (Promise<PendingScan | null>).
@@ -335,12 +337,16 @@ describe('PendingScansScreen', () => {
     const brandInput = screen.getByLabelText('Brand')
     const flavourInput = screen.getByLabelText('Flavour')
     const placeInput = screen.getByLabelText('Place (optional)')
-    const countryInput = screen.getByLabelText('Country (optional)')
 
     fireEvent.change(brandInput, { target: { value: 'Red Bull' } })
     fireEvent.change(flavourInput, { target: { value: 'Original' } })
     fireEvent.change(placeInput, { target: { value: '  Berlin Hauptbahnhof  ' } })
-    fireEvent.change(countryInput, { target: { value: 'Germany' } })
+
+    // Pick Germany via the country picker.
+    const countryInput = screen.getByLabelText('Country (optional)')
+    fireEvent.change(countryInput, { target: { value: 'DE' } })
+    const germanyButton = await screen.findByRole('button', { name: 'Germany (DE)' })
+    fireEvent.click(germanyButton)
 
     fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
 
@@ -351,7 +357,7 @@ describe('PendingScansScreen', () => {
         editionName: undefined,
         find: {
           placeText: 'Berlin Hauptbahnhof',
-          placeCountry: 'Germany',
+          placeCountry: 'DE',
         },
       })
     })
@@ -365,7 +371,7 @@ describe('PendingScansScreen', () => {
           flavourName: 'Original',
           find: {
             placeText: 'Berlin',
-            placeCountry: 'Germany',
+            placeCountry: 'DE',
           },
         },
       }),
@@ -379,11 +385,142 @@ describe('PendingScansScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add details' }))
 
     const placeInput = screen.getByLabelText('Place (optional)')
-    const countryInput = screen.getByLabelText('Country (optional)')
 
     // Clear the fields
     fireEvent.change(placeInput, { target: { value: '' } })
-    fireEvent.change(countryInput, { target: { value: '' } })
+    // Clear the country via the picker's clear button.
+    const clearButton = await screen.findByRole('button', { name: 'Clear country' })
+    fireEvent.click(clearButton)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+
+    await waitFor(() => {
+      expect(PendingScans.updatePendingScanDraft).toHaveBeenCalledWith('4006381333931', {
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        editionName: undefined,
+        find: undefined,
+      })
+    })
+  })
+
+  it('preserves a legacy free-text country value when untouched', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([
+      makeScan({
+        draft: {
+          brandName: 'Red Bull',
+          flavourName: 'Original',
+          find: { placeCountry: 'Germany' },
+        },
+      }),
+    ])
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add details' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add details' }))
+
+    // The legacy free-text value is shown raw in the picker's selected chip.
+    expect(screen.getByText('Germany', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.queryByText('Germany (Germany)')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+
+    await waitFor(() => {
+      expect(PendingScans.updatePendingScanDraft).toHaveBeenCalledWith('4006381333931', {
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        editionName: undefined,
+        find: { placeCountry: 'Germany' },
+      })
+    })
+  })
+
+  it('preselects the last used country for a new draft', async () => {
+    localStorage.setItem('scanister.countryPicker.lastUsed', 'CH')
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add details' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add details' }))
+
+    // Switzerland is preselected: the selected chip shows it and the clear button is visible.
+    // Scope to a span so the match does not collide with the same-text suggestion button.
+    expect(screen.getByText('Switzerland (CH)', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Clear country' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+
+    await waitFor(() => {
+      expect(PendingScans.updatePendingScanDraft).toHaveBeenCalledWith('4006381333931', {
+        brandName: undefined,
+        flavourName: undefined,
+        editionName: undefined,
+        find: { placeCountry: 'CH' },
+      })
+    })
+  })
+
+  it('does not inject last-used country into an existing draft without a saved country', async () => {
+    localStorage.setItem('scanister.countryPicker.lastUsed', 'CH')
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([
+      makeScan({
+        draft: {
+          brandName: 'Red Bull',
+          flavourName: 'Original',
+          find: { placeText: 'Berlin' },
+        },
+      }),
+    ])
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add details' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add details' }))
+
+    // The picker must not show the last-used Switzerland chip.
+    expect(screen.queryByText('Switzerland (CH)', { selector: 'span' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear country' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+
+    await waitFor(() => {
+      expect(PendingScans.updatePendingScanDraft).toHaveBeenCalledWith('4006381333931', {
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        editionName: undefined,
+        find: { placeText: 'Berlin' },
+      })
+    })
+  })
+
+  it('treats a corrupt non-string draft country as empty without crashing', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([
+      makeScan({
+        draft: {
+          brandName: 'Red Bull',
+          flavourName: 'Original',
+          find: { placeCountry: 42 as unknown as string },
+        },
+      }),
+    ])
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add details' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add details' }))
+
+    // No country chip and no clear button for the corrupt value.
+    expect(screen.queryByRole('button', { name: 'Clear country' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
 

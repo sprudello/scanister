@@ -397,7 +397,6 @@ export const en = {
     placeLabel: 'Place (optional)',
     placePlaceholder: 'e.g. Berlin, Germany',
     countryLabel: 'Country (optional)',
-    noCountryOption: 'No country',
     scanTimeLabel: 'Found at',
     photoReadyText: 'Photo ready',
     photoPreviewAlt: 'Your photo',
@@ -415,6 +414,12 @@ export const en = {
       photoAlreadyUsed: 'This photo is already used for another find.',
       saveFailed: 'Could not save the find. Please try again.',
     },
+  },
+  countryPicker: {
+    searchPlaceholder: 'Search country or code',
+    clearButton: 'Clear country',
+    resultsLabel: 'Country suggestions',
+    noResults: 'No matching country',
   },
   createEdition: {
     // Shared / placeholder card

@@ -5,6 +5,9 @@
  * passes server-side validation. Sorted alphabetically by name.
  */
 
+import { normalizeSearchQuery } from '../search/normalization'
+import { scoreFields } from '../search/scoring'
+
 export type Country = { code: string; name: string }
 
 export const COUNTRIES: Country[] = [
@@ -267,4 +270,256 @@ export function countryName(code: string | null | undefined): string {
   if (!code) return ''
   const found = COUNTRIES.find((country) => country.code === code.toUpperCase())
   return found ? found.name : code
+}
+
+/** Core countries for the picker (E11-S4). */
+export const CORE_COUNTRY_CODES: readonly string[] = ['CH', 'DE', 'AT', 'FR', 'IT']
+
+/** Localized name aliases for search (E11-S4). */
+export const COUNTRY_ALIASES: Record<string, string[]> = {
+  CH: ['Schweiz', 'Suisse', 'Svizzera'],
+  DE: ['Deutschland', 'Allemagne', 'Germania'],
+  AT: ['Österreich', 'Oesterreich', 'Autriche'],
+  FR: ['Frankreich', 'Francia'],
+  IT: ['Italien', 'Italia', 'Italie'],
+  GB: ['Vereinigtes Königreich', 'Royaume-Uni', 'Regno Unito', 'UK'],
+  US: ['USA', 'Vereinigte Staaten', 'États-Unis', 'Etats-Unis', 'Stati Uniti'],
+  ES: ['Spanien', 'Espagne', 'Spagna'],
+  NL: ['Niederlande', 'Pays-Bas', 'Paesi Bassi'],
+  BE: ['Belgien', 'Belgique', 'Belgio'],
+  LU: ['Luxemburg', 'Luxembourg', 'Lussemburgo'],
+  LI: ['Liechtenstein'],
+  IE: ['Irland', 'Irlande', 'Irlanda'],
+  PL: ['Polen', 'Pologne', 'Polonia'],
+  CZ: ['Tschechien', 'Tchéquie', 'Tschechische Republik'],
+  DK: ['Dänemark', 'Danemark', 'Danimarca'],
+  SE: ['Schweden', 'Suède', 'Svezia'],
+  NO: ['Norwegen', 'Norvège', 'Norvegia'],
+  FI: ['Finnland', 'Finlande', 'Finlandia'],
+  HR: ['Kroatien', 'Croatie', 'Croazia'],
+  SI: ['Slowenien', 'Slovénie', 'Slovenia'],
+  SK: ['Slowakei', 'Slovaquie', 'Slovacchia'],
+  HU: ['Ungarn', 'Hongrie', 'Ungheria'],
+  RO: ['Rumänien', 'Roumanie', 'Romania'],
+  GR: ['Griechenland', 'Grèce', 'Grecia'],
+  TR: ['Türkei', 'Turquie', 'Turchia'],
+  RU: ['Russland', 'Russie', 'Russia'],
+}
+
+/** Get aliases for a country code (E11-S4). */
+export function countryAliases(code: string): string[] {
+  return COUNTRY_ALIASES[code.toUpperCase()] || []
+}
+
+/** Check if a value is a known ISO country code (case-insensitive) (E11-S4). */
+export function isKnownCountryCode(value: string): boolean {
+  if (!value || typeof value !== 'string') return false
+  const upper = value.toUpperCase()
+  return COUNTRIES.some((c) => c.code === upper)
+}
+
+const LAST_USED_COUNTRY_KEY = 'scanister.countryPicker.lastUsed'
+const RECENT_COUNTRIES_KEY = 'scanister.countryPicker.recent'
+const RECENT_COUNTRY_LIMIT = 5
+
+let memoryLastUsedCountry = ''
+let memoryRecentCountries: string[] = []
+let memoryDirty = false
+
+/** Get the last used country code from localStorage (E11-S4). */
+export function getLastUsedCountry(): string {
+  if (memoryDirty) {
+    return memoryLastUsedCountry
+  }
+
+  let stored: string | null
+  try {
+    stored = localStorage.getItem(LAST_USED_COUNTRY_KEY)
+  } catch {
+    // Storage unavailable; use memory fallback.
+    return memoryLastUsedCountry
+  }
+
+  if (!stored) {
+    memoryLastUsedCountry = ''
+    return ''
+  }
+
+  const upper = stored.toUpperCase()
+  if (COUNTRIES.some((c) => c.code === upper)) {
+    memoryLastUsedCountry = upper
+    return upper
+  }
+
+  // Storage is readable but value is invalid; clear memory and return empty.
+  memoryLastUsedCountry = ''
+  return ''
+}
+
+/** Get the recent country codes from localStorage (E11-S4). */
+export function getRecentCountries(): string[] {
+  if (memoryDirty) {
+    return memoryRecentCountries
+  }
+
+  let stored: string | null
+  try {
+    stored = localStorage.getItem(RECENT_COUNTRIES_KEY)
+  } catch {
+    // Storage unavailable; use memory fallback.
+    return memoryRecentCountries
+  }
+
+  if (!stored) {
+    memoryRecentCountries = []
+    return []
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stored)
+  } catch {
+    // Malformed JSON; treat as empty.
+    memoryRecentCountries = []
+    return []
+  }
+
+  if (!Array.isArray(parsed)) {
+    memoryRecentCountries = []
+    return []
+  }
+
+  const valid = parsed.filter((code): code is string => {
+    if (typeof code !== 'string') return false
+    const upper = code.toUpperCase()
+    return COUNTRIES.some((c) => c.code === upper)
+  })
+  const unique = Array.from(new Set(valid.map((code) => code.toUpperCase())))
+  const capped = unique.slice(0, RECENT_COUNTRY_LIMIT)
+  memoryRecentCountries = capped
+  return capped
+}
+
+/** Remember a country as last used and in the recent list (E11-S4). */
+export function rememberLastUsedCountry(code: string): void {
+  const upper = code.toUpperCase()
+  if (!COUNTRIES.some((c) => c.code === upper)) return
+
+  // Compute new recent list first.
+  const recent = getRecentCountries().filter((c) => c !== upper)
+  recent.unshift(upper)
+  const capped = recent.slice(0, RECENT_COUNTRY_LIMIT)
+
+  // Always update memory to keep fallback complete.
+  memoryLastUsedCountry = upper
+  memoryRecentCountries = capped
+
+  // Try to persist; track if writes failed.
+  let lastUsedWriteOk = false
+  let recentWriteOk = false
+
+  try {
+    localStorage.setItem(LAST_USED_COUNTRY_KEY, upper)
+    lastUsedWriteOk = true
+  } catch {
+    // Storage failed; memory already set.
+  }
+
+  try {
+    localStorage.setItem(RECENT_COUNTRIES_KEY, JSON.stringify(capped))
+    recentWriteOk = true
+  } catch {
+    // Storage failed; memory already set.
+  }
+
+  // Mark dirty if either write failed so getters use memory fallback.
+  memoryDirty = !lastUsedWriteOk || !recentWriteOk
+}
+
+/** Clear all country preferences from storage and memory (E11-S4). */
+export function clearCountryPreferences(): void {
+  try {
+    localStorage.removeItem(LAST_USED_COUNTRY_KEY)
+  } catch {
+    // Storage unavailable; ignore.
+  }
+
+  try {
+    localStorage.removeItem(RECENT_COUNTRIES_KEY)
+  } catch {
+    // Storage unavailable; ignore.
+  }
+
+  memoryLastUsedCountry = ''
+  memoryRecentCountries = []
+  memoryDirty = false
+}
+
+/** List countries for the picker: recents first, then core, then alphabetical (E11-S4). */
+export function listCountriesForPicker(recentCodes: string[] = getRecentCountries()): Country[] {
+  const seen = new Set<string>()
+  const result: Country[] = []
+
+  // Recents first.
+  for (const code of recentCodes) {
+    if (!seen.has(code)) {
+      const country = COUNTRIES.find((c) => c.code === code)
+      if (country) {
+        seen.add(code)
+        result.push(country)
+      }
+    }
+  }
+
+  // Core countries.
+  for (const code of CORE_COUNTRY_CODES) {
+    if (!seen.has(code)) {
+      const country = COUNTRIES.find((c) => c.code === code)
+      if (country) {
+        seen.add(code)
+        result.push(country)
+      }
+    }
+  }
+
+  // Remaining countries in alphabetical order.
+  for (const country of COUNTRIES) {
+    if (!seen.has(country.code)) {
+      seen.add(country.code)
+      result.push(country)
+    }
+  }
+
+  return result
+}
+
+/** Search countries by code, name or aliases (E11-S4). */
+export function searchCountries(
+  query: string,
+  recentCodes: string[] = getRecentCountries(),
+): Country[] {
+  const baseOrder = listCountriesForPicker(recentCodes)
+
+  const normalizedQuery = normalizeSearchQuery(query)
+  if (!normalizedQuery) return baseOrder
+
+  const scored: Array<{ country: Country; score: number }> = []
+
+  for (const country of baseOrder) {
+    const fields = [country.code, country.name, ...countryAliases(country.code)]
+    const score = scoreFields(normalizedQuery, fields)
+    if (score > 0) {
+      scored.push({ country, score })
+    }
+  }
+
+  // Sort by score descending, then by base order for ties.
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    const indexA = baseOrder.findIndex((c) => c.code === a.country.code)
+    const indexB = baseOrder.findIndex((c) => c.code === b.country.code)
+    return indexA - indexB
+  })
+
+  return scored.map((s) => s.country)
 }

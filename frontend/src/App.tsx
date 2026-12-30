@@ -9,6 +9,7 @@ import {
   saveCachedUser,
 } from './auth/authCache'
 import { isNetworkError, userFacingError } from './lib/errors'
+import { clearCountryPreferences } from './lib/countries'
 import { getCatalogueStore } from './offline/CatalogueStore'
 import { clearPendingScans } from './offline/PendingScans'
 import { dispatchOutboxChanged } from './offline/Outbox'
@@ -128,6 +129,10 @@ function safeDecode(value: string): string {
 
 /** Clear all local catalogue data (called on logout/401/unauthenticated). */
 function clearLocalCatalogueData(): void {
+  // Country picker preferences belong to the previous user and must not
+  // preselect their country for the next one. Synchronous and never throws,
+  // so it runs before the async store/pending-scan clears below.
+  clearCountryPreferences()
   // Clear the catalogue store and pending scans, then dispatch outbox-changed so
   // mounted screens (notably PendingBanner) refresh their counts after the clear.
   // Failures are non-critical: the event still fires so stale banners reset.
