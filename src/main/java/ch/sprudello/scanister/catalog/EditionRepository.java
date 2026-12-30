@@ -135,6 +135,43 @@ public class EditionRepository {
     return id;
   }
 
+  public int updateName(String id, String name, String normalizedName, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE editions SET name = ?, normalized_name = ?, updated_at = ? WHERE id = ?",
+        name,
+        normalizedName,
+        Timestamps.format(now),
+        id);
+  }
+
+  /**
+   * Active edition ids under the given brand (all active flavours of the brand), ordered by id.
+   * Deleted and merged-away editions are excluded, and editions under a soft-deleted flavour are
+   * also excluded: they no longer exist for clients, so a rename fan-out must not emit change rows
+   * for them.
+   */
+  public List<String> findIdsByBrandId(String brandId) {
+    return jdbcTemplate.queryForList(
+        "SELECT e.id FROM editions e JOIN flavours f ON e.flavour_id = f.id"
+            + " WHERE f.brand_id = ? AND f.deleted_at IS NULL"
+            + " AND e.deleted_at IS NULL AND e.merged_into_id IS NULL"
+            + " ORDER BY e.id",
+        String.class,
+        brandId);
+  }
+
+  /**
+   * Active edition ids directly under the given flavour, ordered by id. Deleted and merged-away
+   * editions are excluded (see {@link #findIdsByBrandId(String)}).
+   */
+  public List<String> findIdsByFlavourId(String flavourId) {
+    return jdbcTemplate.queryForList(
+        "SELECT id FROM editions WHERE flavour_id = ? AND deleted_at IS NULL"
+            + " AND merged_into_id IS NULL ORDER BY id",
+        String.class,
+        flavourId);
+  }
+
   /** Edition ids of the flavour that have a find by the given user (single query, no N+1). */
   public Set<String> findEditionIdsOwnedByUserInFlavour(String flavourId, String userId) {
     List<String> ids =

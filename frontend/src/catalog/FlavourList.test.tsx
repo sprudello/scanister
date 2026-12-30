@@ -1,8 +1,8 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import FlavourList from './FlavourList'
 import * as catalogApi from '../api/catalog'
 import * as router from '../app/router'
-import type { BrandDetail, FlavourWithCounts } from '../api/catalog'
+import type { BrandDetail, ContentRevision, FlavourWithCounts } from '../api/catalog'
 
 vi.mock('../api/catalog')
 vi.mock('../app/router', () => ({
@@ -41,6 +41,17 @@ function makeBrand(overrides: Partial<BrandDetail> & { id: string; name: string 
 describe('FlavourList', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // RevisionHistory renders on load; keep its fetch resolved so existing tests stay green.
+    vi.mocked(catalogApi.getBrandRevisions).mockResolvedValue([])
+    vi.mocked(catalogApi.updateBrandName).mockImplementation(async (id: string, name: string) => ({
+      id,
+      name,
+      normalizedName: name.toLowerCase(),
+      source: 'OURS' as const,
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }))
   })
 
   it('shows loading state initially', () => {
@@ -173,5 +184,77 @@ describe('FlavourList', () => {
     expect(screen.getByText('1 of 5')).toBeInTheDocument()
     expect(screen.getByText('1 of 2')).toBeInTheDocument()
     expect(screen.getByText('0 of 3')).toBeInTheDocument()
+  })
+
+  it('saves a trimmed name, reloads the brand and refetches revision history', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', flavours: [] }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await screen.findByRole('button', { name: 'Edit name' })
+    expect(catalogApi.getBrand).toHaveBeenCalledTimes(1)
+
+    screen.getByRole('button', { name: 'Edit name' }).click()
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '  Monster  ' } })
+    screen.getByRole('button', { name: 'Save' }).click()
+
+    await waitFor(() => {
+      expect(catalogApi.updateBrandName).toHaveBeenCalledWith('b1', 'Monster')
+    })
+    // Brand reloaded and revision history refetched (refreshKey bumped).
+    await waitFor(() => {
+      expect(catalogApi.getBrand).toHaveBeenCalledTimes(2)
+      expect(catalogApi.getBrandRevisions).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('shows an error message when saving the name fails', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', flavours: [] }),
+    )
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.updateBrandName).mockRejectedValue(
+      new ApiError(400, 'VALIDATION_ERROR', 'Server exploded'),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit name' }))
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'Monster' } })
+    screen.getByRole('button', { name: 'Save' }).click()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server exploded')
+  })
+
+  it('renders revision history with revisions', async () => {
+    const revisions: ContentRevision[] = [
+      {
+        id: 'r1',
+        entityType: 'BRAND',
+        entityId: 'b1',
+        fieldName: 'name',
+        oldValue: 'Red Bull',
+        newValue: 'Monster',
+        changedBy: 'u2',
+        changedByName: 'Bob',
+        changedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', flavours: [] }),
+    )
+    vi.mocked(catalogApi.getBrandRevisions).mockResolvedValue(revisions)
+    render(<FlavourList brandId="b1" />)
+
+    expect(await screen.findByRole('heading', { name: 'Revision history' })).toBeInTheDocument()
+    // Scope to the history card so old/new values cannot match elsewhere.
+    const history = screen.getByTestId('revision-history')
+    await waitFor(() => {
+      expect(within(history).getByText('Bob')).toBeInTheDocument()
+      expect(within(history).getByText('Red Bull')).toBeInTheDocument()
+      expect(within(history).getByText('Monster')).toBeInTheDocument()
+    })
   })
 })

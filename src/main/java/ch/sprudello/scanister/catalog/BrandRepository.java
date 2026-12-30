@@ -121,6 +121,15 @@ public class BrandRepository {
     return id;
   }
 
+  public int updateName(String id, String name, String normalizedName, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE brands SET name = ?, normalized_name = ?, updated_at = ? WHERE id = ?",
+        name,
+        normalizedName,
+        Timestamps.format(now),
+        id);
+  }
+
   public int countActiveFlavours(String brandId) {
     Integer count =
         jdbcTemplate.queryForObject(

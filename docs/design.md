@@ -268,6 +268,32 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 - **Accessibility:** `role="status"` with `aria-live="polite"` so screen readers announce matches without stealing focus.
 - **Mobile-first:** full-width card below the name input; rows are non-interactive (advisory), edition thumbnails are 48px.
 
+### Name editor & revision history (E3-S2)
+
+```
+┌───────────────────────────────────────┐
+│ [Edit name]                           │  ← secondary button, opens inline form
+│                                       │
+│ New name                              │  ← input label
+│ ┌───────────────────────────────────┐ │
+│ │ Call of Duty Black Ops 4 Edition  │ │  ← prefilled with current name
+│ └───────────────────────────────────┘ │
+│ [Save]        [Cancel]                │  ← primary + secondary, ≥44px tall
+│ ⚠ Already exists as another edition   │  ← error alert (server message or generic)
+└───────────────────────────────────────┘
+
+┌───────────────────────────────────────┐
+│ Revision history                      │  ← card heading
+│ Jane Doe · 30.12.2026                 │  ← editor display name ("Former member"
+│ Name: Old name → New name             │     if deleted) + date DD.MM.YYYY
+│                                       │     rows newest first
+└───────────────────────────────────────┘
+```
+
+- **Inline form (`NameEditor`):** an "Edit name" button toggles a prefilled input labelled "New name" with Save/Cancel; client-side empty validation and a ≤120 Unicode code points check (counted in code points, not via HTML `maxLength`, so no UTF-16 mismatch) with the message "Name must be at most 120 characters." when exceeded, saving state on the button, and an error alert showing the server message (e.g. duplicate or merged conflict — including the server's merged-alias message) or a generic fallback. On success the page reloads entity and history. Canonical-link/detail UI for merged aliases is deferred to E3-S3.
+- **History card (`RevisionHistory`):** lists revisions newest first — editor display name, date DD.MM.YYYY, field "Name", old name → new name; loading, error+retry and empty states; the loading state shows again whenever the entity or a refresh changes. Merged-alias handling is deferred to E3-S3.
+- **Tokens:** standard card tokens (`--color-card`, radius 8px), gold primary Save button, tap targets ≥44px, all strings under the `corrections` i18n block; shown on edition, flavour and brand detail pages.
+
 ### Points chip
 
 ```

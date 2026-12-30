@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
-import { getBrand } from '../api/catalog'
+import { getBrand, updateBrandName } from '../api/catalog'
 import type { BrandDetail } from '../api/catalog'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { en } from '../i18n/en'
+import NameEditor from './NameEditor'
+import RevisionHistory from './RevisionHistory'
 
 /** Format "34 of 52" progress text (E1-S8). */
 function formatProgress(owned: number, total: number): string {
@@ -77,6 +79,14 @@ export default function FlavourList({ brandId }: Props) {
         <p className="mt-1 text-sm text-text-muted">
           {formatProgress(ownedEditions, totalEditions)}
         </p>
+        <NameEditor
+          currentName={brand.name}
+          inputId="edit-brand-name"
+          onSave={async (name: string) => {
+            await updateBrandName(brandId, name)
+          }}
+          onSaved={retry}
+        />
       </header>
 
       {brand.flavours.length === 0 ? (
@@ -100,6 +110,9 @@ export default function FlavourList({ brandId }: Props) {
           ))}
         </ul>
       )}
+
+      {/* Revision history (E3-S2) */}
+      <RevisionHistory entityType="BRAND" entityId={brandId} refreshKey={reloadKey} />
     </div>
   )
 }

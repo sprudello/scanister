@@ -8,6 +8,12 @@ import {
   createEdition,
   lookupEan,
   createEan,
+  updateBrandName,
+  updateFlavourName,
+  updateEditionName,
+  getBrandRevisions,
+  getFlavourRevisions,
+  getEditionRevisions,
 } from './catalog'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -435,6 +441,306 @@ describe('createEan', () => {
       code: '12345678',
       editionId: 'e1',
       source: 'OPEN_FOOD_FACTS',
+    })
+  })
+})
+
+describe('updateBrandName', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('PATCHes /api/catalog/brands/{id} with JSON body {name}', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'b1',
+        name: 'Red Bull Updated',
+        normalizedName: 'red bull updated',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await updateBrandName('b1', 'Red Bull Updated')
+
+    expect(result.name).toBe('Red Bull Updated')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/brands/b1')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('PATCH')
+    expect(init.credentials).toBe('include')
+    expect(JSON.parse(String(init.body))).toEqual({ name: 'Red Bull Updated' })
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'b/special',
+        name: 'Test',
+        normalizedName: 'test',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await updateBrandName('b/special', 'Test')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/catalog/brands/b%2Fspecial')
+  })
+})
+
+describe('updateFlavourName', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('PATCHes /api/catalog/flavours/{id} with JSON body {name}', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'f1',
+        brandId: 'b1',
+        name: 'Original Updated',
+        normalizedName: 'original updated',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await updateFlavourName('f1', 'Original Updated')
+
+    expect(result.name).toBe('Original Updated')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/flavours/f1')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('PATCH')
+    expect(JSON.parse(String(init.body))).toEqual({ name: 'Original Updated' })
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'f/special',
+        brandId: 'b1',
+        name: 'Test',
+        normalizedName: 'test',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await updateFlavourName('f/special', 'Test')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/catalog/flavours/f%2Fspecial')
+  })
+})
+
+describe('updateEditionName', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('PATCHes /api/catalog/editions/{id} with JSON body {name}', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'e1',
+        flavourId: 'f1',
+        name: '330ml Updated',
+        normalizedName: '330ml updated',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+        flavourName: 'Original',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await updateEditionName('e1', '330ml Updated')
+
+    expect(result.name).toBe('330ml Updated')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/editions/e1')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('PATCH')
+    expect(JSON.parse(String(init.body))).toEqual({ name: '330ml Updated' })
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'e/special',
+        flavourId: 'f1',
+        name: 'Test',
+        normalizedName: 'test',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+        flavourName: 'Flavour',
+        brandId: 'b1',
+        brandName: 'Brand',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await updateEditionName('e/special', 'Test')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/catalog/editions/e%2Fspecial')
+  })
+})
+
+describe('getBrandRevisions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/brands/{id}/revisions and returns ContentRevision[]', async () => {
+    const revisions = [
+      {
+        id: 'r1',
+        entityType: 'BRAND' as const,
+        entityId: 'b1',
+        fieldName: 'name',
+        oldValue: 'Old Name',
+        newValue: 'New Name',
+        changedBy: 'u1',
+        changedByName: 'Alice',
+        changedAt: '2026-06-01T12:00:00.000Z',
+      },
+    ]
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(revisions))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getBrandRevisions('b1')
+
+    expect(result).toHaveLength(1)
+    expect(result[0].newValue).toBe('New Name')
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/brands/b1/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse([]))
+    vi.stubGlobal('fetch', mockFetch)
+
+    await getBrandRevisions('b/special')
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/brands/b%2Fspecial/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('getFlavourRevisions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/flavours/{id}/revisions and returns ContentRevision[]', async () => {
+    const revisions = [
+      {
+        id: 'r2',
+        entityType: 'FLAVOUR' as const,
+        entityId: 'f1',
+        fieldName: 'name',
+        oldValue: 'Old',
+        newValue: 'New',
+        changedBy: 'u2',
+        changedByName: 'Bob',
+        changedAt: '2026-07-01T12:00:00.000Z',
+      },
+    ]
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(revisions))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getFlavourRevisions('f1')
+
+    expect(result).toHaveLength(1)
+    expect(result[0].changedByName).toBe('Bob')
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/flavours/f1/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse([]))
+    vi.stubGlobal('fetch', mockFetch)
+
+    await getFlavourRevisions('f/special')
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/flavours/f%2Fspecial/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('getEditionRevisions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/editions/{id}/revisions and returns ContentRevision[]', async () => {
+    const revisions = [
+      {
+        id: 'r3',
+        entityType: 'EDITION' as const,
+        entityId: 'e1',
+        fieldName: 'name',
+        oldValue: 'Before',
+        newValue: 'After',
+        changedBy: 'u3',
+        changedByName: 'Charlie',
+        changedAt: '2026-08-01T12:00:00.000Z',
+      },
+    ]
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(revisions))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getEditionRevisions('e1')
+
+    expect(result).toHaveLength(1)
+    expect(result[0].oldValue).toBe('Before')
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/editions/e1/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+
+  it('URL-encodes special characters in the id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse([]))
+    vi.stubGlobal('fetch', mockFetch)
+
+    await getEditionRevisions('e/special')
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/editions/e%2Fspecial/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
     })
   })
 })

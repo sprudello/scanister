@@ -133,6 +133,15 @@ public class FlavourRepository {
     return id;
   }
 
+  public int updateName(String id, String name, String normalizedName, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE flavours SET name = ?, normalized_name = ?, updated_at = ? WHERE id = ?",
+        name,
+        normalizedName,
+        Timestamps.format(now),
+        id);
+  }
+
   public int countActiveEditions(String flavourId) {
     Integer count =
         jdbcTemplate.queryForObject(

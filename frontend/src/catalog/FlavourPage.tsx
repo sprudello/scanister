@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { getFlavour } from '../api/catalog'
+import { getFlavour, updateFlavourName } from '../api/catalog'
 import type { FlavourDetail } from '../api/catalog'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { en } from '../i18n/en'
 import EditionList from './EditionList'
+import NameEditor from './NameEditor'
+import RevisionHistory from './RevisionHistory'
 
 /** Format "34 of 52" progress text (E1-S8). */
 function formatProgress(owned: number, total: number): string {
@@ -83,6 +85,14 @@ export default function FlavourPage({ flavourId }: Props) {
         <p className="mt-1 text-sm text-text-muted">
           {formatProgress(ownedEditions, totalEditions)}
         </p>
+        <NameEditor
+          currentName={flavour.name}
+          inputId="edit-flavour-name"
+          onSave={async (name: string) => {
+            await updateFlavourName(flavourId, name)
+          }}
+          onSaved={retry}
+        />
       </header>
 
       <EditionList
@@ -91,6 +101,9 @@ export default function FlavourPage({ flavourId }: Props) {
         onYours={handleYours}
         emptyMessage={en.catalogBrowse.noEditions}
       />
+
+      {/* Revision history (E3-S2) */}
+      <RevisionHistory entityType="FLAVOUR" entityId={flavourId} refreshKey={reloadKey} />
     </div>
   )
 }

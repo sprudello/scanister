@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import EditionPage from './EditionPage'
 import * as catalogApi from '../api/catalog'
-import type { EditionDetail } from '../api/catalog'
+import type { ContentRevision, EditionDetail } from '../api/catalog'
 import { en } from '../i18n/en'
 
 vi.mock('../api/catalog')
@@ -41,6 +41,15 @@ const mockEdition: EditionDetail = {
 describe('EditionPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // RevisionHistory renders on load; keep its fetch resolved so existing tests stay green.
+    vi.mocked(catalogApi.getEditionRevisions).mockResolvedValue([])
+    vi.mocked(catalogApi.updateEditionName).mockImplementation(
+      async (id: string, name: string) => ({
+        ...mockEdition,
+        id,
+        name,
+      }),
+    )
   })
 
   it('shows loading state initially', () => {
@@ -344,5 +353,106 @@ describe('EditionPage', () => {
     })
     // Form must not be shown when myFind already exists.
     expect(screen.queryByText('Take a photo of your can')).not.toBeInTheDocument()
+  })
+
+  it('shows the edit name button', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: 'Edit name' })
+    expect(button).toBeInTheDocument()
+  })
+
+  it('opens an edit form prefilled with the current edition name', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: 'Edit name' })
+    button.click()
+
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+    expect(input.value).toBe('330ml')
+  })
+
+  it('saves a trimmed name, reloads the edition and refetches revision history', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    await screen.findByRole('button', { name: 'Edit name' })
+    expect(catalogApi.getEdition).toHaveBeenCalledTimes(1)
+
+    screen.getByRole('button', { name: 'Edit name' }).click()
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '  500ml  ' } })
+    screen.getByRole('button', { name: 'Save' }).click()
+
+    // Saved with the trimmed value.
+    await waitFor(() => {
+      expect(catalogApi.updateEditionName).toHaveBeenCalledWith('e1', '500ml')
+    })
+    // Edition reloaded and revision history refetched (refreshKey bumped).
+    await waitFor(() => {
+      expect(catalogApi.getEdition).toHaveBeenCalledTimes(2)
+      expect(catalogApi.getEditionRevisions).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('shows an error message when saving the name fails', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.updateEditionName).mockRejectedValue(
+      new ApiError(400, 'VALIDATION_ERROR', 'Server exploded'),
+    )
+    render(<EditionPage editionId="e1" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit name' }))
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '500ml' } })
+    screen.getByRole('button', { name: 'Save' }).click()
+
+    // The page itself stays usable; the error surfaces in the edit form.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server exploded')
+    expect(screen.getByRole('heading', { name: en.editionPage.ownersHeading })).toBeInTheDocument()
+  })
+
+  it('renders revision history with revisions', async () => {
+    const revisions: ContentRevision[] = [
+      {
+        id: 'r2',
+        entityType: 'EDITION',
+        entityId: 'e1',
+        fieldName: 'name',
+        oldValue: '330ml',
+        newValue: '500ml',
+        changedBy: 'u2',
+        changedByName: 'Bob',
+        changedAt: '2026-01-02T00:00:00.000Z',
+      },
+      {
+        id: 'r1',
+        entityType: 'EDITION',
+        entityId: 'e1',
+        fieldName: 'name',
+        oldValue: 'Original',
+        newValue: '330ml',
+        changedBy: 'u1',
+        changedByName: 'Alice',
+        changedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    vi.mocked(catalogApi.getEditionRevisions).mockResolvedValue(revisions)
+    render(<EditionPage editionId="e1" />)
+
+    expect(await screen.findByRole('heading', { name: 'Revision history' })).toBeInTheDocument()
+    // Scope to the history card: 'Bob' also appears in the owners list.
+    const history = screen.getByTestId('revision-history')
+    await waitFor(() => {
+      expect(within(history).getByText('Bob')).toBeInTheDocument()
+      // '330ml' appears twice: old value of r2 and new value of r1.
+      expect(within(history).getAllByText('330ml')).toHaveLength(2)
+      expect(within(history).getByText('500ml')).toBeInTheDocument()
+      expect(within(history).getByText('Original')).toBeInTheDocument()
+    })
   })
 })

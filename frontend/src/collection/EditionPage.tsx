@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getEdition } from '../api/catalog'
+import { getEdition, updateEditionName } from '../api/catalog'
 import type { EditionDetail } from '../api/catalog'
 import { photoUrl } from '../api/photos'
 import { ApiError } from '../api/client'
@@ -7,6 +7,8 @@ import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
+import NameEditor from '../catalog/NameEditor'
+import RevisionHistory from '../catalog/RevisionHistory'
 import { en } from '../i18n/en'
 import { countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
@@ -124,6 +126,16 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
 
       {/* Edition name */}
       <h1 className="m-0 text-2xl font-bold">{edition.name}</h1>
+
+      {/* Edit name (E3-S2) */}
+      <NameEditor
+        currentName={edition.name}
+        inputId="edit-edition-name"
+        onSave={async (name: string) => {
+          await updateEditionName(editionId, name)
+        }}
+        onSaved={retry}
+      />
 
       {/* Title photo or placeholder */}
       {edition.titlePhotoId ? (
@@ -252,6 +264,9 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
           />
         </Card>
       )}
+
+      {/* Revision history (E3-S2) */}
+      <RevisionHistory entityType="EDITION" entityId={editionId} refreshKey={reloadKey} />
     </div>
   )
 }

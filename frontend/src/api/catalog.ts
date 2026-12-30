@@ -159,6 +159,20 @@ export type EanLookup = {
   edition: EanTargetEdition | null
 }
 
+export type RevisionEntityType = 'BRAND' | 'FLAVOUR' | 'EDITION'
+
+export type ContentRevision = {
+  id: string
+  entityType: RevisionEntityType
+  entityId: string
+  fieldName: string
+  oldValue: string
+  newValue: string
+  changedBy: string
+  changedByName: string
+  changedAt: string
+}
+
 // ---------------------------------------------------------------------------
 // Functions
 // ---------------------------------------------------------------------------
@@ -204,6 +218,45 @@ export function createEdition(input: {
   source?: Source
 }): Promise<EditionSummary> {
   return apiJson<EditionSummary>('/api/catalog/editions', { method: 'POST', body: input })
+}
+
+/** Update a brand's name. Returns the updated Brand. */
+export function updateBrandName(id: string, name: string): Promise<Brand> {
+  return apiJson<Brand>(`/api/catalog/brands/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: { name },
+  })
+}
+
+/** Update a flavour's name. Returns the updated Flavour. */
+export function updateFlavourName(id: string, name: string): Promise<Flavour> {
+  return apiJson<Flavour>(`/api/catalog/flavours/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: { name },
+  })
+}
+
+/** Update an edition's name. Returns the updated EditionSummary. */
+export function updateEditionName(id: string, name: string): Promise<EditionSummary> {
+  return apiJson<EditionSummary>(`/api/catalog/editions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: { name },
+  })
+}
+
+/** Get revision history for a brand (newest first). */
+export function getBrandRevisions(id: string): Promise<ContentRevision[]> {
+  return apiFetch<ContentRevision[]>(`/api/catalog/brands/${encodeURIComponent(id)}/revisions`)
+}
+
+/** Get revision history for a flavour (newest first). */
+export function getFlavourRevisions(id: string): Promise<ContentRevision[]> {
+  return apiFetch<ContentRevision[]>(`/api/catalog/flavours/${encodeURIComponent(id)}/revisions`)
+}
+
+/** Get revision history for an edition (newest first). */
+export function getEditionRevisions(id: string): Promise<ContentRevision[]> {
+  return apiFetch<ContentRevision[]>(`/api/catalog/editions/${encodeURIComponent(id)}/revisions`)
 }
 
 /** Look up an EAN code. Returns the mapping with target details. */
