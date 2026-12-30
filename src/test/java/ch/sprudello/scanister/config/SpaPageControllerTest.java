@@ -42,6 +42,7 @@ class SpaPageControllerTest {
         "/outbox",
         "/pending-scans",
         "/scan",
+        "/search",
         "/editions/abc-123",
         "/catalog",
         "/catalog/brands/abc-123",

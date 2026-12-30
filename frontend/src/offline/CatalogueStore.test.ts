@@ -1039,6 +1039,103 @@ describe('CatalogueStore', () => {
   })
 
   // -------------------------------------------------------------------------
+  // listUsers (E5-S2)
+  // -------------------------------------------------------------------------
+
+  it('listUsers returns synced users with fields and flags (IDB)', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 150,
+        users: [
+          { id: 'u1', displayName: 'Alice', role: 'ADMIN', active: true, formerMember: false },
+          {
+            id: 'u2',
+            displayName: 'Former member',
+            role: 'MEMBER',
+            active: false,
+            formerMember: true,
+          },
+        ],
+      }),
+    )
+
+    const users = await store.listUsers()
+    expect(users).toHaveLength(2)
+    const byId = new Map(users.map((user) => [user.id, user]))
+
+    const alice = byId.get('u1')
+    expect(alice).toBeDefined()
+    expect(alice?.displayName).toBe('Alice')
+    expect(alice?.role).toBe('ADMIN')
+    expect(alice?.active).toBe(true)
+    expect(alice?.formerMember).toBe(false)
+
+    const former = byId.get('u2')
+    expect(former).toBeDefined()
+    expect(former?.displayName).toBe('Former member')
+    expect(former?.role).toBe('MEMBER')
+    expect(former?.active).toBe(false)
+    expect(former?.formerMember).toBe(true)
+
+    // Copy semantics: mutating the returned array and objects must not affect
+    // subsequent calls.
+    users.length = 0
+    const again = await store.listUsers()
+    expect(again).toHaveLength(2)
+    const storedFormer = again.find((user) => user.id === 'u2')
+    expect(storedFormer?.displayName).toBe('Former member')
+    storedFormer!.displayName = 'Mutated'
+    const fresh = await store.listUsers()
+    expect(fresh.find((user) => user.id === 'u2')?.displayName).toBe('Former member')
+  })
+
+  it('listUsers returns copies in memory-only mode too', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 151,
+        users: [
+          { id: 'u1', displayName: 'Alice', role: 'ADMIN', active: true, formerMember: false },
+          {
+            id: 'u2',
+            displayName: 'Former member',
+            role: 'MEMBER',
+            active: false,
+            formerMember: true,
+          },
+        ],
+      }),
+    )
+
+    const users = await memStore.listUsers()
+    expect(users).toHaveLength(2)
+    expect(users.map((user) => user.id).sort()).toEqual(['u1', 'u2'])
+    const alice = users.find((user) => user.id === 'u1')
+    expect(alice?.displayName).toBe('Alice')
+    expect(alice?.role).toBe('ADMIN')
+    expect(alice?.active).toBe(true)
+    expect(alice?.formerMember).toBe(false)
+    const former = users.find((user) => user.id === 'u2')
+    expect(former?.displayName).toBe('Former member')
+    expect(former?.role).toBe('MEMBER')
+    expect(former?.active).toBe(false)
+    expect(former?.formerMember).toBe(true)
+
+    // Mutation isolation: mutating the returned array and objects leaves the
+    // stored state untouched.
+    users.length = 0
+    const again = await memStore.listUsers()
+    expect(again).toHaveLength(2)
+    const storedFormer = again.find((user) => user.id === 'u2')
+    expect(storedFormer?.displayName).toBe('Former member')
+    storedFormer!.displayName = 'Mutated'
+    const fresh = await memStore.listUsers()
+    expect(fresh.find((user) => user.id === 'u2')?.displayName).toBe('Former member')
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
   // Robustness (fix 7)
   // -------------------------------------------------------------------------
 

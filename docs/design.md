@@ -431,3 +431,30 @@ Progress: 34 of 52 editions owned
 ```
 
 Text: white, 14px. Progress bar: gold fill (`#F5A623`), grey background (`#A0AEC0` at 30% opacity), height 8px, border-radius 9999px. Percentage shown right-aligned or below the bar.
+
+### Search screen (E5-S2)
+
+```
+← Back                        ← back button, returns to /catalog
+Search                        ← heading (<h1>)
+┌─────────────────────────────┐
+│ Search catalogue            │  ← visible input label above the input
+│ [Search brand, flavour,     │  ← placeholder "Search brand, flavour,
+│  edition, EAN or place"   ] │    edition, EAN or place"; HTML maxLength 200
+└─────────────────────────────┘
+( I have it ) ( I miss it ) ( Nobody has it yet )   ← FilterChips toggle chips;
+( Rare ) ( Discovered by me )                        active chips gold accent
+Sort by [Best match ▾]        ← SortControl labelled select: Best match (default),
+                                Newest, Rarest, Name
+Search results                ← list aria-label "Search results"
+┌─────────────────────────────┐
+│ [preview] Red Bull          │  ← photoUrl(titlePhotoId, true) or grey
+│           · Regular         │    can-outline placeholder (also on image error)
+│           Summer Fruit      │  ← edition name (bold); "brand · flavour" muted
+│           ★ Rarity 4        │  ← gold rarity hint; muted "No owners yet" at 0
+│           [In my collection]│  ← gold badge when owned
+└─────────────────────────────┘
+Offline — searching your saved catalogue.   ← offline indicator (app or browser offline)
+```
+
+Route `/search` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Catalogue tab "Search catalogue" button and both scan fallback controls (unknown-EAN "Search catalogue" button, scan bottom "Search or browse catalogue" link). The back button returns to `/catalog`. Results are debounced 200 ms; filter chips combine with AND and sort combines with filters. Each result row is a full-width tap target (min-h-11) navigating to `/editions/{id}`; the row has no overriding `aria-label` — a visually hidden "Open edition" prefix plus the visible text means screen readers hear "Open edition", brand · flavour, edition name, rarity/"No owners yet" and the "In my collection" badge. All matching rows render in place (no pagination in E5-S2, acceptable for the moderate friend-group catalogue target). States: loading, error+retry, empty catalogue, no results ("No editions match your search. Try a different word or clear filters."), offline indicator "Offline — searching your saved catalogue.". Mobile-first one-hand rules apply: prominent input and primary actions in thumb reach, all tap targets ≥44px (chips, select, rows), gold accents used sparingly. All strings live in the `search` i18n block (`frontend/src/i18n/en.ts`).

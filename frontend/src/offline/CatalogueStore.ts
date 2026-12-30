@@ -1169,6 +1169,26 @@ export class CatalogueStore {
   }
 
   // -------------------------------------------------------------------------
+  // Users
+  // -------------------------------------------------------------------------
+
+  /**
+   * The synced member list (friend-group users). Returns copies of the stored
+   * records; users have no outbox mutations, so there is no pending overlay.
+   */
+  async listUsers(): Promise<StoredUser[]> {
+    if (this.memoryOnly) {
+      return [...this.memUsers.values()].map((user) => ({ ...user }))
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction('users', 'readonly')
+    const users = await getAll<StoredUser>(tx, 'users')
+    await txDone(tx)
+    return users.map((user) => ({ ...user }))
+  }
+
+  // -------------------------------------------------------------------------
   // Editions
   // -------------------------------------------------------------------------
 

@@ -28,6 +28,14 @@ import { NetworkError } from '../lib/errors'
 // Public types
 // ---------------------------------------------------------------------------
 
+/** Window event dispatched after a successful sync applies new catalogue data. */
+export const CATALOGUE_UPDATED_EVENT = 'scanister:catalogue-updated'
+
+/** Minimal window-like target: listeners plus optional event dispatch. */
+type SyncWindowTarget = Pick<Window, 'addEventListener' | 'removeEventListener'> & {
+  dispatchEvent?: (event: Event) => boolean
+}
+
 export type SyncPhase = 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
 
 export type SyncState = {
@@ -41,7 +49,7 @@ export type SyncManagerDeps = {
   fetchCatalog?: (cursor?: string, signal?: AbortSignal) => Promise<SyncCatalogResponse>
   flushOutbox?: (options?: FlushOptions) => Promise<FlushSummary>
   now?: () => Date
-  windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
+  windowTarget?: SyncWindowTarget | null
   documentTarget?: Pick<
     Document,
     'addEventListener' | 'removeEventListener' | 'visibilityState'
@@ -82,7 +90,7 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
   const flushOutboxDep: (options?: FlushOptions) => Promise<FlushSummary> =
     deps?.flushOutbox ?? ((options?: FlushOptions) => flushOutbox(options))
 
-  const windowTarget: Pick<Window, 'addEventListener' | 'removeEventListener'> | null =
+  const windowTarget: SyncWindowTarget | null =
     deps?.windowTarget !== undefined
       ? deps.windowTarget
       : typeof window !== 'undefined'
@@ -238,6 +246,11 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
         lastSyncedAt: finalMeta.lastSyncedAt,
         memoryOnly: store.memoryOnly,
       })
+
+      // Notify listeners that the catalogue changed (e.g. SearchScreen reloads).
+      if (typeof windowTarget?.dispatchEvent === 'function') {
+        windowTarget.dispatchEvent(new Event(CATALOGUE_UPDATED_EVENT))
+      }
     } catch (err: unknown) {
       // Silently discard abort errors and stale-generation runs.
       if (isAbortError(err)) return

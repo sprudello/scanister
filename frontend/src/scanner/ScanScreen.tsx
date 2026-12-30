@@ -387,7 +387,7 @@ export default function ScanScreen({ onClose }: Props) {
               <Button onClick={() => navigate(`/create?ean=${encodeURIComponent(notFoundCode)}`)}>
                 {en.scanScreen.enterManually}
               </Button>
-              <Button variant="secondary" onClick={() => navigate('/catalog')}>
+              <Button variant="secondary" onClick={() => navigate('/search')}>
                 {en.scanScreen.searchCatalogue}
               </Button>
             </div>
@@ -507,7 +507,7 @@ export default function ScanScreen({ onClose }: Props) {
             </div>
 
             {/* Search fallback link */}
-            <Button variant="ghost" onClick={() => navigate('/catalog')}>
+            <Button variant="ghost" onClick={() => navigate('/search')}>
               {en.scanScreen.searchFallback}
             </Button>
 

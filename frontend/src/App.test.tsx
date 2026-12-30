@@ -98,6 +98,9 @@ vi.mock('./collection/MyCollection', () => ({
 vi.mock('./catalog/BrandList', () => ({
   default: () => <div data-testid="brand-list">brand-list</div>,
 }))
+vi.mock('./search/SearchScreen', () => ({
+  default: () => <div data-testid="search-screen">search-screen</div>,
+}))
 vi.mock('./catalog/FlavourList', () => ({
   default: ({ brandId }: { brandId: string }) => (
     <div data-testid="flavour-list">flavour-list:{brandId}</div>
@@ -1452,5 +1455,70 @@ describe('App', () => {
       if (vi.mocked(store.clearAll).mock.calls.length > 0) cleared = true
     }
     expect(cleared).toBe(false)
+  })
+
+  it('shows a Search catalogue button on the default catalogue tab that navigates to /search', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('brand-list')).toBeInTheDocument()
+    })
+
+    const searchButton = screen.getByRole('button', { name: 'Search catalogue' })
+    fireEvent.click(searchButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/search')
+    })
+    expect(screen.getByTestId('search-screen')).toBeInTheDocument()
+  })
+
+  it('renders SearchScreen when path is /search and Back navigates to /catalog', async () => {
+    window.history.replaceState({}, '', '/search')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('search-screen')).toBeInTheDocument()
+    })
+
+    // Click back button (aria-label from en.search.back = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/catalog')
+    })
+    expect(screen.getByTestId('brand-list')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /search', async () => {
+    window.history.replaceState({}, '', '/search')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not SearchScreen
+    expect(screen.queryByTestId('search-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 })

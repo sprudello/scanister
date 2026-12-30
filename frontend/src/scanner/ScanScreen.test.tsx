@@ -343,7 +343,7 @@ describe('ScanScreen', () => {
     expect(routerModule.navigate).toHaveBeenCalledWith('/create?ean=4006381333931')
   })
 
-  it('navigates to catalogue when Search catalogue is clicked on unknown EAN', async () => {
+  it('navigates to search when Search catalogue is clicked on unknown EAN', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'not-found' })
 
     render(<ScanScreen onClose={onClose} />)
@@ -358,7 +358,7 @@ describe('ScanScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: en.scanScreen.searchCatalogue }))
 
-    expect(routerModule.navigate).toHaveBeenCalledWith('/catalog')
+    expect(routerModule.navigate).toHaveBeenCalledWith('/search')
   })
 
   it('shows error state with retry on lookup failure', async () => {
@@ -789,12 +789,12 @@ describe('ScanScreen', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  it('navigates to catalogue when search fallback link is clicked', () => {
+  it('navigates to search when search fallback link is clicked', () => {
     render(<ScanScreen onClose={onClose} />)
 
     fireEvent.click(screen.getByRole('button', { name: en.scanScreen.searchFallback }))
 
-    expect(routerModule.navigate).toHaveBeenCalledWith('/catalog')
+    expect(routerModule.navigate).toHaveBeenCalledWith('/search')
   })
 
   it('stops camera when switching to manual tab', async () => {

@@ -3,7 +3,7 @@ import type { Mock } from 'vitest'
 import 'fake-indexeddb/auto'
 import type { CatalogueMeta, SyncCatalogResponse } from './schema'
 import type { CatalogueStore } from './CatalogueStore'
-import { createSyncManager } from './SyncManager'
+import { createSyncManager, CATALOGUE_UPDATED_EVENT } from './SyncManager'
 import { OUTBOX_CHANGED_EVENT } from './Outbox'
 import type { FlushOptions, FlushSummary } from './Outbox'
 import { NetworkError } from '../lib/errors'
@@ -1149,5 +1149,60 @@ describe('SyncManager', () => {
     // State should still be idle (not synced) because stop reset it and
     // the generation check prevented the post-apply state update.
     expect(manager.getState().phase).toBe('idle')
+  })
+
+  it('dispatches catalogue-updated event after successful sync', async () => {
+    const dispatchEvent = vi.fn((event: Event) => event.type.length > 0)
+    const withDispatch = {
+      ...windowEvents.target,
+      dispatchEvent,
+    } as unknown as Pick<Window, 'addEventListener' | 'removeEventListener'> & {
+      dispatchEvent: (event: Event) => boolean
+    }
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      windowTarget: withDispatch,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    expect(dispatchEvent).toHaveBeenCalledTimes(1)
+    const event = dispatchEvent.mock.calls[0]![0]!
+    expect(event).toBeInstanceOf(Event)
+    expect(event.type).toBe(CATALOGUE_UPDATED_EVENT)
+  })
+
+  it('does not dispatch catalogue-updated event on sync error', async () => {
+    const dispatchEvent = vi.fn((event: Event) => event.type.length > 0)
+    const withDispatch = {
+      ...windowEvents.target,
+      dispatchEvent,
+    } as unknown as Pick<Window, 'addEventListener' | 'removeEventListener'> & {
+      dispatchEvent: (event: Event) => boolean
+    }
+
+    mockFetchCatalog.mockRejectedValueOnce(new NetworkError())
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      windowTarget: withDispatch,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('offline')
+    })
+
+    expect(dispatchEvent).not.toHaveBeenCalled()
   })
 })

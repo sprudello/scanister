@@ -25,6 +25,7 @@ import PendingScansScreen from './app/PendingScansScreen'
 import RecoveryComplete from './app/RecoveryComplete'
 import ScannerTestPage from './app/ScannerTestPage'
 import ScanScreen from './scanner/ScanScreen'
+import SearchScreen from './search/SearchScreen'
 import EditionPage from './collection/EditionPage'
 import MyCollection from './collection/MyCollection'
 import PointsBreakdown from './points/PointsBreakdown'
@@ -667,6 +668,28 @@ export default function App() {
     )
   }
 
+  // Search route: /search (E5-S2), reachable from the catalogue tab and scan fallback.
+  if (path === '/search') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/catalog')}
+              aria-label={en.search.back}
+            >
+              ← {en.search.back}
+            </Button>
+          </header>
+          <SearchScreen offline={offline} />
+        </main>
+      </div>
+    )
+  }
+
   // Catalogue browse routes (E1-S8): brand -> flavour -> editions.
   if (path.startsWith('/catalog/brands/')) {
     const brandId = safeDecode(path.slice('/catalog/brands/'.length).split('/')[0])
@@ -714,7 +737,14 @@ export default function App() {
 
   const tabContent: Record<NavTab, ReactNode> = {
     scan: null, // Scan is now a route (/scan), not a tab
-    catalogue: <BrandList />,
+    catalogue: (
+      <div className="flex flex-col gap-4">
+        <Button variant="secondary" onClick={() => navigate('/search')}>
+          {en.search.openButton}
+        </Button>
+        <BrandList />
+      </div>
+    ),
     feed: <Placeholder title={en.nav.feed} message={en.shell.feedEmpty} />,
     me: (
       <div className="flex flex-col gap-4">

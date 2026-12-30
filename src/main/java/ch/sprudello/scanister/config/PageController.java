@@ -32,7 +32,8 @@ public class PageController {
     "/outbox",
     "/pending-scans",
     "/scan",
-    "/catalog"
+    "/catalog",
+    "/search"
   })
   public ResponseEntity<Resource> page() {
     return spaPageService.index();
