@@ -4,7 +4,7 @@
 
 ## Status overview
 
-Epic 0 and Epic 1 are complete and archived; Epic 2 is in progress; later stories below are `[ ]` todo.
+Epic 0, Epic 1 and Epic 2 are complete and archived; Epic 3 is next; later stories below are `[ ]` todo.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -38,7 +38,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E2-S3 | Offline outbox, photo queue and idempotent mutation sync | `[x]` done |
 | E2-S4 | Effective scan time and clock-skew protection | `[x]` done |
 | E2-S5 | Offline unknown scans and pending scan resolution | `[x]` done |
-| E2-S6 | Service worker offline assets and private-data hardening | `[ ]` todo |
+| E2-S6 | Service worker offline assets and private-data hardening | `[x]` done |
 | E3-S1 | Duplicate warnings and similar-name detection | `[ ]` todo |
 | E3-S2 | Typo corrections with visible revision history | `[ ]` todo |
 | E3-S3 | Reversible edition merge | `[ ]` todo |
@@ -414,192 +414,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 ### Epic 2 — Offline-first (Milestone M2)
 
-**Goal:** The app works without network: scans, photos and new entries wait on the phone and are sent later; nothing lost or sent twice; phone keeps catalogue copy and only asks for changes.
-
-#### E2-S1 — Catalogue change log and snapshot/delta sync API — `[x]` done
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E1-S1, E1-S7  
-
-**Goal:** Implement a server-side change log and delta sync API so the phone can keep a full catalogue copy and only request changes since its last cursor.
-
-**Design:**
-- Migration creates `sync_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, entity_type BRAND|FLAVOUR|EDITION|EAN|FIND|USER, entity_id TEXT, changed_at TEXT)`; append on create/update/merge/delete/find/owner count/discoverer/place/EAN/user display changes.
-- Decide whether owner-count/places changes create edition change entries so client search/edition data stays fresh (include them); include tombstones/merged aliases (deleted or merged editions get change entries with flags).
-- `GET /api/sync/catalog?cursor=<cursor>` (cursor blank/absent = full snapshot) returns compact DTO: cursor, server time, current user id/role, users (id, display_name, active/former member), brands/flavours/editions (id, parent ids, names, normalized names, merged_into_id, deleted flag, canonical id, eans, owner_count, discoverer_id, discoverer_name snapshot, places list with place_text/country, source, source photo flags, pointers to photo preview IDs? include photoId/titlePhotoId), personal state needed offline (my find per edition with dates/place, wishlist ids, my achievements? maybe separate sync/me not needed; include my finds+wishlist in catalog sync response scoped to auth user, and note achievements can be fetched separately).
-- Cursor monotonic and stable; no missed changes across transaction boundaries.
-- No server search endpoint (search is client-side only per architecture.md).
-
-**Areas and files:** Migration for `sync_changes`, `src/main/java/ch/sprudello/scanister/sync/SyncController.java`, `SyncService.java`, `SyncRepository.java`, `SyncDtos.java`, focused tests, docs.
-
-**Shared contracts:** Sync endpoint `GET /api/sync/catalog?cursor=`; sync_changes table schema; DTO shape with cursor/server time/users/brands/flavours/editions/personal state; tombstone/merged alias flags.
-
-**Acceptance criteria:** Migration creates sync_changes table; change entries appended on create/update/merge/delete/find/owner count/discoverer/place/EAN/user display changes; owner-count/places changes included so client data stays fresh; tombstones/merged aliases included; GET /api/sync/catalog?cursor= returns full snapshot when cursor absent, incremental changes when cursor provided; DTO includes all required fields (cursor, server time, user id/role, users, brands/flavours/editions with parent ids/names/normalized names/merged_into_id/deleted flag/canonical id/eans/owner_count/discoverer info/places/source/photo flags, personal state: my finds+wishlist); cursor monotonic and stable; tests cover full snapshot then incremental changes, no missed changes across transaction, merge/delete/restore, EAN change, find owner count/place change, user display change, auth, payload bounded.
-
-**Edge cases:** Cursor older than oldest retained change (force full snapshot); concurrent writes during sync (transactional consistency); empty catalogue (valid empty snapshot); large catalogue (payload size bounded, pagination if needed).
-
-**Tests:** Temp SQLite file per test context; fake clock for changed_at; test full snapshot vs incremental; test no missed changes across transaction boundaries; test merge/delete/restore/EAN/find/user changes all create entries; test auth required; test payload size bounded.
-
-**Docs:** docs/features.md offline and sync section, ADR-005 if needed, docs/architecture.md API section.
-
-**Parallel notes:** Depends on E1-S1 catalogue and E1-S7 finds; first Epic 2 story.
-
-**Done notes:** Added migration `V8__sync_changes.sql` (`sync_changes(seq AUTOINCREMENT, entity_type CHECK BRAND|FLAVOUR|EDITION|EAN|FIND|USER, entity_id, changed_at)` + index) and `sync` package (`SyncChangeRecorder`, `SyncRepository`, `SyncService`, `SyncController`). `GET /api/sync/catalog?cursor=<seq>` requires auth, returns full snapshot when cursor absent/blank/invalid-range (`fullReset: true`) and delta for a numeric cursor (`fullReset: false`, 500 change-row pages with `hasMore`, monotonic cursor, `Cache-Control: private, no-store`). Response always has `cursor, serverTime, fullReset, hasMore, currentUser{id,role}, users{id,displayName,role,active,formerMember}, brands, flavours, editions{...,mergedIntoId,deleted,deletedAt,canonicalId,eans,ownerCount,discovererId,discovererName,titlePhotoId,places}, eans, myFinds, wishlist` (wishlist `[]` until E5-S3); snapshot includes all rows/tombstones, delta current objects for changed ids; merge chain resolution is batched with deterministic cycle guard; batched `IN` queries chunked at 500 bind variables. Change entries are recorded in the same transaction on brand/flavour/edition create, new EAN (+ edition when edition-targeted; existing conflict records nothing), find create (FIND + EDITION owner/discoverer/title/place refresh), user create/role/disable/enable/delete/display-name (USER + affected EDITION; admin delete uses single `markDeleted`). Merge/undo/soft-delete/restore/correction hooks are deferred to E3-S2/S3/S4/S5 (V8 already carries their flags; those stories must call the recorder). Verified: `SyncIntegrationTest` 17 tests (snapshot/delta, pagination, transaction rollback, merge/delete/restore tombstones, find owner/place refresh, EAN conflict/no-change, user display/disable/enable/admin-delete Former member, pruned/blank/invalid/future cursor, 1005-edition snapshot chunking, auth 401), full backend suite 278 tests / 0 failures, `spotless:apply` and `python3 scripts/check-docs.py` passed. Docs updated in `docs/features.md`, `docs/architecture.md`.
-
-#### E2-S2 — Client catalogue store and sync lifecycle — `[x]` done
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E0-S8, E2-S1  
-
-**Goal:** Build the IndexedDB client catalogue store with initial snapshot + delta sync applied atomically, local EAN lookup, searchable text/places, and sync triggers on app open/online/visible/after mutation/manual pull-to-refresh only (never polling/websocket/Background Sync).
-
-**Design:**
-- IndexedDB (plain wrapper or Dexie; state choice in story) stores normalized brands/flavours/editions/eans/users/my collection/wishlist plus meta cursor/schema.
-- Initial snapshot + delta applied atomically; local EAN lookup uses stored eans table.
-- Local searchable text/places included for client-side search (E5-S1).
-- Sync triggers: app open (authenticated), online event, visibilitychange to visible, after successful mutation, manual pull-to-refresh only; never setInterval/polling/websocket/Background Sync.
-- Sync status UI (last synced, offline, syncing, error retry); optimistic local overlay for pending outbox items.
-- Tests fake-indexeddb: snapshot, delta apply idempotent, cursor persisted, tombstone/merge resolution, offline queue overlay, no polling timers.
-
-**Areas and files:** `frontend/src/offline/CatalogueStore.ts`, `frontend/src/offline/SyncManager.ts`, `frontend/src/offline/schema.ts`, `frontend/src/app/SyncStatus.tsx`, focused tests, docs.
-
-**Shared contracts:** IndexedDB schema (object stores for brands/flavours/editions/eans/users/collection/wishlist/meta); sync trigger events; optimistic overlay logic.
-
-**Acceptance criteria:** IndexedDB store created with all required object stores; initial snapshot + delta applied atomically; local EAN lookup works; searchable text/places stored; sync triggers on app open (authenticated), online event, visibilitychange to visible, after successful mutation, manual pull-to-refresh only; no setInterval/polling/websocket/Background Sync; sync status UI shows last synced/offline/syncing/error retry; optimistic local overlay for pending outbox items; tests fake-indexeddb verify snapshot, delta apply idempotent, cursor persisted, tombstone/merge resolution, offline queue overlay, no polling timers.
-
-**Edge cases:** IndexedDB unavailable (fallback to memory-only with warning); sync fails mid-transaction (rollback to previous cursor); cursor reset (force full snapshot); large catalogue (memory bounded, lazy load if needed).
-
-**Tests:** fake-indexeddb for all tests; test snapshot apply, delta idempotent, cursor persistence, tombstone/merge resolution, offline overlay; verify no setInterval/polling timers via spy.
-
-**Docs:** docs/features.md offline and sync section, ADR-005 if needed.
-
-**Parallel notes:** Depends on E0-S8 PWA and E2-S1 sync API; can run after both complete.
-
-**Done notes:** Added plain IndexedDB catalogue store (`frontend/src/offline/schema.ts`, `CatalogueStore.ts`) using database `scanister-catalogue` v1 with stores brands/flavours/editions/eans/users/collection/wishlist/meta/outbox; `applySyncResponse` validates nested payload shapes (names, sources, booleans, nullable strings, places arrays, finds/eans/users/wishlist items), applies snapshot (`fullReset` clears then writes) or delta atomically in one readwrite transaction with serialized writes/rollback/idempotence, always replaces full personal collection+wishlist, stores denormalized edition `brandName`/`flavourName`/`searchText` (brand+flavour+edition+place text/country), and forces full reset including outbox when stored meta userId differs from response currentUser. Added `clearAll()` (App calls on logout, 401/unauthorized, unauthenticated auth status; not on offline cached-user NetworkError), memory-only fallback with identical semantics/wishlist parity and warning, local `lookupEan` with canonical resolution for merged editions, tombstone/merged filtering + `resolveCanonicalEditionId` (50 hops, cycle -> original), offline search over `searchText`, and optimistic pending outbox overlays (CREATE_BRAND/FLAVOUR/EDITION chains with names/searchText, ATTACH_EAN into edition eans, CREATE_FIND collection; IDB+memory). `db.onversionchange` close and non-cached memory fallback retry. Added `fetchSyncCatalog` API client, `SyncManager` (app open, online, visibilitychange visible, `notifyMutation`, manual `syncNow`; no timers/polling/websockets/Background Sync; AbortController + generation guards, in-flight dedupe/rerun promise, `hasMore` pagination, user mismatch guard, MAX_PAGES error, cursor only reused for same user, meta loaded before initial sync, stop resets idle/aborts), and `SyncStatus` UI in authenticated main-shell tabs (Catalogue/Feed/Me) showing idle/syncing/up-to-date/offline/error, last synced DD.MM.YYYY, memory-only warning and `Sync now`/`Retry sync` button (subroutes omit it). Added i18n `sync` strings. Added devDependency `fake-indexeddb` 6.2.9 (lockfile updated, dev-only). Verified: frontend format:check, lint (0 errors, 3 pre-existing Scanner warnings), build and tests passed — 55 files / 888 tests (CatalogueStore snapshot/delta/idempotence/rollback/reopen/persistence/wishlist/overlays/canonical/validation/clearAll/user-switch, SyncManager triggers/no-timer spies/abort/dedupe/rerun/mismatch/stop/pagination, SyncStatus states/buttons/warning, App/offline startup mocks); `python3 scripts/check-docs.py` passed. Docs updated in `docs/features.md`, `docs/architecture.md`.
-
-#### E2-S3 — Offline outbox, photo queue and idempotent mutation sync — `[x]` done
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E1-S2, E1-S3, E1-S7, E2-S2  
-
-**Goal:** Implement an IndexedDB outbox with client UUID per mutation, ordered queue records for offline actions (CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION/ATTACH_EAN/CREATE_FIND with compressed JPEG + preview blobs), statuses pending/sending/failed, and idempotent `POST /api/sync/mutations` server endpoint that ensures exactly-once processing.
-
-**Design:**
-- IndexedDB outbox: client UUID per mutation, ordered queue records for CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION/ATTACH_EAN/CREATE_FIND (with compressed JPEG + preview blobs, edition/local temp ids, scan time, optional place), statuses pending/sending/failed, error.
-- `POST /api/sync/mutations` server accepts one mutation (or batch with per-item results; choose single or small batch with multipart JSON+blobs; define exact contract) with `client_mutation_id` unique per user.
-- Server table `client_mutations(user_id, client_mutation_id, result_json, created_at)` stores result; replay returns same result without duplicate effect (exactly once); transactional per mutation.
-- Temp local IDs mapped to server IDs in response and client reconciles/replaces local records.
-- Retry only network/5xx/408/429 with bounded exponential backoff+jitter, never validation 4xx; photo blobs removed from outbox only after ack.
-- Pending/waiting UI (badge/outbox screen) lists item name/type/scan time/error with retry.
-- Sync only app open/online/visible/after mutation/manual (no background sync).
-
-**Areas and files:** Migration for `client_mutations`, `src/main/java/ch/sprudello/scanister/sync/MutationController.java`, `MutationService.java`, `frontend/src/offline/Outbox.ts`, `frontend/src/app/OutboxScreen.tsx`, focused tests, docs.
-
-**Shared contracts:** Outbox schema (mutation_id, type, payload, blobs, status, error); `POST /api/sync/mutations` endpoint with client_mutation_id; client_mutations table; retry policy (network/5xx/408/429 only).
-
-**Acceptance criteria:** Migration creates client_mutations table; IndexedDB outbox stores mutations with client UUID/type/payload/blobs/status/error; POST /api/sync/mutations accepts mutation(s) with client_mutation_id unique per user; server stores result in client_mutations; replay returns same result without duplicate effect (exactly once); transactional per mutation; temp local IDs mapped to server IDs in response and client reconciles; retry only network/5xx/408/429 with bounded exponential backoff+jitter, never validation 4xx; photo blobs removed from outbox only after ack; pending/waiting UI shows item name/type/scan time/error with retry; sync only app open/online/visible/after mutation/manual; tests cover duplicate replay, offline create find+photo then sync, offline new edition/EAN, partial failure/photo error, temp ID reconciliation, ordering, no double find/photo, blob cleanup, no background sync.
-
-**Edge cases:** Mutation fails validation (4xx, no retry); network timeout (retry with backoff); photo upload fails but mutation succeeds (mark photo failed, keep mutation acked); outbox grows large (bounded queue size or pagination); client_mutation_id collision (UUID ensures uniqueness).
-
-**Tests:** Temp SQLite file per test context; fake-indexeddb for outbox; mock fetch for network errors; test duplicate replay returns same result; test offline create find+photo then sync succeeds; test temp ID reconciliation; test retry policy (network/5xx retry, 4xx no retry); test blob cleanup after ack; verify no background sync timers.
-
-**Docs:** docs/features.md offline and sync section, ADR-005 if needed, docs/architecture.md API section.
-
-**Parallel notes:** Depends on E1-S2 photos, E1-S3 client capture, E1-S7 finds, E2-S2 catalogue store; central offline story.
-
-**Done notes:** Added migration V9 `client_mutations(user_id, client_mutation_id, result_json, created_at, PK(user_id, client_mutation_id))` (V1–V8 untouched) and idempotent `POST /api/sync/mutations` (session required, `Cache-Control: private, no-store`, single mutation per request; body cap 750,000 bytes enforced at intake with bounded stream read + Content-Length, plus 750,000-char parsed cap; supported CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION/ATTACH_EAN/CREATE_FIND; WISHLIST_* rejected until E5-S3). Replay lookup runs after validating clientMutationId/type and before payload/photo validation; stored `result_json` is a `{"type","result"}` wrapper (legacy raw fallback); same id with different type → 400 VALIDATION_ERROR; transaction re-checks `client_mutations` as first statement inside `TransactionTemplate` before dispatch so concurrent duplicates return `replayed` (no 409) and prepared photo files are cleaned. Photo base64 decode/size/PhotoValidator validation/disk writes run outside the SQLite transaction via `PhotoService.prepareUploadBytes`; the transaction covers photo DB insert (`savePreparedPhoto`), entity/find dispatch, sync changes and idempotency insert; any post-write failure deletes prepared files by record keys (rollback first) and failures are not cached; duplicate find 409 rolls back photo row/files/sync_changes; ATTACH_EAN with existing code returns existing EAN with `existing: true` (not 409). Added client wrapper: `frontend/src/offline/Outbox.ts` (`enqueueOutboxMutation`, `listOutboxItems`, `retryOutboxItem`, `removeOutboxItem`, `flushOutbox`, `createClientMutationId`, chunked `blobToBase64`, `backoffDelayMs`, `OUTBOX_CHANGED_EVENT`), per-store operation serialization (distinct sequences; concurrent flushes never double-submit), deterministic queue order `(sequence, createdAt, clientMutationId)`, statuses pending/sending/failed, Blob IDB serialization `{__scanisterBlob:true,type,data}` before transaction + rehydration (memory keeps Blobs), blobs retained until ack, sequential flush stopping at failed/future `nextRetryAt` unless forced, abort/401 stop without failing, temp-ID reconciliation updating remaining queued `brandId`/`flavourId`/`editionId` and the flush snapshot, retry only network (isNetworkError/fetch TypeError/offline) and HTTP 408/429/5xx with exponential backoff base 1s·2^(attempt−1) cap 60s + jitter ≤50% (`nextRetryAt`/`attempts`), other 4xx failed code, no timers/polling/WebSockets/Background Sync. Session safety: `CatalogueStore` data epoch persisted per DB name in localStorage (`scanister.dataEpoch:<dbName>`) and read fresh; `clearAll()` and user-switch apply bump it inside the serialized write queue; `putOutboxItem`/`deleteOutboxItem` take `expectedEpoch` and skip stale writes; enqueue/retry capture epoch before list read; cross-tab clearAll invalidates other instances' stale writes. `SyncManager` flushes outbox at the start of every sync run (start/online/visibility visible/notifyMutation/manual syncNow/`scanister:outbox-changed` event) before catalogue delta fetch; skips flushing when stored meta.userId is non-null and differs from active user (snapshot/apply clears outbox); App clears local catalogue data on authenticated identity change vs cached user. Wired production enqueue offline: `FindForm` queues CREATE_FIND on network error (full/preview blobs, payload editionId/clientFoundAt/placeText?/placeCountry?, name editionName or Find, saved-offline UI with Waiting to sync/Close); `CreateEditionFlow` queues CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION/ATTACH_EAN with `local-<id>` payload.localId chains and local parent ids, skips server loads for local entries, saved-offline notice in all steps, offers outbox button for local edition (standalone edition photo not queued offline; existing photo warning). Added `/outbox` SPA route (`PageController`) and authenticated app route after loading/statusError/!user guards; Me tab button "Waiting to sync"; `OutboxScreen` shows name/type/date (`Scanned` for finds, `Created` for others)/status/friendly i18n errors incl. retryable pending hints, loading/empty/error+retry/back states with Back in all states, per-item Delete with inline confirmation via `removeOutboxItem`, Retry only for earliest failed item (later hint "Retry or delete the earlier failed item first."), "Sync waiting items" button, `onSynced` triggers `notifyMutation`. i18n keys added. Verified: backend `./mvnw -B spotless:apply test` 292 tests / 0 failures (MutationIntegrationTest 13 tests incl. oversize body, replay-before-validation/type mismatch/missing photo/legacy raw, invalid dimension/post-upload cleanup, duplicate rollback sync_changes unchanged, per-user idempotency, concurrent same-id applied+replayed); frontend format:check, lint (0 errors, 3 pre-existing Scanner warnings), build and tests passed — 57 files / 984 tests (Outbox retry/ordering/reconcile/blob cleanup/epoch-401-clearAll/concurrency/timers/event, CatalogueStore cross-instance epoch, SyncManager flush order/triggers/abort/foreign-meta guard, OutboxScreen delete/retry/date/error/back, FindForm/CreateEditionFlow offline enqueue chains, App auth gating/identity clear); `python3 scripts/check-docs.py` passed. Docs updated: `docs/features.md`, `docs/architecture.md`, `docs/adr/ADR-005-offline-first-client-catalogue-and-idempotent-outbox.md`. Deferred/follow-ups (not blocking): standalone edition photo not queued on offline creation; creating an edition under an existing flavour offline while editions list fails still needs offline browse (E2-S5/later); if `uploadPhoto` succeeds then `createFind` hits a network error the queued CREATE_FIND creates its own photo while the first uploaded photo row stays unlinked; outbox size bound/pagination not implemented; `client_mutations` retention/cleanup for deleted users belongs with E9-S1/operations; deleted/merged target checks for CatalogService EAN/flavour/edition are shared with direct endpoints and belong with E3 soft-delete/merge; pending item count badge on main shell not added (entry button + outbox screen).
-
-#### E2-S4 — Effective scan time and clock-skew protection — `[x]` done
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S7, E2-S3  
-
-**Goal:** Implement server-side effective scan time calculation that clamps client_found_at against received_at to protect against wrong phone clocks, ensuring discoverer/title photo selection is accurate.
-
-**Design:**
-- Server stores client_found_at + received_at; computes `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS days, received_at)` (future phone clock -> received_at; older than max backdate -> lower bound).
-- Applies on direct and outbox finds.
-- Discoverer/title photo selection uses effective_found_at, tie-break received_at then id.
-- UI shows scan time for pending and found date based on effective time.
-- Tests fake Clock with future/past/exact/boundary/tie, env days config, discoverer with offline scan older/newer, merge recomputation.
-
-**Areas and files:** `src/main/java/ch/sprudello/scanister/collection/EffectiveTimeCalculator.java`, update FindService to compute effective_found_at, focused tests, docs.
-
-**Shared contracts:** Effective time formula; SCAN_MAX_BACKDATE_DAYS env var; discoverer/title selection logic using effective_found_at.
-
-**Acceptance criteria:** Server stores client_found_at + received_at; effective_found_at computed as clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS days, received_at); future phone clock clamped to received_at; older than max backdate clamped to lower bound; applies on direct and outbox finds; discoverer/title photo selection uses effective_found_at with tie-break received_at then id; UI shows scan time for pending and found date based on effective time; tests fake Clock verify future/past/exact/boundary/tie, env days config, discoverer with offline scan older/newer, merge recomputation.
-
-**Edge cases:** Client clock exactly at boundary (inclusive); client clock in future by seconds/minutes/hours/days; client clock in past beyond max backdate; two finds at same effective time (tie-break received_at then id); merge changes discoverer (recompute across cluster).
-
-**Tests:** Fake Clock injection; test future clock clamped to received_at; test past clock clamped to lower bound; test exact boundary inclusive; test tie-break logic; test discoverer selection with offline scans; test merge recomputation.
-
-**Docs:** docs/features.md offline and sync section (formula already documented), ADR-005 if needed.
-
-**Parallel notes:** Depends on E1-S7 finds and E2-S3 outbox; can run after both complete.
-
-**Done notes:** Effective-time clamping was already introduced with E1-S7 (`EffectiveTimeCalculator`, `ScanProperties` via `scanister.scan.max-backdate-days` / `SCAN_MAX_BACKDATE_DAYS` default 30, `FindService`, V7 `client_found_at`/`effective_found_at`/`received_at`, repository ordering effective/received/id); E2-S4 completed verification/hardening: `EffectiveTimeCalculator` is now a pure function of `(clientFoundAt, receivedAt)` (unused `Clock` removed), `ScanProperties` rejects negative `max-backdate-days` (must be >= 0; 0 clamps earlier/past times to receivedAt), and added focused tests `EffectiveTimeCalculatorTest` (20 unit tests: null/missing default, future 1s/5m/3h/5d clamp, past beyond max clamp, exact inclusive lower/upper boundaries, inside range, configurable days 7, negative rejected, Binder + application.yml `SCAN_MAX_BACKDATE_DAYS` placeholder resolution with 7 and default 30, invariant bounds) plus `MutationIntegrationTest` outbox tests proving `CREATE_FIND` via `/api/sync/mutations` applies clamp: earlier offline scan takes over discoverer/title/bonus, future client time clamps to receivedAt, >30-day past clamps to lower bound, newer offline scan does not take over, missing clientFoundAt defaults to receivedAt. Direct `/api/finds` tests (future/past/boundary/tie/backdated takeover/id tie-break) already exist in `FindIntegrationTest`. UI: pending outbox/scan shows client scan time, confirmed finds display `effectiveFoundAt` via EditionPage/MyCollection. Verified: backend `./mvnw -B spotless:apply test` 315 tests / 0 failures; frontend unchanged since E2-S3 (984 tests green); `python3 scripts/check-docs.py` passed. Docs updated: `docs/features.md`, `docs/architecture.md` (applies to direct+outbox, missing default, tie-break, discoverer/title/bonus, UI effective date, negative config, merge cross-story note). Deferred: cluster-wide recomputation of discoverer/title/bonus from stored `effective_found_at` across merged editions belongs to E3-S3 (merges do not exist yet; effective times themselves are per-find immutable).
-
-#### E2-S5 — Offline unknown scans and pending scan resolution — `[x]` done
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E2-S2, E2-S3, E2-S4  
-
-**Goal:** Save offline scans whose EAN is not in local catalogue (and OFF unavailable) as pending scans in IndexedDB without loss, show them in a pending scans screen, and allow users to resolve them later when online.
-
-**Design:**
-- Offline scan whose EAN is not in local catalogue (and OFF unavailable) is saved as a pending scan (EAN, scanned_at, optional local brand/flavour/edition/find draft) in IndexedDB outbox/local pending scans without loss.
-- Pending scans screen shows them; user can resolve later: when online sync first then local lookup then OFF lookup, show candidate flavour/edition, continue to choose/create edition and find.
-- Automatic resolution does not silently create junk (user confirms) unless user already entered brand/flavour offline.
-- Pending scans persist across app restarts.
-
-**Areas and files:** `frontend/src/offline/PendingScans.ts`, `frontend/src/app/PendingScansScreen.tsx`, update outbox to include pending scan type, focused tests, docs.
-
-**Shared contracts:** Pending scan schema (ean, scanned_at, optional brand/flavour/edition/find draft); resolution flow (sync → local lookup → OFF lookup → user confirms).
-
-**Acceptance criteria:** Offline unknown scan saved as pending scan in IndexedDB with EAN/scanned_at/optional draft; survives app reload; pending scans screen shows them; resolution flow when online: sync first, then local lookup, then OFF lookup, show candidate flavour/edition, user chooses/creates edition and find; automatic resolution does not silently create junk (user confirms) unless user already entered brand/flavour offline; pending scans persist across app restarts; tests verify offline unknown scan saved, survives reload, resolves online, no duplicate, clear after handled.
-
-**Edge cases:** User scans same unknown EAN twice offline (deduplicate or show both); user enters brand/flavour offline then resolves (auto-create allowed); OFF still unavailable when resolving (show error, keep pending); user deletes pending scan (confirm before delete).
-
-**Tests:** fake-indexeddb for persistence; test offline unknown scan saved; test survives reload; test resolution flow with mocked sync/OFF; test no duplicate on re-scan; test clear after handled.
-
-**Docs:** docs/features.md offline and sync section, docs/design.md pending scans UI.
-
-**Parallel notes:** Depends on E2-S2 catalogue store, E2-S3 outbox, E2-S4 effective time; can run after all three complete.
-
-**Done notes:** Added `frontend/src/offline/PendingScans.ts` with its own IndexedDB database `scanister-pending-scans` v1 (object store `pendingScans`, keyPath `ean`) and a single session-cached memory-only fallback when IndexedDB is unavailable (not persisted across reloads; warning logged). Records `{ean, scannedAt, draft?, createdAt, updatedAt}`; draft sanitized/trimmed with max lengths (brand/flavour/edition 120, place/country 200, clientFoundAt 64; `find` placeholders preserved/cleared; empty draft omitted); dedupe by EAN preserves first `scannedAt`/`createdAt`, merges non-empty draft fields (find merged) and refreshes `updatedAt`; list sorted `scannedAt` desc then `ean` asc. All store operations serialized per store instance; IDB `save`/`updateDraft` read+merge+put in one readwrite transaction; data epoch persisted in localStorage `scanister.pendingScansEpoch:<dbName>` (in-memory epoch for fallback), `clear()` bumps epoch first then clears, `save` throws "Pending scans were cleared" and `updateDraft` returns null on stale epoch; cross-tab epoch sharing when localStorage is available. Added `resolvePendingScan`: sync first (best-effort; failure does not skip lookup), then local `CatalogueStore.lookupEan`, then direct OFF via `resolveEan` with a throwing local lookup so the server is never called for lookup; maps local/off/not-found/rate-limited/offline/error and never mutates/deletes records. Added `createPendingScanDraftMutations` using new batch Outbox API `enqueueOutboxMutations` (single serialized operation, consecutive sequences, epoch checks before/after each put, best-effort rollback on put failure, one outbox-changed event, empty batch no-op, optional `dispatchEvent:false`), and `consumePendingScanDraft` which verifies the pending record still exists, enqueues the four CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION/ATTACH_EAN mutations without dispatching, deletes the pending scan, dispatches the event only after delete success, and on delete failure rolls back queued mutations best-effort before rethrowing. Added `PendingScansScreen` `/pending-scans` route (PageController + SpaPageControllerTest; authenticated client-gated route like `/outbox`; Me tab "Pending scans" button; Back in all states; loading/empty/error+retry with loading on retry; EAN/date/draft summary; inline Add details form editing Brand/Flavour/Edition/Place (optional)/Country (optional) and refreshing the resolved candidate snapshot; Delete with inline confirmation; Resolve candidate panel below list with no Retry inside panel; Open edition -> `/editions/{id}?addFind=1` and Open flavour -> `/catalog/flavours/{id}` delete pending best-effort then navigate even if delete fails; Create edition (local flavour or OFF product) and Enter manually navigate to `/create` with encoded params WITHOUT deleting the pending scan; Create from my details uses `consumePendingScanDraft` and navigates `/outbox` with dedicated Creating label; offline/error/rate-limited keep pending; friendly i18n errors; no silent auto-create; place/country draft fields documented as placeholders not carried into outbox because finds need a later photo). Scan flow: `ScanScreen` checks local catalogue first; offline/not-found saves pending scan (deduped) with saved panel + Pending scans button; local/`local`/`off` results best-effort delete stale pending record; unmount/close bump request id + abort (late lookup results do not set state or start a new save; an already-started save may complete); fixed pre-existing flavour result route from `/flavours/{id}` to `/catalog/flavours/{id}` (and docs). `CreateEditionFlow` best-effort clears pending scan after EAN attach succeeds online or is queued offline; non-ApiError attach warning now maps to friendly fallback. App clears pending scans alongside local catalogue data on logout/401/identity change; when no cached user exists on authenticated startup it checks catalogue meta and clears catalogue/outbox/pending scans when meta userId differs/unknown (keeps confirmed same-user data). Verified: frontend format:check, lint (0 errors, 3 pre-existing Scanner warnings), tests 59 files / 1082 tests (PendingScans 40 tests unit/dedupe/reload/sort/memory-singleton/epoch/stale-writes/concurrent-saves/consume/batch, Outbox batch/ordering/rollback/epoch event, PendingScansScreen 37 tests, ScanScreen local-first/save/clear/unmount/close/route, CreateEditionFlow clear/ApiError, App gating/identity/no-cached-user meta check) and build; backend `./mvnw -B spotless:apply test` 316 tests / 0 failures (SpaPageControllerTest 18 incl. `/pending-scans`); `python3 scripts/check-docs.py` passed. Docs updated: `docs/features.md`, `docs/architecture.md`, `docs/design.md`. Deferred/follow-ups (not blocking): find Place/Country draft placeholders are stored/edited but not applied to create/find (documented placeholder-only; creating a find requires a photo later); default `resolveOff`/`localLookup` wiring is covered via injected spies and EanLookup tests rather than a real fetch test; memory-only fallback lasts only the page session; `CatalogueStore.getCatalogueStore()` still resets its cached promise on memory-only fallback (pre-existing E2-S2 pattern; worth a small follow-up like PendingScans).
-
-#### E2-S6 — Service worker offline assets and private-data hardening — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E0-S8, E0-S10, E2-S2  
-
-**Goal:** Harden the service worker to precache app shell, scanner chunk and local zxing wasm (so scanner works offline after install/update), icons/offline page, with versioned cache name and update/revalidation, strict bypass of `/api`, `/photos`, `/health`, `/invite`, `/recover`, non-GET, Range requests, and never cache API/photo responses.
-
-**Design:**
-- Service worker precaches app shell, scanner chunk and local zxing wasm (so scanner works offline after install/update), icons/offline page.
-- Versioned cache name and update/revalidation; old caches cleaned up on SW update.
-- Strict bypass of `/api`, `/photos`, `/health`, `/invite`, `/recover`, non-GET, Range requests; never caches API/photo responses (private data).
-- Tests verify SW bypass/precache/version cleanup; verify offline scanner + no private data cached via automated SW test and device checklist item.
-
-**Areas and files:** `frontend/public/service-worker.js` (update), focused tests, docs/operations.md, docs/device-testing.md.
-
-**Shared contracts:** SW cache name versioning strategy; bypass list (`/api`, `/photos`, `/health`, `/invite`, `/recover`, non-GET, Range); precache asset list.
-
-**Acceptance criteria:** SW precaches app shell, scanner chunk, local zxing wasm, icons/offline page; versioned cache name and update/revalidation implemented; old caches cleaned up on SW update; strict bypass of `/api`, `/photos`, `/health`, `/invite`, `/recover`, non-GET, Range requests; never caches API/photo responses; tests verify SW bypass/precache/version cleanup; offline scanner works verified via automated SW test and device checklist item; docs/operations.md and docs/device-testing.md updated.
-
-**Edge cases:** SW update fails (keep old cache); precache quota exceeded (show warning, skip non-critical assets); scanner chunk not yet cached (lazy load on first scan); private data accidentally cached (test catches this).
-
-**Tests:** Mock service worker registration; test bypass list with various request types; verify precache includes shell/scanner/wasm/icons/offline; test version cleanup removes old caches; test no API/photo responses cached.
-
-**Docs:** docs/operations.md deployment notes, docs/device-testing.md checklist item for offline scanner.
-
-**Parallel notes:** Depends on E0-S8 PWA, E0-S10 scanner module, E2-S2 catalogue store; final Epic 2 story.
+Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-epics).
 
 ### Epic 3 — Editions, duplicates, corrections, merges and delete (Milestone M3)
 
@@ -1384,7 +1199,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 ## 7. Milestones
 
-Completed milestones are archived in [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-milestones) (M0 Foundation done 2026-12-30).
+Completed milestones are archived in [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-milestones) (M0 Foundation done 2026-12-30; M1 Core catalogue, scanning and collection done 2026-12-30; M2 Offline-first done 2026-12-30).
 
 | Milestone | Scope | Exit checkpoint |
 |---|---|---|

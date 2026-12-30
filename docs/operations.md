@@ -115,6 +115,18 @@ Scanister is an installable PWA for iOS home screen (Safari 16.4+). On HTTPS dep
 
 The in-app install guide is accessible from **Me → Install guide** after sign-in. It shows written step-by-step instructions (no install screenshots); see [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
 
+### Service worker offline assets
+
+The frontend build outputs `dist/service-worker.js` with the precache manifest embedded directly in the script. The Vite plugin generates this file by embedding a JSON manifest (version, critical and optional asset lists) into the main worker script; a content fingerprint — hashes of the raw bytes of the fixed public files (`manifest.json`, `/offline.html`, icons, `/wasm/zxing_reader.wasm`) and the source `index.html` — plus the precache URLs in the manifest and the service worker template content are folded into the embedded `version` rather than stored as a separate manifest field. There is no separate `/precache-manifest.js` file. The build fails if any required precache public file, `index.html`, or the service worker template is missing.
+
+Deployment notes for reverse proxies and static serving:
+
+- **Serve `/service-worker.js`:** must be served with no-cache or short cache headers (and must not be stripped or rewritten by the proxy). The app itself does not set a per-file `Cache-Control` for `/service-worker.js`; the reverse proxy or static server in front of it must serve it no-cache/short cache. The example Nginx config above (`location /` → `proxy_pass`) already forwards it to the app.
+- **Versioned caches:** the precache version is a hash (`v1-<hash>`) derived from all precache URLs AND content hashes of fixed-URL public assets (`manifest.json`, `/offline.html`, icons, `/wasm/zxing_reader.wasm`), the source `index.html`, and the service worker template; in practice any change to precached asset bytes (including fixed-URL public files), Vite hashed bundles, or the template changes the generated service-worker.js bytes/version. Cache name is `scanister-shell-<version>`. On activation the worker deletes only older `scanister-shell-*` caches (unrelated origin caches are preserved), so old shells clean themselves up automatically.
+- **Install failures:** if a critical asset fails to precache, installation fails and the old cache/active worker is kept — clients keep serving the previous version. Optional assets (scanner chunk, zxing WASM) that fail (e.g. storage quota) are skipped with a console warning in the service worker and a `PRECACHE_WARNING` message posted to window clients; the registration listener logs a console warning on the window side. Installation still completes.
+- **Private data:** the service worker never intercepts or caches `/api`, `/photos`, `/health`, `/invite`, `/recover`, non-GET, cross-origin or Range requests — API/photo serving is unchanged by this feature.
+- **Scanner offline:** after install/update, scanning works offline when the optional scanner chunk and local zxing WASM were precached successfully (check for a quota warning in the browser console if the scanner fails offline).
+
 ## Memory limit and target
 
 Scanister is designed to run on a low-resource host with minimal memory usage:

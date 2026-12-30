@@ -71,7 +71,7 @@ describe('registerServiceWorker', () => {
       })
 
       expect(result).toBe(mockReg)
-      expect(mockRegister).toHaveBeenCalledWith('/service-worker.js')
+      expect(mockRegister).toHaveBeenCalledWith('/service-worker.js', { updateViaCache: 'none' })
     })
 
     it('notifies listeners when waiting worker exists on registration', async () => {
@@ -166,6 +166,124 @@ describe('registerServiceWorker', () => {
       })
 
       expect(mockUpdate).toHaveBeenCalled()
+    })
+  })
+
+  describe('PRECACHE_WARNING message listener', () => {
+    it('logs console.warn when PRECACHE_WARNING message is received', async () => {
+      const mockReg = {
+        waiting: null,
+        addEventListener: vi.fn(),
+        update: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ServiceWorkerRegistration
+
+      const messageHandlers: Array<(event: MessageEvent) => void> = []
+      const mockRegister = vi.fn().mockResolvedValue(mockReg)
+      const nav = {
+        serviceWorker: {
+          register: mockRegister,
+          controller: null,
+          addEventListener: vi.fn((event: string, handler: (event: MessageEvent) => void) => {
+            if (event === 'message') {
+              messageHandlers.push(handler)
+            }
+          }),
+        },
+      } as unknown as Navigator
+
+      await registerServiceWorker({
+        isProd: true,
+        isSecure: true,
+        navigatorRef: nav,
+      })
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      // Simulate PRECACHE_WARNING message from service worker
+      messageHandlers[0]?.({
+        data: { type: 'PRECACHE_WARNING', url: '/wasm/zxing_reader.wasm' },
+      } as MessageEvent)
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Some offline assets could not be cached; the scanner may need a connection the first time:',
+        '/wasm/zxing_reader.wasm',
+      )
+
+      warnSpy.mockRestore()
+    })
+
+    it('ignores other message types', async () => {
+      const mockReg = {
+        waiting: null,
+        addEventListener: vi.fn(),
+        update: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ServiceWorkerRegistration
+
+      const messageHandlers: Array<(event: MessageEvent) => void> = []
+      const mockRegister = vi.fn().mockResolvedValue(mockReg)
+      const nav = {
+        serviceWorker: {
+          register: mockRegister,
+          controller: null,
+          addEventListener: vi.fn((event: string, handler: (event: MessageEvent) => void) => {
+            if (event === 'message') {
+              messageHandlers.push(handler)
+            }
+          }),
+        },
+      } as unknown as Navigator
+
+      await registerServiceWorker({
+        isProd: true,
+        isSecure: true,
+        navigatorRef: nav,
+      })
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      // Simulate a different message type (should be ignored)
+      messageHandlers[0]?.({ data: { type: 'OTHER_MESSAGE', url: '/some/path' } } as MessageEvent)
+
+      expect(warnSpy).not.toHaveBeenCalled()
+
+      warnSpy.mockRestore()
+    })
+
+    it('attaches message listener only once even if register called twice', async () => {
+      const mockReg = {
+        waiting: null,
+        addEventListener: vi.fn(),
+        update: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ServiceWorkerRegistration
+
+      let addEventListenerCallCount = 0
+      const mockRegister = vi.fn().mockResolvedValue(mockReg)
+      const nav = {
+        serviceWorker: {
+          register: mockRegister,
+          controller: null,
+          addEventListener: vi.fn(() => {
+            addEventListenerCallCount++
+          }),
+        },
+      } as unknown as Navigator
+
+      await registerServiceWorker({
+        isProd: true,
+        isSecure: true,
+        navigatorRef: nav,
+      })
+
+      expect(addEventListenerCallCount).toBe(1)
+
+      // Call register again (should not attach listener again)
+      await registerServiceWorker({
+        isProd: true,
+        isSecure: true,
+        navigatorRef: nav,
+      })
+
+      expect(addEventListenerCallCount).toBe(1)
     })
   })
 
@@ -358,6 +476,93 @@ describe('registerServiceWorker', () => {
       applyServiceWorkerUpdate({ windowRef: win, navigatorRef: nav4 })
 
       expect(mockReload).toHaveBeenCalled()
+    })
+
+    it('calling applyServiceWorkerUpdate twice registers only one controllerchange listener and calls postMessage once', async () => {
+      const mockPostMessage = vi.fn()
+      const mockWaiting = { postMessage: mockPostMessage } as unknown as ServiceWorker
+
+      let controllerChangeCallCount = 0
+      const mockReg = {
+        waiting: mockWaiting,
+        addEventListener: vi.fn(),
+        update: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ServiceWorkerRegistration
+
+      const mockRegister = vi.fn().mockResolvedValue(mockReg)
+      const nav = {
+        serviceWorker: {
+          register: mockRegister,
+          controller: {},
+          addEventListener: vi.fn((event: string) => {
+            if (event === 'controllerchange') {
+              controllerChangeCallCount++
+            }
+          }),
+        },
+      } as unknown as Navigator
+
+      await registerServiceWorker({
+        isProd: true,
+        isSecure: true,
+        navigatorRef: nav,
+      })
+
+      const mockReload = vi.fn()
+      const win = { location: { reload: mockReload } } as unknown as Window
+
+      // First call
+      applyServiceWorkerUpdate({ windowRef: win, navigatorRef: nav })
+      // Second call (should be no-op due to applyingUpdate guard)
+      applyServiceWorkerUpdate({ windowRef: win, navigatorRef: nav })
+
+      expect(mockPostMessage).toHaveBeenCalledTimes(1)
+      expect(controllerChangeCallCount).toBe(1)
+    })
+
+    it('falls back to reload when postMessage throws and resets applyingUpdate for retry', async () => {
+      const mockReload = vi.fn()
+      const win = { location: { reload: mockReload } } as unknown as Window
+
+      const mockPostMessage = vi.fn(() => {
+        throw new Error('postMessage failed')
+      })
+      const mockWaiting = { postMessage: mockPostMessage } as unknown as ServiceWorker
+
+      const mockReg = {
+        waiting: mockWaiting,
+        addEventListener: vi.fn(),
+        update: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ServiceWorkerRegistration
+
+      const mockRegister = vi.fn().mockResolvedValue(mockReg)
+      const nav = {
+        serviceWorker: {
+          register: mockRegister,
+          controller: {},
+          addEventListener: vi.fn(),
+        },
+      } as unknown as Navigator
+
+      await registerServiceWorker({
+        isProd: true,
+        isSecure: true,
+        navigatorRef: nav,
+      })
+
+      // First call: postMessage throws, should fallback to reload
+      applyServiceWorkerUpdate({ windowRef: win, navigatorRef: nav })
+
+      expect(mockReload).toHaveBeenCalled()
+
+      // Second call: applyingUpdate was reset, so this should proceed again
+      const mockReload2 = vi.fn()
+      const win2 = { location: { reload: mockReload2 } } as unknown as Window
+
+      applyServiceWorkerUpdate({ windowRef: win2, navigatorRef: nav })
+
+      // Should have attempted postMessage again (and thrown again)
+      expect(mockPostMessage).toHaveBeenCalledTimes(2)
     })
   })
 
