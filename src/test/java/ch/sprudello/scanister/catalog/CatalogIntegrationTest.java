@@ -1,0 +1,1329 @@
+package ch.sprudello.scanister.catalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import ch.sprudello.scanister.ScanisterApplication;
+import ch.sprudello.scanister.auth.AuthFilter;
+import ch.sprudello.scanister.auth.MutableClock;
+import ch.sprudello.scanister.auth.RequestLoggingFilter;
+import ch.sprudello.scanister.auth.SessionService;
+import ch.sprudello.scanister.auth.Timestamps;
+import ch.sprudello.scanister.auth.UserRepository;
+import jakarta.servlet.http.Cookie;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+
+/** Integration tests for catalogue endpoints: brands, flavours, editions, EANs. */
+@SpringBootTest(
+    classes = ScanisterApplication.class,
+    webEnvironment = SpringBootTest.WebEnvironment.MOCK,
+    properties = {
+      "scanister.auth.public-origin=http://localhost:24751",
+      "scanister.auth.webauthn-rp-id=localhost"
+    })
+@Import(CatalogIntegrationTest.CatalogTestConfiguration.class)
+class CatalogIntegrationTest {
+
+  private static final Instant START = Instant.parse("2026-01-01T10:00:00Z");
+  private static final Path DB_FILE = createTempFile();
+
+  @DynamicPropertySource
+  static void dbProperties(DynamicPropertyRegistry registry) {
+    registry.add("scanister.db-file", DB_FILE::toString);
+  }
+
+  @TestConfiguration
+  static class CatalogTestConfiguration {
+
+    @Bean
+    @Primary
+    MutableClock mutableClock() {
+      return new MutableClock(START);
+    }
+  }
+
+  private MockMvc mockMvc;
+  @Autowired private WebApplicationContext webApplicationContext;
+  @Autowired private RequestLoggingFilter requestLoggingFilter;
+  @Autowired private AuthFilter authFilter;
+  @Autowired private JdbcTemplate jdbcTemplate;
+  @Autowired private MutableClock clock;
+  @Autowired private UserRepository userRepository;
+  @Autowired private SessionService sessionService;
+
+  private String aliceId;
+  private String bobId;
+  private Cookie aliceCookie;
+  private Cookie bobCookie;
+
+  @BeforeEach
+  void setUp() {
+    mockMvc =
+        MockMvcBuilders.webAppContextSetup(webApplicationContext)
+            .addFilters(requestLoggingFilter, authFilter)
+            .build();
+
+    // Clear catalogue tables in FK-safe order. photos.find_id references finds(id), so unlink
+    // first; then delete finds before editions (finds.edition_id), and photos before editions
+    // (photos.edition_id).
+    jdbcTemplate.update("UPDATE photos SET find_id = NULL");
+    jdbcTemplate.update("DELETE FROM eans");
+    jdbcTemplate.update("DELETE FROM finds");
+    jdbcTemplate.update("DELETE FROM photos");
+    jdbcTemplate.update("DELETE FROM editions");
+    jdbcTemplate.update("DELETE FROM flavours");
+    jdbcTemplate.update("DELETE FROM brands");
+
+    // Clear auth tables.
+    jdbcTemplate.update("DELETE FROM push_subscriptions");
+    jdbcTemplate.update("DELETE FROM webauthn_challenges");
+    jdbcTemplate.update("DELETE FROM recovery_tokens");
+    jdbcTemplate.update("DELETE FROM user_invites");
+    jdbcTemplate.update("DELETE FROM passkeys");
+    jdbcTemplate.update("DELETE FROM user_sessions");
+    jdbcTemplate.update("DELETE FROM users");
+
+    clock.set(START);
+
+    aliceId = userRepository.insert("Alice", "ADMIN", clock.instant());
+    bobId = userRepository.insert("Bob", "MEMBER", clock.instant());
+    String aliceToken = sessionService.createSession(aliceId);
+    String bobToken = sessionService.createSession(bobId);
+    aliceCookie = new Cookie(SessionService.COOKIE_NAME, aliceToken);
+    bobCookie = new Cookie(SessionService.COOKIE_NAME, bobToken);
+  }
+
+  // --- Owned edition count tests (E1-S8) ---
+
+  @Test
+  void ownedEditionCountInBrandList() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    createEdition(bobCookie, flavourId, "330ml");
+
+    // Bob has a find on E1.
+    insertFind(e1, bobId);
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$[0].editionCount").value(2));
+
+    // Alice has no finds.
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(0));
+  }
+
+  @Test
+  void ownedEditionCountInBrandDetail() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+
+    insertFind(e1, bobId);
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(1));
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(0))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(0));
+  }
+
+  @Test
+  void ownedEditionCountInFlavourDetail() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    String e2 = createEdition(bobCookie, flavourId, "330ml");
+
+    insertFind(e1, bobId);
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.editions[0].id").value(e1))
+        .andExpect(jsonPath("$.editions[0].owned").value(true))
+        .andExpect(jsonPath("$.editions[1].id").value(e2))
+        .andExpect(jsonPath("$.editions[1].owned").value(false));
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(0))
+        .andExpect(jsonPath("$.editions[0].owned").value(false))
+        .andExpect(jsonPath("$.editions[1].owned").value(false));
+  }
+
+  @Test
+  void ownedCountsAreScopedToRequester() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    // Editions ordered by name: e1 ("250ml") first, e2 ("330ml") second.
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    String e2 = createEdition(bobCookie, flavourId, "330ml");
+
+    // Alice has a find on e1. Charlie is disabled and has a find on e2: his find must never count
+    // for anyone (disabled users are excluded from owned counts), and owned flags/counts are
+    // scoped per caller — only the requester's own finds make an edition "owned".
+    String charlieId = userRepository.insert("Charlie", "MEMBER", clock.instant());
+    jdbcTemplate.update(
+        "UPDATE users SET disabled_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        charlieId);
+
+    insertFind(e1, aliceId);
+    insertFind(e2, charlieId);
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$[0].editionCount").value(2));
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.editions[0].id").value(e1))
+        .andExpect(jsonPath("$.editions[0].owned").value(true))
+        .andExpect(jsonPath("$.editions[1].id").value(e2))
+        .andExpect(jsonPath("$.editions[1].owned").value(false));
+
+    // A disabled user with a session cookie is rejected (401), even for catalogue reads.
+    String charlieToken = sessionService.createSession(charlieId);
+    Cookie charlieCookie = new Cookie(SessionService.COOKIE_NAME, charlieToken);
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(charlieCookie))
+        .andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void brandAggregatesCountsAcrossFlavours() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    // Flavours ordered by name: f1 ("Original") first with e1/e2, f2 ("Zero") second with e3.
+    String f1 = createFlavour(bobCookie, brandId, "Original");
+    String f2 = createFlavour(bobCookie, brandId, "Zero");
+    String e1 = createEdition(bobCookie, f1, "250ml");
+    createEdition(bobCookie, f1, "330ml");
+    String e3 = createEdition(bobCookie, f2, "500ml");
+
+    insertFind(e1, aliceId);
+    insertFind(e3, aliceId);
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(2))
+        .andExpect(jsonPath("$[0].editionCount").value(3))
+        .andExpect(jsonPath("$[0].flavourCount").value(2));
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(2))
+        .andExpect(jsonPath("$.flavours[0].id").value(f1))
+        .andExpect(jsonPath("$.flavours[0].editionCount").value(2))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[1].id").value(f2))
+        .andExpect(jsonPath("$.flavours[1].editionCount").value(1))
+        .andExpect(jsonPath("$.flavours[1].ownedEditionCount").value(1));
+
+    // Soft-delete f2: only f2's edition (e3) and Alice's find on it drop out of the brand
+    // aggregates. f1 keeps both of its editions (e1 250ml and 330ml), so editionCount stays 2;
+    // ownedEditionCount remains 1 (Alice's find on e1) and flavourCount drops to 1.
+    jdbcTemplate.update(
+        "UPDATE flavours SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), f2);
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].editionCount").value(2))
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$[0].flavourCount").value(1));
+  }
+
+  @Test
+  void countsUpdateAfterFindCreated() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    // Insert a photo row for Alice on the edition (columns per V6__photos.sql).
+    String photoId = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO photos (id, edition_id, user_id, file_key, preview_key, bytes,"
+            + " preview_bytes, width, height, is_title, created_at) VALUES (?, ?, ?, ?, ?, 1000,"
+            + " 500, 800, 600, 0, ?)",
+        photoId,
+        editionId,
+        aliceId,
+        UUID.randomUUID().toString(),
+        UUID.randomUUID().toString(),
+        Timestamps.format(clock.instant()));
+
+    mockMvc
+        .perform(
+            post("/api/finds")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + editionId + "\",\"photoId\":\"" + photoId + "\"}"))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(1));
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.editions[0].owned").value(true))
+        .andExpect(jsonPath("$.editions[0].titlePhotoId").value(photoId))
+        .andExpect(jsonPath("$.editions[0].ownerCount").value(1))
+        .andExpect(jsonPath("$.editions[0].discovererName").value("Alice"));
+  }
+
+  @Test
+  void deletedAndMergedEditionsExcludedFromOwnedCounts() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    String e2 = createEdition(bobCookie, flavourId, "330ml");
+    String e3 = createEdition(bobCookie, flavourId, "Limited Edition");
+
+    insertFind(e1, bobId);
+    insertFind(e2, bobId);
+    insertFind(e3, bobId);
+
+    // Delete E2.
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), e2);
+
+    // Merge E3 into E1.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$[0].editionCount").value(1));
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.editions").isArray())
+        .andExpect(jsonPath("$.editions.length()").value(1))
+        .andExpect(jsonPath("$.editions[0].id").value(e1));
+  }
+
+  // --- Helpers ---
+
+  private void insertFind(String editionId, String userId) {
+    String id = UUID.randomUUID().toString();
+    Instant now = clock.instant();
+    jdbcTemplate.update(
+        "INSERT INTO finds (id, edition_id, user_id, effective_found_at, received_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        id,
+        editionId,
+        userId,
+        Timestamps.format(now),
+        Timestamps.format(now),
+        Timestamps.format(now));
+  }
+
+  @AfterAll
+  static void cleanup() throws IOException {
+    Files.deleteIfExists(DB_FILE);
+    Files.deleteIfExists(Path.of(DB_FILE + "-wal"));
+    Files.deleteIfExists(Path.of(DB_FILE + "-shm"));
+  }
+
+  // --- Authentication tests ---
+
+  @Test
+  void endpointsRequireAuthentication() throws Exception {
+    mockMvc.perform(get("/api/catalog/brands")).andExpect(status().isUnauthorized());
+
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Test\"}"))
+        .andExpect(status().isUnauthorized());
+
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"b1\",\"name\":\"Original\"}"))
+        .andExpect(status().isUnauthorized());
+
+    mockMvc
+        .perform(
+            post("/api/catalog/editions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"f1\",\"name\":\"250ml\"}"))
+        .andExpect(status().isUnauthorized());
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"flavourId\":\"f1\"}"))
+        .andExpect(status().isUnauthorized());
+
+    mockMvc.perform(get("/api/eans/4006381333931")).andExpect(status().isUnauthorized());
+
+    // Detail endpoints also require authentication (unknown ids are fine; the filter rejects
+    // before the controller runs).
+    mockMvc.perform(get("/api/catalog/brands/nonexistent")).andExpect(status().isUnauthorized());
+
+    mockMvc.perform(get("/api/catalog/flavours/nonexistent")).andExpect(status().isUnauthorized());
+
+    mockMvc.perform(get("/api/catalog/editions/nonexistent")).andExpect(status().isUnauthorized());
+  }
+
+  // --- Brand tests ---
+
+  @Test
+  void memberCanCreateBrand() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").isNotEmpty())
+        .andExpect(jsonPath("$.name").value("Red Bull"))
+        .andExpect(jsonPath("$.normalizedName").value("red bull"))
+        .andExpect(jsonPath("$.source").value("OURS"))
+        .andExpect(jsonPath("$.createdBy").value(bobId))
+        .andExpect(jsonPath("$.createdAt").isNotEmpty());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM brands", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void adminCanCreateBrand() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Coca-Cola\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.name").value("Coca-Cola"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM brands", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void brandWithOffSource() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Fanta\",\"source\":\"OPEN_FOOD_FACTS\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.source").value("OPEN_FOOD_FACTS"));
+
+    String source = jdbcTemplate.queryForObject("SELECT source FROM brands", String.class);
+    assertThat(source).isEqualTo("OPEN_FOOD_FACTS");
+  }
+
+  @Test
+  void duplicateBrandRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull\"}"))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_BRAND"));
+
+    // Similar name allowed.
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull Summer\"}"))
+        .andExpect(status().isOk());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM brands", Integer.class);
+    assertThat(count).isEqualTo(2);
+  }
+
+  @Test
+  void normalizedDuplicateBrandRejected() throws Exception {
+    createBrand(bobCookie, "Coca-Cola");
+
+    // Lowercase variant rejected.
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"coca cola\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_BRAND"));
+
+    // Punctuation variant rejected.
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"COCA-COLA!\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_BRAND"));
+
+    // Similar name allowed.
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Coca Cola Zero\"}"))
+        .andExpect(status().isOk());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM brands", Integer.class);
+    assertThat(count).isEqualTo(2);
+  }
+
+  @Test
+  void invalidBrandSourceRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull\",\"source\":\"NOPE\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void malformedJsonBodyRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{not json"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+  }
+
+  @Test
+  void nonObjectJsonBodyRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("[]"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+  }
+
+  @Test
+  void wrongTypedSourceRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull\",\"source\":123}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void emptyBrandNameRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"   \"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void veryLongBrandNameRejected() throws Exception {
+    String longName = "A".repeat(121);
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + longName + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void nbspOnlyBrandNameRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"\u00A0\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void punctuationOnlyBrandNameRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"!!!\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void exactly120CodePointBrandNameAccepted() throws Exception {
+    String name = "A".repeat(120);
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + name + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.name").value(name));
+  }
+
+  @Test
+  void astralSupplementaryBrandNameWith120CodePointsAccepted() throws Exception {
+    // U+10400 DESERET CAPITAL LETTER LONG I is a letter (Lo), one code point each.
+    String name = new String(Character.toChars(0x10400)).repeat(120);
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + name + "\"}"))
+        .andExpect(status().isOk())
+        // Normalization lowercases U+10400 to U+10428 DESERET SMALL LETTER LONG I.
+        .andExpect(
+            jsonPath("$.normalizedName").value(new String(Character.toChars(0x10428)).repeat(120)));
+  }
+
+  @Test
+  void trailingGarbageAfterJsonRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Red Bull\"}junk"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+  }
+
+  @Test
+  void oversizedJsonBodyRejected() throws Exception {
+    // Build a body larger than 100_000 characters.
+    String padding = "x".repeat(100_001);
+    mockMvc
+        .perform(
+            post("/api/catalog/brands")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + padding + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+  }
+
+  @Test
+  void listBrandsWithCounts() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEdition(bobCookie, flavourId, "250ml");
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].id").value(brandId))
+        .andExpect(jsonPath("$[0].name").value("Red Bull"))
+        .andExpect(jsonPath("$[0].flavourCount").value(1))
+        .andExpect(jsonPath("$[0].editionCount").value(1));
+  }
+
+  @Test
+  void brandDetailWithFlavours() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEdition(bobCookie, flavourId, "250ml");
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(brandId))
+        .andExpect(jsonPath("$.name").value("Red Bull"))
+        .andExpect(jsonPath("$.flavours").isArray())
+        .andExpect(jsonPath("$.flavours[0].id").value(flavourId))
+        .andExpect(jsonPath("$.flavours[0].name").value("Original"))
+        .andExpect(jsonPath("$.flavours[0].editionCount").value(1));
+  }
+
+  @Test
+  void unknownBrandReturns404() throws Exception {
+    mockMvc
+        .perform(get("/api/catalog/brands/nonexistent").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("BRAND_NOT_FOUND"));
+  }
+
+  // --- Flavour tests ---
+
+  @Test
+  void memberCanCreateFlavour() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"" + brandId + "\",\"name\":\"Original\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").isNotEmpty())
+        .andExpect(jsonPath("$.brandId").value(brandId))
+        .andExpect(jsonPath("$.name").value("Original"))
+        .andExpect(jsonPath("$.normalizedName").value("original"))
+        .andExpect(jsonPath("$.source").value("OURS"))
+        .andExpect(jsonPath("$.createdBy").value(bobId));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM flavours", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void duplicateFlavourRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    createFlavour(bobCookie, brandId, "Original");
+
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"" + brandId + "\",\"name\":\"Original\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_FLAVOUR"));
+
+    // Similar name allowed.
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"" + brandId + "\",\"name\":\"Original Edition\"}"))
+        .andExpect(status().isOk());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM flavours", Integer.class);
+    assertThat(count).isEqualTo(2);
+  }
+
+  @Test
+  void normalizedDuplicateFlavourRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    createFlavour(bobCookie, brandId, "Crème");
+
+    // Lowercase accent-free variant rejected.
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"" + brandId + "\",\"name\":\"creme\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_FLAVOUR"));
+
+    // Same name allowed under a different brand.
+    String otherBrandId = createBrand(bobCookie, "Coca-Cola");
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"" + otherBrandId + "\",\"name\":\"Crème\"}"))
+        .andExpect(status().isOk());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM flavours", Integer.class);
+    assertThat(count).isEqualTo(2);
+  }
+
+  @Test
+  void flavourUnderUnknownBrandReturns404() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/flavours")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"brandId\":\"nonexistent\",\"name\":\"Original\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("BRAND_NOT_FOUND"));
+  }
+
+  @Test
+  void flavourDetailWithEditions() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(flavourId))
+        .andExpect(jsonPath("$.name").value("Original"))
+        .andExpect(jsonPath("$.brandName").value("Red Bull"))
+        .andExpect(jsonPath("$.editions").isArray())
+        .andExpect(jsonPath("$.editions[0].id").value(editionId))
+        .andExpect(jsonPath("$.editions[0].name").value("250ml"));
+  }
+
+  @Test
+  void unknownFlavourReturns404() throws Exception {
+    mockMvc
+        .perform(get("/api/catalog/flavours/nonexistent").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+  }
+
+  @Test
+  void flavourUnderDeletedBrandReturns404() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // Soft-delete the brand: its flavours must no longer be reachable.
+    jdbcTemplate.update(
+        "UPDATE brands SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        brandId);
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("BRAND_NOT_FOUND"));
+  }
+
+  // --- Edition tests ---
+
+  @Test
+  void memberCanCreateEdition() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    mockMvc
+        .perform(
+            post("/api/catalog/editions")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"250ml\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").isNotEmpty())
+        .andExpect(jsonPath("$.flavourId").value(flavourId))
+        .andExpect(jsonPath("$.name").value("250ml"))
+        .andExpect(jsonPath("$.normalizedName").value("250ml"))
+        .andExpect(jsonPath("$.source").value("OURS"))
+        .andExpect(jsonPath("$.createdBy").value(bobId));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM editions", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void duplicateEditionRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    mockMvc
+        .perform(
+            post("/api/catalog/editions")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"250ml\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_EDITION"))
+        .andExpect(jsonPath("$.error.existingEditionId").value(editionId));
+
+    // Similar name allowed.
+    mockMvc
+        .perform(
+            post("/api/catalog/editions")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"flavourId\":\"" + flavourId + "\",\"name\":\"250ml Limited Edition\"}"))
+        .andExpect(status().isOk());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM editions", Integer.class);
+    assertThat(count).isEqualTo(2);
+  }
+
+  @Test
+  void normalizedDuplicateEditionRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "Summer Edition");
+
+    // Punctuation variant rejected with the existing edition id.
+    mockMvc
+        .perform(
+            post("/api/catalog/editions")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"summer-edition!\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("DUPLICATE_EDITION"))
+        .andExpect(jsonPath("$.error.existingEditionId").value(editionId));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM editions", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void editionUnderUnknownFlavourReturns404() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/catalog/editions")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"nonexistent\",\"name\":\"250ml\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+  }
+
+  @Test
+  void unknownEditionReturns404() throws Exception {
+    mockMvc
+        .perform(get("/api/catalog/editions/nonexistent").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+  }
+
+  // --- EAN tests ---
+
+  @Test
+  void memberCanCreateEanWithFlavourTarget() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId))
+        .andExpect(jsonPath("$.editionId").doesNotExist())
+        .andExpect(jsonPath("$.existing").value(false))
+        .andExpect(jsonPath("$.source").value("OURS"))
+        .andExpect(jsonPath("$.createdBy").value(bobId))
+        .andExpect(jsonPath("$.flavour.id").value(flavourId))
+        .andExpect(jsonPath("$.flavour.name").value("Original"))
+        .andExpect(jsonPath("$.edition").doesNotExist());
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void memberCanCreateEanWithEditionTarget() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333932\",\"editionId\":\"" + editionId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333932"))
+        .andExpect(jsonPath("$.flavourId").doesNotExist())
+        .andExpect(jsonPath("$.editionId").value(editionId))
+        .andExpect(jsonPath("$.existing").value(false))
+        .andExpect(jsonPath("$.flavour").doesNotExist())
+        .andExpect(jsonPath("$.edition.id").value(editionId))
+        .andExpect(jsonPath("$.edition.name").value("250ml"))
+        .andExpect(jsonPath("$.edition.flavourName").value("Original"))
+        .andExpect(jsonPath("$.edition.brandName").value("Red Bull"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void eanLookupReturnsExistingMapping() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId))
+        .andExpect(jsonPath("$.existing").value(true))
+        .andExpect(jsonPath("$.flavour.id").value(flavourId));
+  }
+
+  @Test
+  void eanConflictReturnsExistingMapping() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId1 = createFlavour(bobCookie, brandId, "Original");
+    String flavourId2 = createFlavour(bobCookie, brandId, "Zero Sugar");
+
+    // First EAN maps to flavour1.
+    createEan(bobCookie, "4006381333931", flavourId1, null);
+
+    // Second EAN with same code but different target returns existing mapping unchanged.
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"flavourId\":\"" + flavourId2 + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId1))
+        .andExpect(jsonPath("$.existing").value(true));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void invalidEanCodeRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // Too short.
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"1234567\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Too long.
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"12345678901234\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Non-digit.
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"40063813339A1\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void eanWithBothTargetsRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"code\":\"4006381333931\",\"flavourId\":\""
+                        + flavourId
+                        + "\",\"editionId\":\""
+                        + editionId
+                        + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void eanWithNeitherTargetRejected() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+  }
+
+  @Test
+  void eanWithUnknownTargetReturns404() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"flavourId\":\"nonexistent\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333932\",\"editionId\":\"nonexistent\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+  }
+
+  @Test
+  void unknownEanReturns404() throws Exception {
+    mockMvc
+        .perform(get("/api/eans/9999999999999").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+  }
+
+  @Test
+  void eightDigitEanAccepted() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"12345678\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("12345678"));
+
+    mockMvc
+        .perform(get("/api/eans/12345678").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("12345678"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId));
+  }
+
+  @Test
+  void twelveDigitEanAccepted() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"123456789012\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("123456789012"));
+
+    mockMvc
+        .perform(get("/api/eans/123456789012").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("123456789012"))
+        .andExpect(jsonPath("$.flavourId").value(flavourId));
+  }
+
+  @Test
+  void brandsOrderedAlphabeticallyCaseInsensitive() throws Exception {
+    createBrand(bobCookie, "zebra");
+    createBrand(bobCookie, "Apple");
+    createBrand(bobCookie, "banana");
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].name").value("Apple"))
+        .andExpect(jsonPath("$[1].name").value("banana"))
+        .andExpect(jsonPath("$[2].name").value("zebra"));
+  }
+
+  @Test
+  void flavoursOrderedAlphabeticallyCaseInsensitive() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    createFlavour(bobCookie, brandId, "zebra");
+    createFlavour(bobCookie, brandId, "Apple");
+    createFlavour(bobCookie, brandId, "banana");
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.flavours[0].name").value("Apple"))
+        .andExpect(jsonPath("$.flavours[1].name").value("banana"))
+        .andExpect(jsonPath("$.flavours[2].name").value("zebra"));
+  }
+
+  @Test
+  void editionsOrderedAlphabeticallyCaseInsensitive() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEdition(bobCookie, flavourId, "zebra");
+    createEdition(bobCookie, flavourId, "Apple");
+    createEdition(bobCookie, flavourId, "banana");
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.editions[0].name").value("Apple"))
+        .andExpect(jsonPath("$.editions[1].name").value("banana"))
+        .andExpect(jsonPath("$.editions[2].name").value("zebra"));
+  }
+
+  // --- Helpers ---
+
+  private String createBrand(Cookie cookie, String name) throws Exception {
+    var result =
+        mockMvc
+            .perform(
+                post("/api/catalog/brands")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"" + name + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    String json = result.getResponse().getContentAsString();
+    return extractId(json);
+  }
+
+  private String createFlavour(Cookie cookie, String brandId, String name) throws Exception {
+    var result =
+        mockMvc
+            .perform(
+                post("/api/catalog/flavours")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"brandId\":\"" + brandId + "\",\"name\":\"" + name + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    String json = result.getResponse().getContentAsString();
+    return extractId(json);
+  }
+
+  private String createEdition(Cookie cookie, String flavourId, String name) throws Exception {
+    var result =
+        mockMvc
+            .perform(
+                post("/api/catalog/editions")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"" + name + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    String json = result.getResponse().getContentAsString();
+    return extractId(json);
+  }
+
+  private void createEan(Cookie cookie, String code, String flavourId, String editionId)
+      throws Exception {
+    String body = "{\"code\":\"" + code + "\"";
+    if (flavourId != null) {
+      body += ",\"flavourId\":\"" + flavourId + "\"";
+    }
+    if (editionId != null) {
+      body += ",\"editionId\":\"" + editionId + "\"";
+    }
+    body += "}";
+
+    mockMvc
+        .perform(
+            post("/api/eans").cookie(cookie).contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isOk());
+  }
+
+  private String extractId(String json) {
+    // Simple extraction of "id":"..." from JSON response.
+    int start = json.indexOf("\"id\":\"") + 6;
+    int end = json.indexOf("\"", start);
+    return json.substring(start, end);
+  }
+
+  private static Path createTempFile() {
+    try {
+      return Files.createTempFile("scanister-catalog-db-", ".db");
+    } catch (IOException e) {
+      throw new IllegalStateException("Cannot create temp database file", e);
+    }
+  }
+}

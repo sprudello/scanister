@@ -1,0 +1,583 @@
+package ch.sprudello.scanister.catalog;
+
+import ch.sprudello.scanister.auth.ApiException;
+import ch.sprudello.scanister.auth.Timestamps;
+import ch.sprudello.scanister.collection.FindRepository;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Service for catalogue operations: brands, flavours, editions, EANs. */
+@Service
+public class CatalogService {
+
+  private final BrandRepository brandRepository;
+  private final FlavourRepository flavourRepository;
+  private final EditionRepository editionRepository;
+  private final EanRepository eanRepository;
+  private final FindRepository findRepository;
+  private final JdbcTemplate jdbcTemplate;
+  private final Clock clock;
+
+  public CatalogService(
+      BrandRepository brandRepository,
+      FlavourRepository flavourRepository,
+      EditionRepository editionRepository,
+      EanRepository eanRepository,
+      FindRepository findRepository,
+      JdbcTemplate jdbcTemplate,
+      Clock clock) {
+    this.brandRepository = brandRepository;
+    this.flavourRepository = flavourRepository;
+    this.editionRepository = editionRepository;
+    this.eanRepository = eanRepository;
+    this.findRepository = findRepository;
+    this.jdbcTemplate = jdbcTemplate;
+    this.clock = clock;
+  }
+
+  /** Validates a name: stripped, non-empty, ≤120 code points, contains letters or digits. */
+  public static String validateName(String raw) {
+    if (raw == null || raw.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Name must not be empty");
+    }
+    String trimmed = raw.strip();
+    if (trimmed.codePointCount(0, trimmed.length()) > 120) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Name must be at most 120 characters");
+    }
+    String normalized = NameNormalizer.normalize(trimmed);
+    if (normalized.isEmpty()) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Name must contain letters or digits");
+    }
+    return trimmed;
+  }
+
+  /** Validates source: optional, defaults to OURS, allowed OURS or OPEN_FOOD_FACTS. */
+  public static String validateSource(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return "OURS";
+    }
+    if (!"OURS".equals(raw) && !"OPEN_FOOD_FACTS".equals(raw)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Invalid source; must be OURS or OPEN_FOOD_FACTS");
+    }
+    return raw;
+  }
+
+  /** Validates EAN code: digits only, length 8, 12, or 13. Returns trimmed code or throws 400. */
+  public static String validateEanCode(String raw) {
+    if (raw == null || raw.isBlank()) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "EAN code must not be empty");
+    }
+    String trimmed = raw.trim();
+    if (!trimmed.matches("^(\\d{8}|\\d{12}|\\d{13})$")) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "EAN code must be 8, 12, or 13 digits");
+    }
+    return trimmed;
+  }
+
+  @Transactional
+  public Map<String, Object> createBrand(String name, String source, String createdBy) {
+    String trimmedName = validateName(name);
+    String validatedSource = validateSource(source);
+    String normalizedName = NameNormalizer.normalize(trimmedName);
+    Instant now = clock.instant();
+
+    Optional<BrandRepository.BrandRecord> existing =
+        brandRepository.findByNormalizedName(normalizedName);
+    if (existing.isPresent()) {
+      throw new ApiException(
+          HttpStatus.CONFLICT, "DUPLICATE_BRAND", "Brand with this name already exists");
+    }
+
+    try {
+      String id =
+          brandRepository.insert(trimmedName, normalizedName, validatedSource, createdBy, now);
+      BrandRepository.BrandRecord brand = brandRepository.findById(id).orElseThrow();
+      return brandMap(brand);
+    } catch (DataIntegrityViolationException e) {
+      throw new ApiException(
+          HttpStatus.CONFLICT, "DUPLICATE_BRAND", "Brand with this name already exists");
+    }
+  }
+
+  public List<Map<String, Object>> listBrands(String userId) {
+    List<BrandRepository.BrandRecord> brands = brandRepository.findAllActive();
+    Map<String, BrandRepository.BrandStats> statsById =
+        brandRepository.statsForActiveBrands(userId);
+    return brands.stream()
+        .map(brand -> {
+          Map<String, Object> map = brandMap(brand);
+          BrandRepository.BrandStats stats = statsById.get(brand.id());
+          map.put("flavourCount", stats != null ? stats.flavourCount() : 0);
+          map.put("editionCount", stats != null ? stats.editionCount() : 0);
+          map.put("ownedEditionCount", stats != null ? stats.ownedEditionCount() : 0);
+          return map;
+        })
+        .toList();
+  }
+
+  public Map<String, Object> getBrandDetail(String id, String userId) {
+    BrandRepository.BrandRecord brand =
+        brandRepository
+            .findById(id)
+            .filter(b -> b.deletedAt() == null)
+            .orElseThrow(
+                () -> new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found"));
+
+    Map<String, Object> map = brandMap(brand);
+    map.put("ownedEditionCount", brandRepository.countOwnedEditions(id, userId));
+    List<FlavourRepository.FlavourRecord> flavours = flavourRepository.findByBrandIdActive(id);
+    Map<String, FlavourRepository.FlavourStats> statsByFlavourId =
+        flavourRepository.statsByBrand(id, userId);
+    List<Map<String, Object>> flavourMaps =
+        flavours.stream()
+            .map(f -> {
+              Map<String, Object> fm = flavourMap(f);
+              FlavourRepository.FlavourStats stats = statsByFlavourId.get(f.id());
+              fm.put("editionCount", stats != null ? stats.editionCount() : 0);
+              fm.put("ownedEditionCount", stats != null ? stats.ownedEditionCount() : 0);
+              return fm;
+            })
+            .toList();
+    map.put("flavours", flavourMaps);
+    return map;
+  }
+
+  @Transactional
+  public Map<String, Object> createFlavour(
+      String brandId, String name, String source, String createdBy) {
+    String trimmedName = validateName(name);
+    String validatedSource = validateSource(source);
+
+    BrandRepository.BrandRecord brand =
+        brandRepository
+            .findById(brandId)
+            .orElseThrow(
+                () -> new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found"));
+
+    String normalizedName = NameNormalizer.normalize(trimmedName);
+    Instant now = clock.instant();
+
+    Optional<FlavourRepository.FlavourRecord> existing =
+        flavourRepository.findByBrandAndNormalizedName(brandId, normalizedName);
+    if (existing.isPresent()) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "DUPLICATE_FLAVOUR",
+          "Flavour with this name already exists under this brand");
+    }
+
+    try {
+      String id =
+          flavourRepository.insert(
+              brandId, trimmedName, normalizedName, validatedSource, createdBy, now);
+      FlavourRepository.FlavourRecord flavour = flavourRepository.findById(id).orElseThrow();
+      return flavourMap(flavour);
+    } catch (DataIntegrityViolationException e) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "DUPLICATE_FLAVOUR",
+          "Flavour with this name already exists under this brand");
+    }
+  }
+
+  public Map<String, Object> getFlavourDetail(String id, String userId) {
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository
+            .findById(id)
+            .filter(f -> f.deletedAt() == null)
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+
+    BrandRepository.BrandRecord brand =
+        brandRepository
+            .findById(flavour.brandId())
+            .filter(b -> b.deletedAt() == null)
+            .orElseThrow(
+                () -> new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found"));
+
+    Map<String, Object> map = flavourMap(flavour);
+    map.put("brandName", brand.name());
+    map.put("ownedEditionCount", flavourRepository.countOwnedEditions(id, userId));
+
+    List<EditionRepository.EditionRecord> editions = editionRepository.findByFlavourIdActive(id);
+    Set<String> ownedIds = editionRepository.findEditionIdsOwnedByUserInFlavour(id, userId);
+    // Batched find info and owner counts (no per-edition queries).
+    List<String> editionIds = editions.stream().map(EditionRepository.EditionRecord::id).toList();
+    Map<String, FindRepository.EditionFindInfo> infosById =
+        findRepository.findEditionInfoByEditionIds(editionIds);
+    Map<String, Integer> ownerCountsById = findRepository.countActiveOwnersByEditionIds(editionIds);
+    List<Map<String, Object>> editionMaps =
+        editions.stream()
+            .map(e ->
+                editionSummaryWithFindInfo(
+                    e,
+                    ownedIds.contains(e.id()),
+                    infosById.get(e.id()),
+                    ownerCountsById.getOrDefault(e.id(), 0)))
+            .toList();
+    map.put("editions", editionMaps);
+    return map;
+  }
+
+  /** Edition summary extended with find info (title photo, discoverer, owner count). */
+  private Map<String, Object> editionSummaryWithFindInfo(
+      EditionRepository.EditionRecord edition, boolean owned) {
+    FindRepository.EditionFindInfo info = findRepository.findEditionInfo(edition.id()).orElse(null);
+    int ownerCount = findRepository.countActiveOwners(edition.id());
+    return editionSummaryWithFindInfo(edition, owned, info, ownerCount);
+  }
+
+  /** Edition summary extended with pre-fetched find info and owner count (batched callers). */
+  private Map<String, Object> editionSummaryWithFindInfo(
+      EditionRepository.EditionRecord edition,
+      boolean owned,
+      FindRepository.EditionFindInfo info,
+      int ownerCount) {
+    Map<String, Object> map = editionSummaryMap(edition);
+    String titlePhotoId = info != null ? info.titlePhotoId() : null;
+    String discovererId = info != null ? info.discovererUserId() : null;
+    String discovererName = info != null ? info.discovererName() : null;
+    map.put("titlePhotoId", titlePhotoId);
+    map.put("discovererId", discovererId);
+    map.put("discovererName", discovererName);
+    map.put("discovered", discovererId != null);
+    map.put("ownerCount", ownerCount);
+    map.put("owned", owned);
+    return map;
+  }
+
+  @Transactional
+  public Map<String, Object> createEdition(
+      String flavourId, String name, String source, String createdBy) {
+    String trimmedName = validateName(name);
+    String validatedSource = validateSource(source);
+
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository
+            .findById(flavourId)
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+
+    String normalizedName = NameNormalizer.normalize(trimmedName);
+    Instant now = clock.instant();
+
+    Optional<EditionRepository.EditionRecord> existing =
+        editionRepository.findByFlavourAndNormalizedName(flavourId, normalizedName);
+    if (existing.isPresent()) {
+      Map<String, Object> details = new LinkedHashMap<>();
+      details.put("existingEditionId", existing.get().id());
+      throw ApiException.withDetails(
+          HttpStatus.CONFLICT,
+          "DUPLICATE_EDITION",
+          "Edition with this name already exists under this flavour",
+          details);
+    }
+
+    try {
+      String id =
+          editionRepository.insert(
+              flavourId, trimmedName, normalizedName, validatedSource, createdBy, now);
+      EditionRepository.EditionRecord edition = editionRepository.findById(id).orElseThrow();
+      return editionSummaryMap(edition);
+    } catch (DataIntegrityViolationException e) {
+      // Race condition: another request inserted the same normalized name. Requery for details.
+      Optional<EditionRepository.EditionRecord> raced =
+          editionRepository.findByFlavourAndNormalizedName(flavourId, normalizedName);
+      if (raced.isPresent()) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("existingEditionId", raced.get().id());
+        throw ApiException.withDetails(
+            HttpStatus.CONFLICT,
+            "DUPLICATE_EDITION",
+            "Edition with this name already exists under this flavour",
+            details);
+      }
+      // Not a duplicate after all (e.g. FK violation): rethrow the original error.
+      throw e;
+    }
+  }
+
+  public Map<String, Object> getEdition(String id, String currentUserId) {
+    EditionRepository.EditionRecord edition =
+        editionRepository
+            .findById(id)
+            .filter(e -> e.deletedAt() == null)
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository
+            .findById(edition.flavourId())
+            .filter(f -> f.deletedAt() == null)
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+
+    BrandRepository.BrandRecord brand =
+        brandRepository
+            .findById(flavour.brandId())
+            .filter(b -> b.deletedAt() == null)
+            .orElseThrow(
+                () -> new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found"));
+
+    Map<String, Object> map = editionSummaryMap(edition);
+    map.put("flavourName", flavour.name());
+    map.put("brandId", brand.id());
+    map.put("brandName", brand.name());
+    map.put("mergedIntoId", edition.mergedIntoId());
+    map.put(
+        "deletedAt", edition.deletedAt() != null ? Timestamps.format(edition.deletedAt()) : null);
+
+    // Finds / discoverer / title photo (E1-S7).
+    FindRepository.EditionFindInfo info = findRepository.findEditionInfo(id).orElse(null);
+    String titlePhotoId = info != null ? info.titlePhotoId() : null;
+    String discovererId = info != null ? info.discovererUserId() : null;
+    String discovererName = info != null ? info.discovererName() : null;
+    map.put("titlePhotoId", titlePhotoId);
+    map.put("discovererId", discovererId);
+    map.put("discovererName", discovererName);
+    map.put("discovered", discovererId != null);
+
+    List<FindRepository.OwnerRow> ownerRows = findRepository.findActiveOwners(id);
+    map.put("ownerCount", ownerRows.size());
+
+    List<Map<String, Object>> owners = new java.util.ArrayList<>();
+    for (FindRepository.OwnerRow owner : ownerRows) {
+      Map<String, Object> ownerMap = new LinkedHashMap<>();
+      ownerMap.put("userId", owner.userId());
+      ownerMap.put("displayName", owner.displayName());
+      ownerMap.put("isDiscoverer", owner.isDiscoverer());
+      owners.add(ownerMap);
+    }
+    // Order: discoverer first, then display_name COLLATE NOCASE, id.
+    owners.sort((a, b) -> {
+      boolean aDisc = (Boolean) a.get("isDiscoverer");
+      boolean bDisc = (Boolean) b.get("isDiscoverer");
+      if (aDisc != bDisc) return aDisc ? -1 : 1;
+      String aName = (String) a.get("displayName");
+      String bName = (String) b.get("displayName");
+      int cmp = (aName == null ? "" : aName).compareToIgnoreCase(bName == null ? "" : bName);
+      if (cmp != 0) return cmp;
+      return ((String) a.get("userId")).compareTo((String) b.get("userId"));
+    });
+    map.put("owners", owners);
+
+    List<FindRepository.PlaceRow> placeRows = findRepository.findPlacesByEditionId(id);
+    List<Map<String, Object>> places = new java.util.ArrayList<>();
+    for (FindRepository.PlaceRow row : placeRows) {
+      Map<String, Object> place = new LinkedHashMap<>();
+      place.put("userId", row.userId());
+      place.put("displayName", row.displayName());
+      place.put("placeText", row.placeText());
+      place.put("placeCountry", row.placeCountry());
+      place.put("foundAt", Timestamps.format(row.foundAt()));
+      places.add(place);
+    }
+    map.put("places", places);
+
+    // Current user's find (myFind) or null.
+    Map<String, Object> myFind = null;
+    if (currentUserId != null) {
+      Optional<FindRepository.FindRecord> myFindOpt =
+          findRepository.findByEditionAndUser(id, currentUserId);
+      if (myFindOpt.isPresent()) {
+        FindRepository.FindRecord f = myFindOpt.get();
+        String discovererFindId = info != null ? info.discovererFindId() : null;
+        boolean isDiscoverer = f.id().equals(discovererFindId);
+        myFind = new LinkedHashMap<>();
+        myFind.put("id", f.id());
+        myFind.put("editionId", f.editionId());
+        myFind.put("userId", f.userId());
+        myFind.put("displayName", findRepository.findDisplayName(f.userId()));
+        myFind.put("photoId", f.photoId());
+        myFind.put(
+            "clientFoundAt",
+            f.clientFoundAt() != null ? Timestamps.format(f.clientFoundAt()) : null);
+        myFind.put("effectiveFoundAt", Timestamps.format(f.effectiveFoundAt()));
+        myFind.put("receivedAt", Timestamps.format(f.receivedAt()));
+        myFind.put("placeText", f.placeText());
+        myFind.put("placeCountry", f.placeCountry());
+        myFind.put("discoveryBonus", f.discoveryBonus());
+        myFind.put("isDiscoverer", isDiscoverer);
+        myFind.put("createdAt", Timestamps.format(f.createdAt()));
+      }
+    }
+    map.put("myFind", myFind);
+
+    return map;
+  }
+
+  @Transactional
+  public Map<String, Object> createEan(
+      String code, String flavourId, String editionId, String source, String createdBy) {
+    String validatedCode = validateEanCode(code);
+    String validatedSource = validateSource(source);
+
+    // Validate target shape first: exactly one of flavourId or editionId must be present.
+    boolean hasFlavour = flavourId != null && !flavourId.isBlank();
+    boolean hasEdition = editionId != null && !editionId.isBlank();
+    if (hasFlavour == hasEdition) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Exactly one of flavourId or editionId must be provided");
+    }
+
+    Instant now = clock.instant();
+
+    // Check for an existing EAN before validating target rows: a conflict never 404s.
+    Optional<EanRepository.EanRecord> existing = eanRepository.findByCode(validatedCode);
+    if (existing.isPresent()) {
+      return eanLookupMap(existing.get(), true);
+    }
+
+    // Validate that the target exists.
+    if (hasFlavour) {
+      flavourRepository
+          .findById(flavourId)
+          .orElseThrow(() ->
+              new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+    } else {
+      editionRepository
+          .findById(editionId)
+          .orElseThrow(() ->
+              new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+    }
+
+    try {
+      eanRepository.insert(
+          validatedCode,
+          hasFlavour ? flavourId : null,
+          hasEdition ? editionId : null,
+          validatedSource,
+          createdBy,
+          now);
+      EanRepository.EanRecord ean = eanRepository.findByCode(validatedCode).orElseThrow();
+      return eanLookupMap(ean, false);
+    } catch (DataIntegrityViolationException e) {
+      // Race condition: another request inserted the same EAN. Return the existing one.
+      Optional<EanRepository.EanRecord> raced = eanRepository.findByCode(validatedCode);
+      if (raced.isPresent()) {
+        return eanLookupMap(raced.get(), true);
+      }
+      // Not a duplicate code after all (e.g. FK violation): rethrow the original error.
+      throw e;
+    }
+  }
+
+  public Map<String, Object> lookupEan(String code) {
+    String validatedCode = validateEanCode(code);
+    EanRepository.EanRecord ean =
+        eanRepository
+            .findByCode(validatedCode)
+            .orElseThrow(
+                () -> new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found"));
+
+    return eanLookupMap(ean, true);
+  }
+
+  private Map<String, Object> brandMap(BrandRepository.BrandRecord brand) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("id", brand.id());
+    map.put("name", brand.name());
+    map.put("normalizedName", brand.normalizedName());
+    map.put("source", brand.source());
+    map.put("createdBy", brand.createdBy());
+    map.put("createdAt", Timestamps.format(brand.createdAt()));
+    map.put("updatedAt", Timestamps.format(brand.updatedAt()));
+    return map;
+  }
+
+  private Map<String, Object> flavourMap(FlavourRepository.FlavourRecord flavour) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("id", flavour.id());
+    map.put("brandId", flavour.brandId());
+    map.put("name", flavour.name());
+    map.put("normalizedName", flavour.normalizedName());
+    map.put("source", flavour.source());
+    map.put("createdBy", flavour.createdBy());
+    map.put("createdAt", Timestamps.format(flavour.createdAt()));
+    map.put("updatedAt", Timestamps.format(flavour.updatedAt()));
+    return map;
+  }
+
+  private Map<String, Object> editionSummaryMap(EditionRepository.EditionRecord edition) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("id", edition.id());
+    map.put("flavourId", edition.flavourId());
+    map.put("name", edition.name());
+    map.put("normalizedName", edition.normalizedName());
+    map.put("source", edition.source());
+    map.put("createdBy", edition.createdBy());
+    map.put("createdAt", Timestamps.format(edition.createdAt()));
+    map.put("updatedAt", Timestamps.format(edition.updatedAt()));
+    return map;
+  }
+
+  private Map<String, Object> eanLookupMap(EanRepository.EanRecord ean, boolean existing) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("code", ean.code());
+    map.put("flavourId", ean.flavourId());
+    map.put("editionId", ean.editionId());
+    map.put("source", ean.source());
+    map.put("createdBy", ean.createdBy());
+    map.put("createdAt", Timestamps.format(ean.createdAt()));
+    map.put("existing", existing);
+
+    // Nested flavour summary if present.
+    if (ean.flavourId() != null) {
+      FlavourRepository.FlavourRecord flavour =
+          flavourRepository.findById(ean.flavourId()).orElseThrow();
+      BrandRepository.BrandRecord brand = brandRepository.findById(flavour.brandId()).orElseThrow();
+
+      Map<String, Object> flavourSummary = new LinkedHashMap<>();
+      flavourSummary.put("id", flavour.id());
+      flavourSummary.put("brandId", brand.id());
+      flavourSummary.put("brandName", brand.name());
+      flavourSummary.put("name", flavour.name());
+      flavourSummary.put("normalizedName", flavour.normalizedName());
+      map.put("flavour", flavourSummary);
+    } else {
+      map.put("flavour", null);
+    }
+
+    // Nested edition summary if present.
+    if (ean.editionId() != null) {
+      EditionRepository.EditionRecord edition =
+          editionRepository.findById(ean.editionId()).orElseThrow();
+      FlavourRepository.FlavourRecord flavour =
+          flavourRepository.findById(edition.flavourId()).orElseThrow();
+      BrandRepository.BrandRecord brand = brandRepository.findById(flavour.brandId()).orElseThrow();
+
+      Map<String, Object> editionSummary = new LinkedHashMap<>();
+      editionSummary.put("id", edition.id());
+      editionSummary.put("flavourId", flavour.id());
+      editionSummary.put("brandId", brand.id());
+      editionSummary.put("brandName", brand.name());
+      editionSummary.put("flavourName", flavour.name());
+      editionSummary.put("name", edition.name());
+      editionSummary.put("normalizedName", edition.normalizedName());
+      map.put("edition", editionSummary);
+    } else {
+      map.put("edition", null);
+    }
+
+    return map;
+  }
+}

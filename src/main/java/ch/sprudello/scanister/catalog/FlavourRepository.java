@@ -1,0 +1,151 @@
+package ch.sprudello.scanister.catalog;
+
+import ch.sprudello.scanister.auth.Timestamps;
+import java.sql.ResultSet;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class FlavourRepository {
+
+  private final JdbcTemplate jdbcTemplate;
+
+  public FlavourRepository(JdbcTemplate jdbcTemplate) {
+    this.jdbcTemplate = jdbcTemplate;
+  }
+
+  public record FlavourRecord(
+      String id,
+      String brandId,
+      String name,
+      String normalizedName,
+      String source,
+      String createdBy,
+      Instant deletedAt,
+      String deletedBy,
+      Instant createdAt,
+      Instant updatedAt) {}
+
+  private static final RowMapper<FlavourRecord> ROW_MAPPER =
+      (ResultSet rs, int rowNum) ->
+          new FlavourRecord(
+              rs.getString("id"),
+              rs.getString("brand_id"),
+              rs.getString("name"),
+              rs.getString("normalized_name"),
+              rs.getString("source"),
+              rs.getString("created_by"),
+              parseNullableInstant(rs.getString("deleted_at")),
+              rs.getString("deleted_by"),
+              Timestamps.parse(rs.getString("created_at")),
+              Timestamps.parse(rs.getString("updated_at")));
+
+  private static Instant parseNullableInstant(String value) {
+    return value == null ? null : Timestamps.parse(value);
+  }
+
+  public Optional<FlavourRecord> findById(String id) {
+    List<FlavourRecord> results =
+        jdbcTemplate.query("SELECT * FROM flavours WHERE id = ?", ROW_MAPPER, id);
+    return results.stream().findFirst();
+  }
+
+  public List<FlavourRecord> findByBrandIdActive(String brandId) {
+    return jdbcTemplate.query(
+        "SELECT * FROM flavours WHERE brand_id = ? AND deleted_at IS NULL ORDER BY name COLLATE NOCASE, id",
+        ROW_MAPPER,
+        brandId);
+  }
+
+  public Optional<FlavourRecord> findByBrandAndNormalizedName(
+      String brandId, String normalizedName) {
+    List<FlavourRecord> results =
+        jdbcTemplate.query(
+            "SELECT * FROM flavours WHERE brand_id = ? AND normalized_name = ? AND deleted_at IS NULL",
+            ROW_MAPPER,
+            brandId,
+            normalizedName);
+    return results.stream().findFirst();
+  }
+
+  public String insert(
+      String brandId,
+      String name,
+      String normalizedName,
+      String source,
+      String createdBy,
+      Instant now) {
+    String id = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO flavours (id, brand_id, name, normalized_name, source, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id,
+        brandId,
+        name,
+        normalizedName,
+        source,
+        createdBy,
+        Timestamps.format(now),
+        Timestamps.format(now));
+    return id;
+  }
+
+  public int countActiveEditions(String flavourId) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM editions WHERE flavour_id = ? AND deleted_at IS NULL AND merged_into_id IS NULL",
+            Integer.class,
+            flavourId);
+    return count != null ? count : 0;
+  }
+
+  /** Distinct active editions of the flavour owned by an active user (finds of that user). */
+  public int countOwnedEditions(String flavourId, String userId) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(DISTINCT e.id) FROM editions e WHERE e.flavour_id = ? AND e.deleted_at IS NULL AND e.merged_into_id IS NULL AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON fi.user_id = u.id WHERE fi.edition_id = e.id AND fi.user_id = ? AND u.disabled_at IS NULL AND u.deleted_at IS NULL)",
+            Integer.class,
+            flavourId,
+            userId);
+    return count != null ? count : 0;
+  }
+
+  /** Aggregated counts per flavour of a brand (single query, no N+1). */
+  public record FlavourStats(int editionCount, int ownedEditionCount) {}
+
+  /**
+   * Counts for all active flavours of a brand in ONE query: active editions (not deleted, not
+   * merged) and distinct active editions owned by an active user's finds. Same semantics as {@link
+   * #countActiveEditions} and {@link #countOwnedEditions}.
+   */
+  public Map<String, FlavourStats> statsByBrand(String brandId, String userId) {
+    List<Map<String, Object>> rows =
+        jdbcTemplate.queryForList(
+            "SELECT f.id AS id,"
+                + " (SELECT COUNT(*) FROM editions e WHERE e.flavour_id = f.id"
+                + " AND e.deleted_at IS NULL AND e.merged_into_id IS NULL) AS edition_count,"
+                + " (SELECT COUNT(DISTINCT e.id) FROM editions e WHERE e.flavour_id = f.id"
+                + " AND e.deleted_at IS NULL AND e.merged_into_id IS NULL"
+                + " AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON fi.user_id = u.id"
+                + " WHERE fi.edition_id = e.id AND fi.user_id = ?"
+                + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL)) AS owned_edition_count"
+                + " FROM flavours f WHERE f.brand_id = ? AND f.deleted_at IS NULL",
+            userId,
+            brandId);
+    Map<String, FlavourStats> stats = new LinkedHashMap<>();
+    for (Map<String, Object> row : rows) {
+      stats.put(
+          (String) row.get("id"),
+          new FlavourStats(
+              ((Number) row.get("edition_count")).intValue(),
+              ((Number) row.get("owned_edition_count")).intValue()));
+    }
+    return stats;
+  }
+}
