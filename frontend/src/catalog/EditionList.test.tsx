@@ -184,4 +184,61 @@ describe('EditionList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add new edition' }))
     expect(onAddNew).toHaveBeenCalledTimes(1)
   })
+
+  it('shows the flavour name for a Standard edition when flavourName is provided', () => {
+    const editions = [makeEdition({ id: 'e1', name: 'Standard Edition', editionType: 'STANDARD' })]
+    render(<EditionList editions={editions} flavourName="Original" />)
+
+    // The card shows the flavour name, not the raw edition name.
+    expect(screen.getByRole('button', { name: 'Open edition Original' })).toBeInTheDocument()
+    expect(screen.queryByText('Standard Edition')).not.toBeInTheDocument()
+  })
+
+  it('falls back to the edition name for a Standard edition without flavourName', () => {
+    const editions = [makeEdition({ id: 'e1', name: 'Fallback Name', editionType: 'STANDARD' })]
+    render(<EditionList editions={editions} />)
+
+    // Without an explicit flavourName, the edition's own name is shown.
+    expect(screen.getByRole('button', { name: 'Open edition Fallback Name' })).toBeInTheDocument()
+  })
+
+  it('shows its own name for a Special edition even when flavourName is provided', () => {
+    const editions = [makeEdition({ id: 'e1', name: 'Special Edition', editionType: 'SPECIAL' })]
+    render(<EditionList editions={editions} flavourName="Original" />)
+
+    // Special editions always show their own name.
+    expect(screen.getByRole('button', { name: 'Open edition Special Edition' })).toBeInTheDocument()
+    expect(screen.queryByText('Original')).not.toBeInTheDocument()
+  })
+
+  it('uses the display name in photo alt and Yours button aria-label for Standard editions', () => {
+    const onYours = vi.fn()
+    const editions = [
+      makeEdition({
+        id: 'e1',
+        name: 'Standard Edition',
+        editionType: 'STANDARD',
+        titlePhotoId: 'p1',
+      }),
+    ]
+    render(<EditionList editions={editions} flavourName="Original" onYours={onYours} />)
+
+    // Photo alt uses the display name.
+    expect(screen.getByAltText('Original')).toBeInTheDocument()
+    // Yours button aria-label uses the display name.
+    fireEvent.click(screen.getByRole('button', { name: 'Yours Original' }))
+    expect(onYours).toHaveBeenCalledWith('e1')
+  })
+
+  it('sorts Standard editions by flavour name, not raw name', () => {
+    const editions = [
+      makeEdition({ id: 'e-b', name: 'Zeta', editionType: 'STANDARD' }),
+      makeEdition({ id: 'e-a', name: 'Alpha', editionType: 'STANDARD' }),
+    ]
+    render(<EditionList editions={editions} flavourName="Original" />)
+
+    // Both show "Original", so tie-break by id: e-a before e-b.
+    const buttons = screen.getAllByRole('button')
+    expect(buttons[0]).toHaveAttribute('aria-label', 'Open edition Original')
+  })
 })

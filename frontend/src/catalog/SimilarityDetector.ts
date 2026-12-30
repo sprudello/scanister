@@ -52,6 +52,14 @@ export interface DetectFlavourOptions extends SimilarityOptions {
   brandId?: string
 }
 
+export interface DetectEditionOptions extends SimilarityOptions {
+  /**
+   * When provided, only editions of this flavour are considered (E11-S3).
+   * Editions never warn across flavours or brands.
+   */
+  flavourId?: string
+}
+
 export interface DetectedBrand {
   id: string
   name: string
@@ -412,19 +420,30 @@ export async function detectSimilarFlavours(
 
 /**
  * Detect similar editions from the catalogue store. Returns [] if normalized input
- * is empty. Filters excludeId before finding matches, maps StoredEdition to
- * DetectedEdition. Sort: exact desc, score desc, photo present first (titlePhotoId ? 1 : 0)
- * desc, then normalized name asc, then raw name/id as fallback. Default limit 8.
+ * is empty. When `options.flavourId` is provided, only editions of that flavour are
+ * compared (editions never warn across flavours or brands). Standard editions are
+ * always excluded: they are the default edition of a flavour and never produce a
+ * generic duplicate/similar warning (E11-S3). Filters excludeId before finding
+ * matches, maps StoredEdition to DetectedEdition. Sort: exact desc, score desc,
+ * photo present first (titlePhotoId ? 1 : 0) desc, then normalized name asc, then
+ * raw name/id as fallback. Default limit 8.
  */
 export async function detectSimilarEditions(
   input: string,
-  options?: SimilarityOptions,
+  options?: DetectEditionOptions,
 ): Promise<DetectedEdition[]> {
   const normalizedInput = normalizeForSimilarity(input)
   if (normalizedInput === '') return []
 
   const store = options?.store ?? (await getCatalogueStore())
   let editions = await store.listEditions()
+
+  // Standard editions never produce a generic duplicate/similar warning.
+  editions = editions.filter((e) => e.editionType !== 'STANDARD')
+
+  if (options?.flavourId !== undefined) {
+    editions = editions.filter((e) => e.flavourId === options.flavourId)
+  }
 
   if (options?.excludeId !== undefined) {
     editions = editions.filter((e) => e.id !== options.excludeId)
@@ -511,7 +530,12 @@ export async function hasExactLocalDuplicate(
 
   // scope.kind === 'edition'
   const editions = await store.listEditions()
-  return editions
-    .filter((e) => e.flavourId === scope.flavourId)
-    .some((e) => normalizeForSimilarity(e.name) === normalizedInput)
+  return (
+    editions
+      .filter((e) => e.flavourId === scope.flavourId)
+      // Standard editions are excluded: reserving the name "Standard" is handled by
+      // the create-edition flow's reserved-name rule, not an exact-duplicate warning.
+      .filter((e) => e.editionType !== 'STANDARD')
+      .some((e) => normalizeForSimilarity(e.name) === normalizedInput)
+  )
 }

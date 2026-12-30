@@ -465,6 +465,90 @@ describe('MyCollection', () => {
     expect(router.navigate).toHaveBeenCalledWith('/editions/e1')
   })
 
+  it('displays a STANDARD item with its flavour name everywhere', async () => {
+    const standardItem: CollectionItem = {
+      ...mockItem1,
+      editionName: 'Standard',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+    }
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([standardItem])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open Original' })).toBeInTheDocument()
+    })
+
+    // Visible edition name is the flavour name, not the raw 'Standard'.
+    expect(screen.getByText('Original')).toBeInTheDocument()
+    // The card's accessible name uses the display name.
+    const card = screen.getByRole('button', { name: 'Open Original' })
+    expect(card).toHaveAccessibleName('Open Original')
+    // Photo alt uses the display name.
+    expect(screen.getByAltText('Original')).toBeInTheDocument()
+    // Brand/flavour subtitle unchanged.
+    expect(screen.getByText('Red Bull · Original')).toBeInTheDocument()
+  })
+
+  it('displays a SPECIAL item with its own name', async () => {
+    const specialItem: CollectionItem = {
+      ...mockItem1,
+      editionName: 'Summer Edition',
+      editionType: 'SPECIAL',
+      flavourName: 'Original',
+    }
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([specialItem])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open Summer Edition' })).toBeInTheDocument()
+    })
+
+    // The SPECIAL edition keeps its own name everywhere.
+    expect(screen.getByText('Summer Edition')).toBeInTheDocument()
+    expect(screen.getByAltText('Summer Edition')).toBeInTheDocument()
+    const card = screen.getByRole('button', { name: 'Open Summer Edition' })
+    expect(card).toHaveAccessibleName('Open Summer Edition')
+  })
+
+  it('falls back to the own name when editionType is missing (legacy data)', async () => {
+    const legacyItem: CollectionItem = {
+      ...mockItem1,
+      editionName: '330ml',
+      flavourName: 'Original',
+      // No editionType field at all.
+    }
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([legacyItem])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open 330ml' })).toBeInTheDocument()
+    })
+
+    // Missing editionType is treated as SPECIAL: own name is shown, not the flavour.
+    expect(screen.getByText('330ml')).toBeInTheDocument()
+    expect(screen.getByAltText('330ml')).toBeInTheDocument()
+  })
+
+  it('displays a deleted STANDARD item with its flavour name', async () => {
+    const deletedStandardItem: CollectionItem = {
+      ...mockItem1,
+      editionName: 'Standard',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+      deleted: true,
+    }
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([deletedStandardItem])
+    render(<MyCollection />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Edition removed')).toBeInTheDocument()
+    })
+
+    // The deleted card shows the display name too.
+    expect(screen.getByText('Original')).toBeInTheDocument()
+  })
+
   it('refreshes silently on CATALOGUE_UPDATED_EVENT', async () => {
     vi.mocked(collectionApi.getMyCollection).mockResolvedValue([mockItem2])
     render(<MyCollection />)

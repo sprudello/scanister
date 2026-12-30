@@ -29,3 +29,4 @@ every ADR has exactly one row in the index below.
 | ADR-014 | Account deletion keeps discoveries as former member | accounts | Accepted | [ADR-014](adr/ADR-014-account-deletion-keeps-discoveries-as-former-member.md) |
 | ADR-015 | Group time zone for Wrapped year boundaries | wrapped, config | Accepted | [ADR-015](adr/ADR-015-group-time-zone-for-wrapped-year-boundaries.md) |
 | ADR-016 | Opt-in Open Food Facts contributions through the server | food-data | Accepted | [ADR-016](adr/ADR-016-opt-in-open-food-facts-contributions-through-the-server.md) |
+| ADR-017 | Standard edition type and flavour-scoped duplicate warnings | catalogue, offline, sync | Accepted | [ADR-017](adr/ADR-017-standard-edition-type-and-flavour-scoped-duplicates.md) |

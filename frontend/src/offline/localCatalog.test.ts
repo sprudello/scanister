@@ -765,6 +765,207 @@ describe('localCatalog adapters', () => {
     store.close()
   })
 
+  it('readLocalEdition maps editionType STANDARD and defaults missing to SPECIAL', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    // Legacy row without the field (simulates old cached rows written before E11-S3).
+    const legacyRaw = {
+      id: 'e-legacy',
+      flavourId: 'f1',
+      name: 'Legacy Edition',
+      normalizedName: 'legacy edition',
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      mergedIntoId: null,
+      deleted: false,
+      deletedAt: null,
+      canonicalId: 'e-legacy',
+      eans: [],
+      ownerCount: 0,
+      discovererId: null,
+      discovererName: null,
+      titlePhotoId: null,
+      places: [],
+    } as unknown as SyncCatalogResponse['editions'][number]
+
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 210,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-std', 'f1', 'Standard Edition', { editionType: 'STANDARD' }),
+          legacyRaw,
+        ],
+      }),
+    )
+
+    const std = await readLocalEdition('e-std', store)
+    expect(std?.editionType).toBe('STANDARD')
+
+    const legacy = await readLocalEdition('e-legacy', store)
+    expect(legacy?.editionType).toBe('SPECIAL')
+
+    store.close()
+  })
+
+  it('readLocalFlavour maps editionType STANDARD and defaults missing to SPECIAL', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    const legacyRaw = {
+      id: 'e-legacy',
+      flavourId: 'f1',
+      name: 'Legacy Edition',
+      normalizedName: 'legacy edition',
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      mergedIntoId: null,
+      deleted: false,
+      deletedAt: null,
+      canonicalId: 'e-legacy',
+      eans: [],
+      ownerCount: 0,
+      discovererId: null,
+      discovererName: null,
+      titlePhotoId: null,
+      places: [],
+    } as unknown as SyncCatalogResponse['editions'][number]
+
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 220,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-std', 'f1', 'Standard Edition', { editionType: 'STANDARD' }),
+          legacyRaw,
+        ],
+      }),
+    )
+
+    const detail = await readLocalFlavour('f1', store)
+    expect(detail).not.toBeNull()
+
+    const std = detail?.editions.find((e) => e.id === 'e-std')
+    expect(std?.editionType).toBe('STANDARD')
+
+    const legacy = detail?.editions.find((e) => e.id === 'e-legacy')
+    expect(legacy?.editionType).toBe('SPECIAL')
+
+    store.close()
+  })
+
+  it('readLocalCollection maps editionType STANDARD and defaults missing to SPECIAL', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    const legacyRaw = {
+      id: 'e-legacy',
+      flavourId: 'f1',
+      name: 'Legacy Edition',
+      normalizedName: 'legacy edition',
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      mergedIntoId: null,
+      deleted: false,
+      deletedAt: null,
+      canonicalId: 'e-legacy',
+      eans: [],
+      ownerCount: 0,
+      discovererId: null,
+      discovererName: null,
+      titlePhotoId: null,
+      places: [],
+    } as unknown as SyncCatalogResponse['editions'][number]
+
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 230,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [
+          edition('e-std', 'f1', 'Standard Edition', { editionType: 'STANDARD' }),
+          legacyRaw,
+        ],
+        myFinds: [find('e-std'), find('e-legacy')],
+      }),
+    )
+
+    const items = await readLocalCollection(store)
+    expect(items).toHaveLength(2)
+
+    const std = items.find((i) => i.editionId === 'e-std')
+    expect(std?.editionType).toBe('STANDARD')
+
+    const legacy = items.find((i) => i.editionId === 'e-legacy')
+    expect(legacy?.editionType).toBe('SPECIAL')
+
+    store.close()
+  })
+
+  it('readLocalCollection maps pending CREATE_EDITION_FIND editionType STANDARD', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(baseResponse({ cursor: 240 }))
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-create-edition-find-std',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e1',
+        flavourId: 'f1',
+        name: 'Offline Standard',
+        editionType: 'STANDARD',
+      },
+      status: 'pending',
+      scanTime: '2026-01-12T00:00:00Z',
+      createdAt: '2026-01-12T00:00:00Z',
+    })
+
+    const items = await readLocalCollection(store)
+    expect(items).toHaveLength(1)
+    expect(items[0].editionId).toBe('local-e1')
+    expect(items[0].pending).toBe(true)
+    expect(items[0].editionType).toBe('STANDARD')
+
+    store.close()
+  })
+
+  it('readLocalFlavour maps pending CREATE_EDITION_FIND editionType STANDARD', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 250,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-create-edition-find-std-flavour',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e1',
+        flavourId: 'f1',
+        name: 'Offline Standard',
+        editionType: 'STANDARD',
+      },
+      status: 'pending',
+      scanTime: '2026-01-13T00:00:00Z',
+      createdAt: '2026-01-13T00:00:00Z',
+    })
+
+    const detail = await readLocalFlavour('f1', store)
+    expect(detail).not.toBeNull()
+
+    const pendingEdition = detail?.editions.find((e) => e.id === 'local-e1')
+    expect(pendingEdition?.pending).toBe(true)
+    expect(pendingEdition?.editionType).toBe('STANDARD')
+
+    store.close()
+  })
+
   it('readLocalBrands works in IDB mode', async () => {
     const dbName = uniqueDbName('test-local-brands')
     localStorage.removeItem(`scanister.dataEpoch:${dbName}`)

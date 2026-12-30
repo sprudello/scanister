@@ -151,6 +151,23 @@ public class CorrectionService {
       throw mergedEditionException(resolveCanonicalEditionId(edition));
     }
 
+    // The built-in Standard edition cannot be renamed (E11-S3): rejected before the no-op and
+    // duplicate checks so even a same-name request is refused.
+    if (EditionRepository.TYPE_STANDARD.equals(edition.editionType())) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "STANDARD_EDITION_NOT_RENAMEABLE",
+          "The Standard edition cannot be renamed");
+    }
+
+    // A Special edition must not take the reserved built-in name "standard" (E11-S3).
+    if ("standard".equals(normalizedName)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Standard is a built-in edition type; choose Standard instead of entering it as a name");
+    }
+
     // No-op: same trimmed name; nothing is updated, recorded or synced.
     if (trimmedName.equals(edition.name())) {
       return editionMap(edition);
@@ -357,6 +374,7 @@ public class CorrectionService {
     map.put("flavourId", edition.flavourId());
     map.put("name", edition.name());
     map.put("normalizedName", edition.normalizedName());
+    map.put("editionType", edition.editionType());
     map.put("source", edition.source());
     map.put("createdBy", edition.createdBy());
     map.put("createdAt", Timestamps.format(edition.createdAt()));

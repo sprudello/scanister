@@ -606,6 +606,149 @@ describe('SimilarityDetector', () => {
       expect(result[0].id).toBe('e2')
       expect(result[0].titlePhotoId).toBe('p1')
     })
+
+    it('never warns across flavours: same name in another flavour yields no warning', async () => {
+      const storeWithOtherFlavour = {
+        listEditions: async () => [
+          {
+            id: 'e1',
+            name: 'Summer Edition',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            editionType: 'SPECIAL',
+          },
+        ],
+      } as unknown as CatalogueStore
+
+      // Exact same name exists, but under a different flavour.
+      const result = await detectSimilarEditions('Summer Edition', {
+        store: storeWithOtherFlavour,
+        flavourId: 'f2',
+      })
+      expect(result).toEqual([])
+    })
+
+    it('never warns across brands: Standard at two flavours yields no warning', async () => {
+      const storeWithStandard = {
+        listEditions: async () => [
+          {
+            id: 'e1',
+            name: 'Standard',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            editionType: 'STANDARD',
+          },
+        ],
+      } as unknown as CatalogueStore
+
+      // Standard editions never produce a generic duplicate/similar warning,
+      // even when the same name exists at another flavour.
+      const result = await detectSimilarEditions('Standard', {
+        store: storeWithStandard,
+        flavourId: 'f2',
+      })
+      expect(result).toEqual([])
+
+      // Also within the same flavour: Standard is still excluded.
+      const sameFlavour = await detectSimilarEditions('Standard', {
+        store: storeWithStandard,
+        flavourId: 'f1',
+      })
+      expect(sameFlavour).toEqual([])
+    })
+
+    it('excludes Standard editions even without a flavourId filter', async () => {
+      const storeWithStandard = {
+        listEditions: async () => [
+          {
+            id: 'e1',
+            name: 'Standard',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            editionType: 'STANDARD',
+          },
+        ],
+      } as unknown as CatalogueStore
+
+      const result = await detectSimilarEditions('Standard', { store: storeWithStandard })
+      expect(result).toEqual([])
+    })
+
+    it('warns for a similar special name within the same flavour', async () => {
+      const storeWithSpecial = {
+        listEditions: async () => [
+          {
+            id: 'e1',
+            name: 'Summer Edition 330ml',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            editionType: 'SPECIAL',
+          },
+        ],
+      } as unknown as CatalogueStore
+
+      const result = await detectSimilarEditions('Summer Edition 330m', {
+        store: storeWithSpecial,
+        flavourId: 'f1',
+      })
+      expect(result.length).toBeGreaterThanOrEqual(1)
+      expect(result[0].id).toBe('e1')
+    })
+
+    it('still detects an exact duplicate special edition in the same flavour', async () => {
+      const storeWithSpecial = {
+        listEditions: async () => [
+          {
+            id: 'e1',
+            name: 'Summer Edition',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            editionType: 'SPECIAL',
+          },
+        ],
+      } as unknown as CatalogueStore
+
+      const result = await detectSimilarEditions('Summer Edition', {
+        store: storeWithSpecial,
+        flavourId: 'f1',
+      })
+      expect(result.length).toBeGreaterThanOrEqual(1)
+      expect(result[0].id).toBe('e1')
+      expect(result[0].similarity.exact).toBe(true)
+    })
+
+    it('treats editions without an editionType as comparable (legacy data)', async () => {
+      const storeLegacy = {
+        listEditions: async () => [
+          {
+            id: 'e1',
+            name: 'Summer Edition',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            // No editionType field at all.
+          },
+        ],
+      } as unknown as CatalogueStore
+
+      const result = await detectSimilarEditions('Summer Edition', {
+        store: storeLegacy,
+        flavourId: 'f1',
+      })
+      expect(result.length).toBeGreaterThanOrEqual(1)
+      expect(result[0].id).toBe('e1')
+    })
   })
 
   describe('hasExactLocalDuplicate', () => {
@@ -725,6 +868,41 @@ describe('SimilarityDetector', () => {
           { store: fakeStore },
         ),
       ).toBe(false) // no edition in f3
+    })
+
+    it('excludes Standard editions from exact edition matches (reserved-name rule)', async () => {
+      const fakeStore = {
+        listEditions: async () => [
+          { id: 'e1', flavourId: 'f1', name: 'Standard', editionType: 'STANDARD' },
+          { id: 'e2', flavourId: 'f2', name: 'Standard', editionType: 'STANDARD' },
+        ],
+      } as unknown as CatalogueStore
+
+      // Reserving the name "Standard" is handled by the flow's reserved-name rule,
+      // not an exact-duplicate warning.
+      expect(
+        await hasExactLocalDuplicate(
+          'standard',
+          { kind: 'edition', flavourId: 'f1' },
+          { store: fakeStore },
+        ),
+      ).toBe(false)
+    })
+
+    it('still detects exact special edition matches within the same flavour', async () => {
+      const fakeStore = {
+        listEditions: async () => [
+          { id: 'e1', flavourId: 'f1', name: 'Summer Edition', editionType: 'SPECIAL' },
+        ],
+      } as unknown as CatalogueStore
+
+      expect(
+        await hasExactLocalDuplicate(
+          'summer edition',
+          { kind: 'edition', flavourId: 'f1' },
+          { store: fakeStore },
+        ),
+      ).toBe(true)
     })
 
     it('includes pending-flagged local records', async () => {

@@ -377,6 +377,7 @@ export const en = {
     ownerCountOther: 'Owned by {count} friends',
     ownerCountZero: 'Nobody has it yet',
     discovererBadge: 'Discoverer',
+    standardBadge: 'Standard',
     placesHeading: 'Places visited',
     iHaveItHeading: 'I have it',
     foundOnLabel: 'Found on {date}',
@@ -467,6 +468,23 @@ export const en = {
     addPhotoHint: 'Add a photo to put it in your collection.',
     photoCreatesFindHint: 'The photo creates your find for this edition.',
     continueToEdition: 'Continue to edition',
+    // Edition type (E11-S3)
+    editionTypeHeading: 'Edition type',
+    standardOption: 'Standard',
+    specialOption: 'Special edition',
+    standardEditionHint: 'The default edition of this flavour.',
+    standardAlreadyExists:
+      'This flavour already has a Standard edition. Create a special edition with its own name.',
+    standardNameReserved:
+      'Standard is a built-in edition type. Choose Standard instead of entering it as a name.',
+    barcodeQuestionTitle: 'Same can with another barcode?',
+    barcodeQuestionBody:
+      'This flavour already has a Standard edition. Link this barcode to it or create a special edition.',
+    linkBarcodeToEdition: 'Link barcode to {name}',
+    createSpecialEditionButton: 'Create special edition',
+    barcodeQuestionCancel: 'Cancel',
+    barcodeLinkFailed: 'Could not link the barcode. Please try again.',
+    barcodeAlreadyLinked: 'This barcode is already linked to another entry.',
     // Non-blocking warnings
     eanAttachWarning: 'Could not attach the barcode: {message}. You can still continue.',
     savedOffline: 'Saved offline. It will sync when you are back online.',
@@ -718,7 +736,7 @@ export const en = {
     editionsHeading: 'Similar existing editions',
     explanation: 'Similar names may or may not be the same entry. Check before creating a new one.',
     explanationEdition:
-      'Similar names may or may not be the same edition. Check brand and flavour before creating a new one.',
+      'Similar names within this flavour may or may not be the same edition. Check before creating a new one.',
     strongBadge: 'Very similar',
     exactBadge: 'Already exists',
     similarityCheckFailed: 'Could not check similar names. Please try again.',

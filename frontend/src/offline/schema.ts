@@ -6,6 +6,8 @@
  * user's personal state so scanning, browsing and search work fully offline.
  */
 
+import type { EditionType } from '../api/catalog'
+
 /** Name of the IndexedDB catalogue database. */
 export const CATALOGUE_DB_NAME = 'scanister-catalogue'
 
@@ -103,6 +105,12 @@ export type SyncEdition = {
   titlePhotoId: string | null
   places: SyncPlace[]
   points?: SyncEditionPoints
+  /**
+   * Edition type (E11-S3). Optional for backward compatibility with sync
+   * responses sent before this field existed; a missing/null value is treated
+   * as 'SPECIAL' and normalized on storage.
+   */
+  editionType?: EditionType
 }
 
 /** An EAN mapping row as delivered by `GET /api/sync/catalog`. */
@@ -157,6 +165,13 @@ export type StoredEdition = SyncEdition & {
   brandName: string
   flavourName: string
   searchText: string
+  /**
+   * Edition type (E11-S3). Optional for backwards compatibility with cached
+   * rows written before this field existed; a missing value is treated as
+   * 'SPECIAL'. `applySyncResponse` normalizes it to always be present on newly
+   * stored editions.
+   */
+  editionType?: EditionType
   pending?: boolean
 }
 

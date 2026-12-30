@@ -17,6 +17,12 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class EditionRepository {
 
+  /** Built-in standard edition type (E11-S3): the flavour's default first edition. */
+  public static final String TYPE_STANDARD = "STANDARD";
+
+  /** Special edition type (E11-S3): named editions such as "Summer Edition". */
+  public static final String TYPE_SPECIAL = "SPECIAL";
+
   private final JdbcTemplate jdbcTemplate;
 
   public EditionRepository(JdbcTemplate jdbcTemplate) {
@@ -26,6 +32,7 @@ public class EditionRepository {
   public record EditionRecord(
       String id,
       String flavourId,
+      String editionType,
       String name,
       String normalizedName,
       String mergedIntoId,
@@ -41,6 +48,7 @@ public class EditionRepository {
           new EditionRecord(
               rs.getString("id"),
               rs.getString("flavour_id"),
+              rs.getString("edition_type"),
               rs.getString("name"),
               rs.getString("normalized_name"),
               rs.getString("merged_into_id"),
@@ -114,8 +122,35 @@ public class EditionRepository {
     return results.stream().findFirst();
   }
 
+  /**
+   * The flavour's active standard edition (E11-S3), oldest first. Merged aliases count: an alias
+   * that is still active and standard resolves to the same built-in standard edition of the
+   * flavour, so it is a valid answer for "does this flavour have a standard edition".
+   */
+  public Optional<EditionRecord> findActiveStandardByFlavour(String flavourId) {
+    List<EditionRecord> results =
+        jdbcTemplate.query(
+            "SELECT * FROM editions WHERE flavour_id = ? AND edition_type = ?"
+                + " AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1",
+            ROW_MAPPER,
+            flavourId,
+            TYPE_STANDARD);
+    return results.stream().findFirst();
+  }
+
+  /** All active standard editions of the flavour (E11-S3), oldest first. */
+  public List<EditionRecord> findActiveStandardsByFlavour(String flavourId) {
+    return jdbcTemplate.query(
+        "SELECT * FROM editions WHERE flavour_id = ? AND edition_type = ?"
+            + " AND deleted_at IS NULL ORDER BY created_at, id",
+        ROW_MAPPER,
+        flavourId,
+        TYPE_STANDARD);
+  }
+
   public String insert(
       String flavourId,
+      String editionType,
       String name,
       String normalizedName,
       String source,
@@ -123,9 +158,12 @@ public class EditionRepository {
       Instant now) {
     String id = UUID.randomUUID().toString();
     jdbcTemplate.update(
-        "INSERT INTO editions (id, flavour_id, name, normalized_name, source, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO editions (id, flavour_id, edition_type, name, normalized_name, source,"
+            + " created_by, created_at, updated_at)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         flavourId,
+        editionType,
         name,
         normalizedName,
         source,
@@ -213,6 +251,7 @@ public class EditionRepository {
   public record DeletedEditionRow(
       String id,
       String name,
+      String editionType,
       String flavourId,
       String flavourName,
       String brandId,
@@ -226,6 +265,7 @@ public class EditionRepository {
           new DeletedEditionRow(
               rs.getString("id"),
               rs.getString("name"),
+              rs.getString("edition_type"),
               rs.getString("flavour_id"),
               rs.getString("flavour_name"),
               rs.getString("brand_id"),
@@ -237,7 +277,7 @@ public class EditionRepository {
   /** Soft-deleted editions with names, newest deletion first (E3-S5 admin list). */
   public List<DeletedEditionRow> findDeletedWithNames() {
     return jdbcTemplate.query(
-        "SELECT e.id, e.name, fl.id AS flavour_id, fl.name AS flavour_name,"
+        "SELECT e.id, e.name, e.edition_type, fl.id AS flavour_id, fl.name AS flavour_name,"
             + " br.id AS brand_id, br.name AS brand_name, e.deleted_at, e.deleted_by,"
             + " CASE WHEN u.id IS NULL THEN NULL"
             + " WHEN u.deleted_at IS NOT NULL THEN 'Former member'"

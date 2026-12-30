@@ -15,6 +15,15 @@ vi.mock('../app/router', async (importOriginal) => {
   }
 })
 
+/**
+ * Local item type for PointsBreakdown tests. The shared `PointsBreakdownEdition`
+ * type in api/points.ts does not include `editionType`; this local type adds it
+ * as optional so Standard/Special display can be tested without editing the API.
+ */
+type BreakdownItemWithEditionType = MyPoints['breakdown'][number] & {
+  editionType?: 'STANDARD' | 'SPECIAL'
+}
+
 const mockPoints: MyPoints = {
   score: 42,
   rank: 3,
@@ -136,6 +145,67 @@ describe('PointsBreakdown', () => {
     expect(screen.getByText('Coca-Cola · Classic')).toBeInTheDocument()
     expect(screen.getByText('Rarity 3 · Owned by 1 of 8 friends')).toBeInTheDocument()
     // No bonus text for the second item (bonus is 0)
+  })
+
+  it('shows the flavour name for a Standard edition in the breakdown', async () => {
+    const standardPoints: MyPoints = {
+      ...mockPoints,
+      breakdown: [
+        {
+          editionId: 'e1',
+          editionName: '330ml',
+          brandId: 'b1',
+          brandName: 'Red Bull',
+          flavourId: 'fl1',
+          flavourName: 'Original',
+          rarity: 4,
+          owners: 2,
+          activeMembers: 8,
+          bonus: 0,
+          editionType: 'STANDARD',
+        } as BreakdownItemWithEditionType,
+      ],
+    }
+    vi.mocked(pointsApi.getMyPoints).mockResolvedValue(standardPoints)
+    render(<PointsBreakdown />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    })
+
+    // Standard edition shows the flavour name, not its own name.
+    expect(screen.getByText('Original')).toBeInTheDocument()
+    expect(screen.queryByText('330ml')).not.toBeInTheDocument()
+  })
+
+  it('shows its own name for a Special edition in the breakdown', async () => {
+    const specialPoints: MyPoints = {
+      ...mockPoints,
+      breakdown: [
+        {
+          editionId: 'e1',
+          editionName: '330ml',
+          brandId: 'b1',
+          brandName: 'Red Bull',
+          flavourId: 'fl1',
+          flavourName: 'Original',
+          rarity: 4,
+          owners: 2,
+          activeMembers: 8,
+          bonus: 0,
+          editionType: 'SPECIAL',
+        } as BreakdownItemWithEditionType,
+      ],
+    }
+    vi.mocked(pointsApi.getMyPoints).mockResolvedValue(specialPoints)
+    render(<PointsBreakdown />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    })
+
+    // Special edition keeps its own name even with a flavourName present.
+    expect(screen.getByText('330ml')).toBeInTheDocument()
   })
 
   it('renders empty breakdown message when breakdown is empty', async () => {

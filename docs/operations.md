@@ -14,6 +14,7 @@ This runbook covers deploying Scanister on a clean host, backing up and restorin
 - [Backup](#backup)
 - [Restore](#restore)
 - [Upgrade](#upgrade)
+  - [Standard edition migration (V13)](#standard-edition-migration-v13)
 
 ## Storage and volumes
 
@@ -405,3 +406,16 @@ Upgrades are forward-only; Flyway applies new SQL migrations automatically when 
    ```
 
    Check `/health` returns `{"status":"ok","database":{"status":"ok"}}`, the UI loads, and a can scans successfully. If migrations fail, check the logs for SQL errors; Flyway will not retry failed migrations automatically, so fix the cause and re-run the upgrade from a clean backup if needed.
+
+### Standard edition migration (V13)
+
+Upgrades that include ADR-017 apply migration V13 automatically: every edition named "Standard" (any case/whitespace) becomes the built-in STANDARD edition type, all data is kept, and no duplicates are merged. Before upgrading, admins can preview which flavours have more than one such edition with a dry query against `editions`:
+
+```sql
+SELECT flavour_id, group_concat(id), group_concat(name), COUNT(*)
+FROM editions
+WHERE normalized_name='standard' OR lower(trim(name))='standard'
+GROUP BY flavour_id HAVING COUNT(*)>1;
+```
+
+After the upgrade, `SELECT * FROM edition_standard_migration_report;` lists every flavour with more than one matching edition. The report's `edition_ids` and `edition_names` are comma-separated lists with unspecified order; `active_count` counts non-deleted matching rows including merged aliases (`merged_into_id` not excluded). Nothing is auto-merged — all rows are kept (original names preserved) — and the report rows are preserved for manual follow-up.

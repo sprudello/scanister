@@ -521,4 +521,21 @@ describe('FlavourPage', () => {
     })
     expect(screen.queryByText('Ghost Edition')).not.toBeInTheDocument()
   })
+
+  it('shows the flavour name for a Standard edition card', async () => {
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        editions: [makeEdition({ id: 'e1', name: 'Standard Edition', editionType: 'STANDARD' })],
+      }),
+    )
+    render(<FlavourPage flavourId="f1" />)
+
+    // The card shows the flavour name, not the raw edition name.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open edition Original' })).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Standard Edition')).not.toBeInTheDocument()
+  })
 })

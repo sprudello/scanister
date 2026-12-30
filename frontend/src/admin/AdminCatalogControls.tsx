@@ -7,6 +7,7 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
+import { editionDisplayName } from '../catalog/editionDisplay'
 import { en } from '../i18n/en'
 import { formatDate } from '../lib/formatDate'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
@@ -197,11 +198,13 @@ export function DeletedEditionsAdminSection() {
               const isConfirming = confirmingId === edition.id
               const isRestoring = restoringId === edition.id
               const restoreBusy = restoringId !== null
+              // A Standard edition shows its flavour name instead of "Standard" (E11-S3).
+              const displayName = editionDisplayName(edition, edition.flavourName)
 
               return (
                 <li key={edition.id}>
                   <Card className="flex flex-col gap-2">
-                    <div className="font-bold">{edition.name}</div>
+                    <div className="font-bold">{displayName}</div>
                     <div className="text-sm text-text-muted">
                       {edition.brandName} · {edition.flavourName}
                     </div>
@@ -219,7 +222,7 @@ export function DeletedEditionsAdminSection() {
                         variant="secondary"
                         className="self-start"
                         disabled={restoreBusy}
-                        aria-label={en.catalogAdmin.restoreLabel.replace('{name}', edition.name)}
+                        aria-label={en.catalogAdmin.restoreLabel.replace('{name}', displayName)}
                         onClick={() => {
                           setRestoreError(null)
                           setConfirmingId(edition.id)
@@ -242,10 +245,7 @@ export function DeletedEditionsAdminSection() {
                             aria-label={
                               isRestoring
                                 ? en.catalogAdmin.restoring
-                                : en.catalogAdmin.restoreConfirmLabel.replace(
-                                    '{name}',
-                                    edition.name,
-                                  )
+                                : en.catalogAdmin.restoreConfirmLabel.replace('{name}', displayName)
                             }
                             onClick={() => {
                               void handleRestore(edition)

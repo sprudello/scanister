@@ -197,6 +197,9 @@ class MergeIntegrationTest {
         .andExpect(jsonPath("$.mergedBy").value(bobId))
         .andExpect(jsonPath("$.mergedByName").value("Bob"))
         .andExpect(jsonPath("$.mergedAt").value(Timestamps.format(START.plus(Duration.ofHours(1)))))
+        // Both editions were created without an explicit type, so they are Special (E11-S3).
+        .andExpect(jsonPath("$.sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$.targetEditionType").value(EditionRepository.TYPE_SPECIAL))
         .andExpect(jsonPath("$.undoneAt").doesNotExist());
 
     // DB row and editions.merged_into_id updated.
@@ -221,7 +224,179 @@ class MergeIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.length()").value(1))
         .andExpect(jsonPath("$[0].sourceEditionId").value(editionId))
-        .andExpect(jsonPath("$[0].targetEditionId").value(targetId));
+        .andExpect(jsonPath("$[0].targetEditionId").value(targetId))
+        .andExpect(jsonPath("$[0].sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$[0].targetEditionType").value(EditionRepository.TYPE_SPECIAL));
+  }
+
+  // --- Edition types in merge responses (E11-S3) ---
+
+  @Test
+  void mergeAndHistoryReportEditionTypes() throws Exception {
+    String flavourId = createFlavour(bobCookie, createBrand(bobCookie, "Type Brand"), "Original");
+    // Standard edition via the API (parallel package C): no name needed, the service stores
+    // "Standard".
+    String standardBody =
+        mockMvc
+            .perform(
+                post("/api/catalog/editions")
+                    .cookie(bobCookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.editionType").value(EditionRepository.TYPE_STANDARD))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String standardId = JsonPath.read(standardBody, "$.id");
+    // Special edition: created without a type, so it defaults to SPECIAL.
+    String specialId = createEdition(bobCookie, flavourId, "Summer Edition");
+
+    // Regular merge still works; the response reports both types. Special -> Standard is the
+    // allowed direction (Standard into Special is rejected), so the SPECIAL source merges into
+    // the STANDARD target.
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + specialId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + standardId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sourceEditionId").value(specialId))
+        .andExpect(jsonPath("$.targetEditionId").value(standardId))
+        .andExpect(jsonPath("$.sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$.targetEditionType").value(EditionRepository.TYPE_STANDARD));
+
+    // History entry carries the same types.
+    mockMvc
+        .perform(get("/api/catalog/merges").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].sourceEditionId").value(specialId))
+        .andExpect(jsonPath("$[0].targetEditionId").value(standardId))
+        .andExpect(jsonPath("$[0].sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$[0].targetEditionType").value(EditionRepository.TYPE_STANDARD));
+
+    // Undo response also reports the types.
+    String mergeId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM edition_merges WHERE source_edition_id = ?", String.class, specialId);
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(post("/api/catalog/merges/" + mergeId + "/undo").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$.targetEditionType").value(EditionRepository.TYPE_STANDARD));
+
+    // A merge of two Special editions reports SPECIAL for both.
+    String special2Id = createEdition(bobCookie, flavourId, "Winter Edition");
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + specialId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + special2Id + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$.targetEditionType").value(EditionRepository.TYPE_SPECIAL));
+  }
+
+  // --- Standard-into-special rejection (E11-S3 data integrity) ---
+
+  @Test
+  void mergeStandardIntoSpecialFails() throws Exception {
+    String flavourId = createFlavour(bobCookie, createBrand(bobCookie, "Type Brand"), "Original");
+    String standardId = createStandardEdition(bobCookie, flavourId);
+    String specialId = createEdition(bobCookie, flavourId, "Summer Edition");
+
+    // Merging the Standard source into a Special target is rejected: it would leave the flavour
+    // without a usable Standard edition while the merged alias still blocks creating/restoring one.
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + standardId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + specialId + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // No merge row and no alias change from the rejected attempt.
+    Integer mergeCount =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM edition_merges", Integer.class);
+    assertThat(mergeCount).isZero();
+    String mergedIntoId =
+        jdbcTemplate.queryForObject(
+            "SELECT merged_into_id FROM editions WHERE id = ?", String.class, standardId);
+    assertThat(mergedIntoId).isNull();
+  }
+
+  @Test
+  void mergeSpecialIntoStandardSucceeds() throws Exception {
+    String flavourId = createFlavour(bobCookie, createBrand(bobCookie, "Type Brand"), "Original");
+    String standardId = createStandardEdition(bobCookie, flavourId);
+    String specialId = createEdition(bobCookie, flavourId, "Summer Edition");
+
+    // Special -> Standard is allowed: the flavour keeps its usable Standard edition.
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + specialId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + standardId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sourceEditionId").value(specialId))
+        .andExpect(jsonPath("$.targetEditionId").value(standardId))
+        .andExpect(jsonPath("$.sourceEditionType").value(EditionRepository.TYPE_SPECIAL))
+        .andExpect(jsonPath("$.targetEditionType").value(EditionRepository.TYPE_STANDARD));
+
+    String mergedIntoId =
+        jdbcTemplate.queryForObject(
+            "SELECT merged_into_id FROM editions WHERE id = ?", String.class, specialId);
+    assertThat(mergedIntoId).isEqualTo(standardId);
+  }
+
+  @Test
+  void mergeStandardIntoStandardSucceeds() throws Exception {
+    String flavourId = createFlavour(bobCookie, createBrand(bobCookie, "Type Brand"), "Original");
+    String standardId = createStandardEdition(bobCookie, flavourId);
+
+    // Seed a second Standard edition directly (the API rejects a second active Standard per
+    // flavour; this simulates legacy duplicate rows). The distinct normalized_name only exists
+    // to satisfy the pre-V13 partial unique index on (flavour_id, normalized_name); merge logic
+    // does not depend on it.
+    String duplicateStandardId = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO editions (id, flavour_id, edition_type, name, normalized_name, source,"
+            + " created_by, created_at, updated_at) VALUES (?, ?, 'STANDARD', 'Standard',"
+            + " 'standard-legacy-duplicate', 'OURS', ?, ?, ?)",
+        duplicateStandardId,
+        flavourId,
+        bobId,
+        Timestamps.format(START),
+        Timestamps.format(START));
+
+    // Standard -> Standard is allowed for legacy duplicate cleanup.
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + standardId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + duplicateStandardId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sourceEditionId").value(standardId))
+        .andExpect(jsonPath("$.targetEditionId").value(duplicateStandardId))
+        .andExpect(jsonPath("$.sourceEditionType").value(EditionRepository.TYPE_STANDARD))
+        .andExpect(jsonPath("$.targetEditionType").value(EditionRepository.TYPE_STANDARD));
+
+    String mergedIntoId =
+        jdbcTemplate.queryForObject(
+            "SELECT merged_into_id FROM editions WHERE id = ?", String.class, standardId);
+    assertThat(mergedIntoId).isEqualTo(duplicateStandardId);
   }
 
   // --- Data preservation ---
@@ -1092,6 +1267,21 @@ class MergeIntegrationTest {
                     .cookie(cookie)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"" + name + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    return JsonPath.read(body, "$.id");
+  }
+
+  private String createStandardEdition(Cookie cookie, String flavourId) throws Exception {
+    String body =
+        mockMvc
+            .perform(
+                post("/api/catalog/editions")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}"))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse()

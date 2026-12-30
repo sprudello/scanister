@@ -1067,6 +1067,139 @@ class MutationIntegrationTest {
     assertThat(bobBonus).isEqualTo(0);
   }
 
+  // --- E11-S3: Standard edition type in CREATE_EDITION ---
+
+  @Test
+  void createEditionWithStandardTypeAppliesWithoutName() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION",
+            "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+            null);
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+    assertThat(editionId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionType")).isEqualTo("STANDARD");
+    assertThat((String) JsonPath.read(first, "$.result.name")).isEqualTo("Standard");
+
+    // Exactly one edition row with type STANDARD and name "Standard".
+    String dbEditionType =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_type FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbEditionType).isEqualTo("STANDARD");
+    String dbName =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbName).isEqualTo("Standard");
+
+    // Exactly one EDITION change row.
+    Integer editionChanges =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM sync_changes WHERE entity_type = 'EDITION'", Integer.class);
+    assertThat(editionChanges).isEqualTo(1);
+  }
+
+  @Test
+  void createEditionSecondStandardReturns409WithExistingEditionId() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    // First Standard edition.
+    String firstBody =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION",
+            "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+            null);
+    String first = postMutation(aliceCookie, firstBody, "applied");
+    String existingEditionId = (String) JsonPath.read(first, "$.result.id");
+
+    // Second Standard edition under the same flavour -> 409 STANDARD_EDITION_EXISTS.
+    String secondClientMutationId = UUID.randomUUID().toString();
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        secondClientMutationId,
+                        "CREATE_EDITION",
+                        "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+                        null)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("STANDARD_EDITION_EXISTS"))
+        .andExpect(jsonPath("$.error.existingEditionId").value(existingEditionId));
+
+    // No second edition row and no idempotency row for the failed attempt.
+    assertThat(countRows("editions")).isEqualTo(1);
+    Integer mutationRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM client_mutations WHERE user_id = ? AND client_mutation_id = ?",
+            Integer.class,
+            aliceId,
+            secondClientMutationId);
+    assertThat(mutationRows).isZero();
+
+    // Only one EDITION change row (from the first successful create).
+    Integer editionChanges =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM sync_changes WHERE entity_type = 'EDITION'", Integer.class);
+    assertThat(editionChanges).isEqualTo(1);
+  }
+
+  @Test
+  void createEditionLegacyNameStandardWithoutTypeIsStandard() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    // Legacy payload: name "Standard" without editionType -> treated as STANDARD.
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION",
+            "{\"flavourId\":\"" + flavourId + "\",\"name\":\"Standard\"}",
+            null);
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+    assertThat(editionId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionType")).isEqualTo("STANDARD");
+    assertThat((String) JsonPath.read(first, "$.result.name")).isEqualTo("Standard");
+
+    String dbEditionType =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_type FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbEditionType).isEqualTo("STANDARD");
+  }
+
+  @Test
+  void createEditionSpecialWithExplicitNameWorks() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION",
+            "{\"flavourId\":\""
+                + flavourId
+                + "\",\"editionType\":\"SPECIAL\",\"name\":\"Cherry Edition\"}",
+            null);
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+    assertThat(editionId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionType")).isEqualTo("SPECIAL");
+    assertThat((String) JsonPath.read(first, "$.result.name")).isEqualTo("Cherry Edition");
+
+    String dbEditionType =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_type FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbEditionType).isEqualTo("SPECIAL");
+  }
+
   // --- Helpers ---
 
   private Cookie sessionCookie(String userId) {
@@ -1118,6 +1251,43 @@ class MutationIntegrationTest {
         + "\",\"previewBase64\":\""
         + Base64.getEncoder().encodeToString(preview)
         + "\"}";
+  }
+
+  /** Creates a brand and flavour through the existing HTTP endpoints and returns the flavour id. */
+  private String createFlavourViaHttp(Cookie cookie) throws Exception {
+    // Unique names so repeated calls in the same test context never collide on name uniqueness.
+    String unique = UUID.randomUUID().toString();
+
+    String brandBody =
+        mockMvc
+            .perform(
+                post("/api/catalog/brands")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"Type Brand " + unique + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String brandId = (String) JsonPath.read(brandBody, "$.id");
+
+    String flavourBody =
+        mockMvc
+            .perform(
+                post("/api/catalog/flavours")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        "{\"brandId\":\""
+                            + brandId
+                            + "\",\"name\":\"Type Flavour "
+                            + unique
+                            + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    return (String) JsonPath.read(flavourBody, "$.id");
   }
 
   private List<Map<String, Object>> listBrands(Cookie cookie) throws Exception {

@@ -89,6 +89,154 @@ describe('MergeDialog', () => {
     expect(screen.queryByText('330ml')).not.toBeInTheDocument()
   })
 
+  it('shows the flavour name for a Standard candidate edition', async () => {
+    const candidates = [makeCandidate({ id: 'e2', name: '500ml', editionType: 'STANDARD' })]
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({ id: 'f1', name: 'Original', editions: [mockEdition, ...candidates] }),
+    )
+    render(<MergeDialog edition={mockEdition} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      // Standard candidate shows the flavour name instead of its own name.
+      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.queryByText('500ml')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows its own name for a Special candidate edition', async () => {
+    const candidates = [makeCandidate({ id: 'e2', name: '500ml', editionType: 'SPECIAL' })]
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({ id: 'f1', name: 'Original', editions: [mockEdition, ...candidates] }),
+    )
+    render(<MergeDialog edition={mockEdition} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('500ml')).toBeInTheDocument()
+    })
+  })
+
+  it('filters out Special candidates when source is Standard', async () => {
+    const standardCandidate = makeCandidate({ id: 'e2', name: '500ml', editionType: 'STANDARD' })
+    const specialCandidate = makeCandidate({ id: 'e3', name: '1L', editionType: 'SPECIAL' })
+    const sourceStandard = makeEdition({ id: 'e1', name: '330ml', editionType: 'STANDARD' })
+
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        editions: [sourceStandard, standardCandidate, specialCandidate],
+      }),
+    )
+    render(<MergeDialog edition={sourceStandard} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      // The Standard candidate shows the flavour name, not its own name.
+      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.queryByText('500ml')).not.toBeInTheDocument()
+    })
+    // Special candidate should not appear.
+    expect(screen.queryByText('1L')).not.toBeInTheDocument()
+  })
+
+  it('shows noCandidates when source is Standard and only Special candidates exist', async () => {
+    const specialCandidate = makeCandidate({ id: 'e2', name: '500ml', editionType: 'SPECIAL' })
+    const sourceStandard = makeEdition({ id: 'e1', name: '330ml', editionType: 'STANDARD' })
+
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        editions: [sourceStandard, specialCandidate],
+      }),
+    )
+    render(<MergeDialog edition={sourceStandard} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('There are no other editions of this flavour to merge into.'),
+      ).toBeInTheDocument()
+    })
+  })
+
+  it('shows both Standard and Special candidates when source is Special', async () => {
+    const standardCandidate = makeCandidate({ id: 'e2', name: '500ml', editionType: 'STANDARD' })
+    const specialCandidate = makeCandidate({ id: 'e3', name: '1L', editionType: 'SPECIAL' })
+    const sourceSpecial = makeEdition({ id: 'e1', name: '330ml', editionType: 'SPECIAL' })
+
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        editions: [sourceSpecial, standardCandidate, specialCandidate],
+      }),
+    )
+    render(<MergeDialog edition={sourceSpecial} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      // Standard candidate shows the flavour name; Special candidate its own name.
+      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('1L')).toBeInTheDocument()
+      expect(screen.queryByText('500ml')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows the flavour name in the target preview for a Standard target', async () => {
+    const candidates = [makeCandidate({ id: 'e2', name: '500ml' })]
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({ id: 'f1', name: 'Original', editions: [mockEdition, ...candidates] }),
+    )
+
+    const targetDetail = makeEdition({
+      id: 'e2',
+      name: '500ml',
+      editionType: 'STANDARD',
+      discovererName: null,
+    })
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(targetDetail)
+
+    render(<MergeDialog edition={mockEdition} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('500ml')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByText('500ml'))
+
+    // Preview heading appears; the Standard target is named by its flavour.
+    await waitFor(() => {
+      expect(screen.getByText('What will move')).toBeInTheDocument()
+    })
+    const previewCard = screen.getByText('What will move').closest('div')!
+    expect(previewCard).toHaveTextContent('Original')
+  })
+
+  it('shows its own name in the target preview for a Special target', async () => {
+    const candidates = [makeCandidate({ id: 'e2', name: '500ml' })]
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({ id: 'f1', name: 'Original', editions: [mockEdition, ...candidates] }),
+    )
+
+    const targetDetail = makeEdition({
+      id: 'e2',
+      name: '500ml',
+      editionType: 'SPECIAL',
+      discovererName: null,
+    })
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(targetDetail)
+
+    render(<MergeDialog edition={mockEdition} onClose={onClose} onMerged={onMerged} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('500ml')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByText('500ml'))
+
+    await waitFor(() => {
+      expect(screen.getByText('What will move')).toBeInTheDocument()
+    })
+    const previewCard = screen.getByText('What will move').closest('div')!
+    expect(previewCard).toHaveTextContent('500ml')
+  })
+
   it('shows empty state when no candidates', async () => {
     vi.mocked(catalogApi.getFlavour).mockResolvedValue(
       makeFlavour({ id: 'f1', name: 'Original', editions: [mockEdition] }),

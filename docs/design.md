@@ -254,6 +254,32 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 - **Duplicate outcome:** an exact normalized duplicate is not shown as a dead end — the client-side check blocks creation at the same scope, and the server fallback redirects to the existing edition so the outcome is clear.
 - **Strings:** every label, hint, warning, and error message comes from the i18n module (`createEdition` and `similarity` keys).
 
+### Edition type selector and barcode question (E11-S3)
+
+```
+┌───────────────────────────────────────┐
+│ Edition type                          │  ← fieldset legend (bold, 14px)
+│ ○ Standard                            │  ← radio option ≥44px tap target
+│ ○ Special edition                     │  ← radio option ≥44px tap target
+│ The default edition of this flavour.  │  ← hint when Standard selected (muted)
+└───────────────────────────────────────┘
+
+┌───────────────────────────────────────┐
+│ Same can with another barcode?        │  ← prompt card title (bold)
+│ This flavour already has a Standard   │  ← body explaining the situation (muted)
+│ edition. Link this barcode to it or   │
+│ create a special edition.             │
+│                                       │
+│ [Link barcode to Original]            │  ← secondary button per existing Standard
+│ [Create special edition]              │  ← primary button
+│ [Cancel]                              │  ← ghost button
+└───────────────────────────────────────┘
+```
+
+- **Edition type selector:** when the flavour has no Standard yet, a fieldset (legend "Edition type") with two ≥44px radio options — Standard and Special. Standard is preselected for the first edition of a flavour; selecting Standard shows a short hint ("The default edition of this flavour.") and hides the edition-name input (name is not typed). Special shows the name input and flavour-scoped similarity warning. When the flavour already has a Standard, no type selector is shown: an info message says the flavour already has a Standard and the form is Special only (name required). Button texts unchanged: "Create and add to my collection" with photo vs "Create only" without.
+- **Barcode question prompt:** scanning an EAN and choosing a flavour that already has a Standard replaces the new-edition form with a prompt card: title "Same can with another barcode?", body explaining it may be the same can with another barcode, one secondary/link button per existing Standard labelled with the Standard's display name (flavour name), primary button to create a special edition, and a ghost cancel. All targets ≥44px, thumb reach/one-handed, works online and offline with pending states consistent with other offline actions.
+- **Offline saved states:** linking a barcode to an existing Standard or creating a special edition with the barcode queues outbox mutations and shows saved-offline state consistent with existing patterns.
+
 ### Similar-name warning (E3-S1)
 
 ```
@@ -470,3 +496,7 @@ Offline — searching your saved catalogue.   ← offline indicator (app or brow
 ```
 
 Route `/search` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Catalogue tab "Search catalogue" button and both scan fallback controls (unknown-EAN "Search catalogue" button, scan bottom "Search or browse catalogue" link). The back button returns to `/catalog`. Results are debounced 200 ms; filter chips combine with AND and sort combines with filters. Each result row is a full-width tap target (min-h-11) navigating to `/editions/{id}`; the row has no overriding `aria-label` — a visually hidden "Open edition" prefix plus the visible text means screen readers hear "Open edition", brand · flavour, edition name, rarity/"No owners yet" and the "In my collection" badge. All matching rows render in place (no pagination in E5-S2, acceptable for the moderate friend-group catalogue target). States: loading, error+retry, empty catalogue, no results ("No editions match your search. Try a different word or clear filters."), offline indicator "Offline — searching your saved catalogue.". Mobile-first one-hand rules apply: prominent input and primary actions in thumb reach, all tap targets ≥44px (chips, select, rows), gold accents used sparingly. All strings live in the `search` i18n block (`frontend/src/i18n/en.ts`).
+
+### Standard edition presentation (E11-S3)
+
+Standard editions show the flavour name discreetly in all lists and contexts: EditionList, FlavourPage, MyCollection, Search, merge dialog, merge history, scan local result, and points breakdown. The literal text "Standard" never appears; only Special editions show their own name. On the edition page, the heading shows the flavour name with a small discreet Standard badge (pill, muted background, 12px text) and hides the rename editor (Standard editions cannot be renamed). Search matches brand/flavour, not the literal "Standard". Special editions are unchanged.

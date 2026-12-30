@@ -1293,8 +1293,61 @@ describe('CatalogueStore', () => {
     expect(lookup?.editionId).toBe('e-canonical')
     expect(lookup?.edition?.id).toBe('e-canonical')
     expect(lookup?.edition?.name).toBe('Canonical Edition')
+    // E11-S3: the canonical edition's type is carried into the lookup.
+    expect(lookup?.edition?.editionType).toBe('SPECIAL')
     // Nested flavour summary still works.
     expect(lookup?.flavour).toBeNull() // EAN has no direct flavour target.
+  })
+
+  it('lookupEan carries editionType STANDARD for a Standard target (IDB)', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 113,
+        brands: [brand('b1', 'T Brand')],
+        flavours: [flavour('f1', 'b1', 'T Flavour')],
+        editions: [edition('e-standard', 'f1', 'Standard Edition', { editionType: 'STANDARD' })],
+        eans: [
+          {
+            code: '7777777777777',
+            flavourId: null,
+            editionId: 'e-standard',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('7777777777777')
+    expect(lookup?.editionId).toBe('e-standard')
+    expect(lookup?.edition?.name).toBe('Standard Edition')
+    expect(lookup?.edition?.editionType).toBe('STANDARD')
+  })
+
+  it('lookupEan defaults a legacy row without editionType to SPECIAL', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 114,
+        brands: [brand('b1', 'L Brand')],
+        flavours: [flavour('f1', 'b1', 'L Flavour')],
+        editions: [edition('e-legacy', 'f1', 'Legacy Edition')],
+        eans: [
+          {
+            code: '8888888888888',
+            flavourId: null,
+            editionId: 'e-legacy',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('8888888888888')
+    expect(lookup?.editionId).toBe('e-legacy')
+    expect(lookup?.edition?.editionType).toBe('SPECIAL')
   })
 
   it('lookupEan keeps the nested flavour summary for a direct flavour target', async () => {
@@ -1351,6 +1404,8 @@ describe('CatalogueStore', () => {
     const lookup = await memStore.lookupEan('6666666666666')
     expect(lookup?.editionId).toBe('e-canonical')
     expect(lookup?.edition?.name).toBe('Canonical')
+    // E11-S3: the canonical edition's type is carried into the memory lookup.
+    expect(lookup?.edition?.editionType).toBe('SPECIAL')
 
     memStore.close()
   })
@@ -1941,5 +1996,192 @@ describe('CatalogueStore', () => {
     } finally {
       reopened.close()
     }
+  })
+
+  // -------------------------------------------------------------------------
+  // Edition type (E11-S3)
+  // -------------------------------------------------------------------------
+
+  it('preserves editionType through applySyncResponse in memory and IDB paths', async () => {
+    const response = baseResponse({
+      cursor: 200,
+      brands: [brand('b1', 'Type Brand')],
+      flavours: [flavour('f1', 'b1', 'Type Flavour')],
+      editions: [
+        edition('e-standard', 'f1', 'Standard Edition', { editionType: 'STANDARD' }),
+        edition('e-special', 'f1', 'Special Edition', { editionType: 'SPECIAL' }),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    const standard = await store.getEdition('e-standard')
+    expect(standard?.editionType).toBe('STANDARD')
+    const special = await store.getEdition('e-special')
+    expect(special?.editionType).toBe('SPECIAL')
+
+    // listEditions preserves editionType too.
+    const editions = await store.listEditions()
+    const listedStandard = editions.find((e) => e.id === 'e-standard')
+    expect(listedStandard?.editionType).toBe('STANDARD')
+    const listedSpecial = editions.find((e) => e.id === 'e-special')
+    expect(listedSpecial?.editionType).toBe('SPECIAL')
+
+    // Memory-only path.
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(response)
+    const memStandard = await memStore.getEdition('e-standard')
+    expect(memStandard?.editionType).toBe('STANDARD')
+    const memSpecial = await memStore.getEdition('e-special')
+    expect(memSpecial?.editionType).toBe('SPECIAL')
+    memStore.close()
+  })
+
+  it('defaults missing editionType to SPECIAL for backward compatibility', async () => {
+    const response = baseResponse({
+      cursor: 201,
+      editions: [edition('e-legacy', 'f1', 'Legacy Edition')],
+    })
+    await store.applySyncResponse(response)
+
+    const legacy = await store.getEdition('e-legacy')
+    expect(legacy?.editionType).toBe('SPECIAL')
+
+    // Memory-only path.
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(response)
+    const memLegacy = await memStore.getEdition('e-legacy')
+    expect(memLegacy?.editionType).toBe('SPECIAL')
+    memStore.close()
+  })
+
+  it('rejects an invalid editionType and leaves previous data unchanged', async () => {
+    // Apply valid prior data first so the store has cursor=1.
+    await store.applySyncResponse(baseResponse({ cursor: 1 }))
+
+    const invalidCases: unknown[] = ['LIMITED', 'standard', 42, true, {}, []]
+
+    for (const editionType of invalidCases) {
+      const invalid = {
+        ...baseResponse({ cursor: 2 }),
+        editions: [{ ...edition('e-bad', 'f1', 'Bad Type'), editionType }],
+      } as unknown as SyncCatalogResponse
+      await expect(store.applySyncResponse(invalid)).rejects.toThrow('Invalid sync response')
+    }
+
+    // Previous data untouched.
+    const meta = await store.getMeta()
+    expect(meta.cursor).toBe(1)
+  })
+
+  it('overlays pending CREATE_EDITION with payload editionType STANDARD (IDB)', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-standard-ed',
+      type: 'CREATE_EDITION',
+      payload: {
+        localId: 'local-e1',
+        flavourId: 'f-x',
+        name: 'Standard Pending',
+        editionType: 'STANDARD',
+      },
+      status: 'pending',
+      createdAt: '2026-12-30T17:00:00Z',
+    })
+
+    const result = await store.getEdition('local-e1')
+    expect(result).not.toBeNull()
+    expect(result?.editionType).toBe('STANDARD')
+    expect(result?.pending).toBe(true)
+
+    // A pending edition without an editionType defaults to SPECIAL.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-special-ed',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e1b', flavourId: 'f-x', name: 'Special Pending' },
+      status: 'pending',
+      createdAt: '2026-12-30T17:05:00Z',
+    })
+    const special = await store.getEdition('local-e1b')
+    expect(special?.editionType).toBe('SPECIAL')
+  })
+
+  it('overlays pending CREATE_EDITION_FIND with payload editionType STANDARD (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-standard-atomic',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e2',
+        flavourId: 'f-x',
+        name: 'Standard Atomic',
+        source: 'OURS',
+        editionType: 'STANDARD',
+        clientFoundAt: '2026-12-30T17:10:00Z',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T17:10:00Z',
+      createdAt: '2026-12-30T17:10:00Z',
+    })
+
+    const result = await memStore.getEdition('local-e2')
+    expect(result).not.toBeNull()
+    expect(result?.editionType).toBe('STANDARD')
+    expect(result?.pending).toBe(true)
+
+    // A pending atomic edition without an editionType defaults to SPECIAL.
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-special-atomic',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e2b',
+        flavourId: 'f-x',
+        name: 'Special Atomic',
+        source: 'OURS',
+        editionType: 'NOT_A_TYPE',
+        clientFoundAt: '2026-12-30T17:15:00Z',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T17:15:00Z',
+      createdAt: '2026-12-30T17:15:00Z',
+    })
+    const special = await memStore.getEdition('local-e2b')
+    expect(special?.editionType).toBe('SPECIAL')
+
+    memStore.close()
+  })
+
+  it('searchText for STANDARD edition excludes literal name but matches flavour/brand', async () => {
+    const response = baseResponse({
+      cursor: 202,
+      brands: [brand('b1', 'Search Brand')],
+      flavours: [flavour('f1', 'b1', 'Search Flavour')],
+      editions: [
+        edition('e-standard', 'f1', 'Standard Edition', { editionType: 'STANDARD' }),
+        edition('e-special', 'f1', 'Special Edition', { editionType: 'SPECIAL' }),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    // STANDARD edition's searchText should not contain the literal name.
+    const standard = await store.getEdition('e-standard')
+    expect(standard?.searchText).not.toContain('standard edition')
+    // But it should still match brand and flavour.
+    expect(standard?.searchText).toContain('search brand')
+    expect(standard?.searchText).toContain('search flavour')
+
+    // SPECIAL edition's searchText includes its name.
+    const special = await store.getEdition('e-special')
+    expect(special?.searchText).toContain('special edition')
+
+    // Search finds STANDARD by brand/flavour, not by its literal name.
+    const byBrand = await store.searchEditions('search brand')
+    expect(byBrand.length).toBeGreaterThan(0)
+    const foundStandard = byBrand.find((e) => e.id === 'e-standard')
+    expect(foundStandard).toBeDefined()
+
+    // Search finds SPECIAL by its name.
+    const byName = await store.searchEditions('special edition')
+    expect(byName.length).toBeGreaterThan(0)
+    const foundSpecial = byName.find((e) => e.id === 'e-special')
+    expect(foundSpecial).toBeDefined()
   })
 })

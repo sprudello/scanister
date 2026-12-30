@@ -165,6 +165,7 @@ class PointsIntegrationTest {
         .andExpect(jsonPath("$.bonusSum").value(10))
         .andExpect(jsonPath("$.breakdown.length()").value(1))
         .andExpect(jsonPath("$.breakdown[0].editionId").value(editionId))
+        .andExpect(jsonPath("$.breakdown[0].editionType").value("SPECIAL"))
         .andExpect(jsonPath("$.breakdown[0].rarity").value(5))
         .andExpect(jsonPath("$.breakdown[0].owners").value(1))
         .andExpect(jsonPath("$.breakdown[0].activeMembers").value(3))
@@ -959,7 +960,57 @@ class PointsIntegrationTest {
     assertThat(aliceBonusDAfterUndo).isEqualTo(10);
   }
 
-  // --- Test 8: M=0 and unknown user return zero rank null ---
+  // --- Test 8: Breakdown includes editionType (SPECIAL default, STANDARD when set) ---
+
+  @Test
+  void breakdownIncludesEditionType() throws Exception {
+    String brandId = createBrand(bobCookie, "Edition Type Brand");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // Create a SPECIAL edition (default for named editions).
+    String specialEditionId = createEdition(bobCookie, flavourId, "Summer Edition");
+
+    // Alice discovers the Special edition.
+    String alicePhotoSpecial = insertPhoto(specialEditionId, aliceId);
+    createFindViaApi(aliceCookie, specialEditionId, alicePhotoSpecial, "2026-01-01T09:00:00Z");
+
+    // Breakdown item for Special edition has editionType SPECIAL.
+    mockMvc
+        .perform(get("/api/points/me").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.breakdown.length()").value(1))
+        .andExpect(jsonPath("$.breakdown[0].editionId").value(specialEditionId))
+        .andExpect(jsonPath("$.breakdown[0].editionType").value("SPECIAL"));
+
+    // Create a STANDARD edition under the same flavour.
+    String standardEditionId = createStandardEdition(bobCookie, flavourId);
+
+    // Alice discovers the Standard edition.
+    String alicePhotoStandard = insertPhoto(standardEditionId, aliceId);
+    createFindViaApi(aliceCookie, standardEditionId, alicePhotoStandard, "2026-01-01T09:30:00Z");
+
+    // Breakdown now has two items; find the Standard one and verify editionType STANDARD.
+    MvcResult result =
+        mockMvc
+            .perform(get("/api/points/me").cookie(aliceCookie))
+            .andExpect(status().isOk())
+            .andReturn();
+    String body = result.getResponse().getContentAsString();
+    List<Map<String, Object>> breakdown = JsonPath.read(body, "$.breakdown");
+
+    Map<String, Object> standardItem = null;
+    for (Map<String, Object> item : breakdown) {
+      if (standardEditionId.equals(item.get("editionId"))) {
+        standardItem = item;
+        break;
+      }
+    }
+
+    assertThat(standardItem).isNotNull();
+    assertThat(standardItem).containsEntry("editionType", "STANDARD");
+  }
+
+  // --- Test 9: M=0 and unknown user return zero rank null ---
 
   @Test
   void mZeroAndUnknownUserReturnZeroRankNull() throws Exception {
@@ -1041,6 +1092,21 @@ class PointsIntegrationTest {
                     .cookie(cookie)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"" + name + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    return JsonPath.read(body, "$.id");
+  }
+
+  private String createStandardEdition(Cookie cookie, String flavourId) throws Exception {
+    String body =
+        mockMvc
+            .perform(
+                post("/api/catalog/editions")
+                    .cookie(cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}"))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse()

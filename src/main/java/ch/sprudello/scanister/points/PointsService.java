@@ -301,6 +301,7 @@ public class PointsService {
         Map<String, Object> breakdownItem = new LinkedHashMap<>();
         breakdownItem.put("editionId", canonicalId);
         breakdownItem.put("editionName", canonical.name());
+        breakdownItem.put("editionType", canonical.editionType());
         breakdownItem.put("brandId", brand.id());
         breakdownItem.put("brandName", brand.name());
         breakdownItem.put("flavourId", flavour.id());

@@ -1270,6 +1270,174 @@ class MutationEditionFindIntegrationTest {
     assertThat(countRows("sync_changes")).isEqualTo(syncChangesBefore);
   }
 
+  // --- E11-S3: Standard edition type in CREATE_EDITION_FIND ---
+
+  @Test
+  void createEditionFindWithStandardTypeCreatesAtomicEditionPhotoAndFind() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION_FIND",
+            "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+            photoJson(800, 600, 200, 150));
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+    String findId = (String) JsonPath.read(first, "$.result.find.id");
+    String photoId = (String) JsonPath.read(first, "$.result.find.photoId");
+
+    assertThat(editionId).isNotBlank();
+    assertThat(findId).isNotBlank();
+    assertThat(photoId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionType")).isEqualTo("STANDARD");
+    assertThat((String) JsonPath.read(first, "$.result.name")).isEqualTo("Standard");
+
+    // Exactly one edition, photo and find created atomically.
+    assertThat(countRows("editions")).isEqualTo(1);
+    assertThat(countRows("photos")).isEqualTo(1);
+    assertThat(countRows("finds")).isEqualTo(1);
+    assertThat(listPhotosDir()).hasSize(2);
+
+    String dbEditionType =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_type FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbEditionType).isEqualTo("STANDARD");
+  }
+
+  @Test
+  void createEditionFindSecondStandardReturns409WithRollbackAndCleanup() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    // First Standard edition+find via mutation.
+    String firstBody =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION_FIND",
+            "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+            photoJson(800, 600, 200, 150));
+    String first = postMutation(aliceCookie, firstBody, "applied");
+    String existingEditionId = (String) JsonPath.read(first, "$.result.id");
+
+    int filesBefore = listPhotosDir().size();
+    int syncChangesBefore = countRows("sync_changes");
+
+    // Second Standard edition under the same flavour -> 409 STANDARD_EDITION_EXISTS.
+    String secondClientMutationId = UUID.randomUUID().toString();
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        secondClientMutationId,
+                        "CREATE_EDITION_FIND",
+                        "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+                        photoJson(800, 600, 200, 150))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("STANDARD_EDITION_EXISTS"))
+        .andExpect(jsonPath("$.error.existingEditionId").value(existingEditionId));
+
+    // Rollback: only the first edition, photo and find remain.
+    assertThat(countRows("editions")).isEqualTo(1);
+    assertThat(countRows("photos")).isEqualTo(1);
+    assertThat(countRows("finds")).isEqualTo(1);
+
+    // No idempotency row for the failed attempt.
+    Integer mutationRows =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM client_mutations WHERE user_id = ? AND client_mutation_id = ?",
+            Integer.class,
+            aliceId,
+            secondClientMutationId);
+    assertThat(mutationRows).isZero();
+
+    // Photo files cleaned up: count unchanged.
+    assertThat(listPhotosDir()).hasSize(filesBefore);
+
+    // sync_changes unchanged by the failed attempt.
+    assertThat(countRows("sync_changes")).isEqualTo(syncChangesBefore);
+  }
+
+  @Test
+  void createEditionFindSpecialWithExplicitNameWorks() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION_FIND",
+            "{\"flavourId\":\""
+                + flavourId
+                + "\",\"editionType\":\"SPECIAL\",\"name\":\"Cherry Edition\"}",
+            photoJson(800, 600, 200, 150));
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+    assertThat(editionId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionType")).isEqualTo("SPECIAL");
+    assertThat((String) JsonPath.read(first, "$.result.name")).isEqualTo("Cherry Edition");
+
+    String dbEditionType =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_type FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbEditionType).isEqualTo("SPECIAL");
+  }
+
+  @Test
+  void createEditionFindLegacyNameStandardWithoutTypeIsStandard() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    // Legacy payload: name "Standard" without editionType -> treated as STANDARD.
+    String body =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_EDITION_FIND",
+            "{\"flavourId\":\"" + flavourId + "\",\"name\":\"Standard\"}",
+            photoJson(800, 600, 200, 150));
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+    assertThat(editionId).isNotBlank();
+    assertThat((String) JsonPath.read(first, "$.result.editionType")).isEqualTo("STANDARD");
+    assertThat((String) JsonPath.read(first, "$.result.name")).isEqualTo("Standard");
+
+    String dbEditionType =
+        jdbcTemplate.queryForObject(
+            "SELECT edition_type FROM editions WHERE id = ?", String.class, editionId);
+    assertThat(dbEditionType).isEqualTo("STANDARD");
+  }
+
+  @Test
+  void createEditionFindReplayReturnsStoredEditionType() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+    String clientMutationId = UUID.randomUUID().toString();
+
+    String body =
+        mutationBody(
+            clientMutationId,
+            "CREATE_EDITION_FIND",
+            "{\"flavourId\":\"" + flavourId + "\",\"editionType\":\"STANDARD\"}",
+            photoJson(800, 600, 200, 150));
+
+    String first = postMutation(aliceCookie, body, "applied");
+    String editionId = (String) JsonPath.read(first, "$.result.id");
+
+    // Replay: same clientMutationId returns the stored result including editionType.
+    String second = postMutation(aliceCookie, body, "replayed");
+    assertThat((String) JsonPath.read(second, "$.result.id")).isEqualTo(editionId);
+    assertThat((String) JsonPath.read(second, "$.result.editionType")).isEqualTo("STANDARD");
+    assertThat((String) JsonPath.read(second, "$.result.name")).isEqualTo("Standard");
+
+    // Counts remain 1 each; no extra rows or files from the replay.
+    assertThat(countRows("editions")).isEqualTo(1);
+    assertThat(countRows("photos")).isEqualTo(1);
+    assertThat(countRows("finds")).isEqualTo(1);
+    assertThat(listPhotosDir()).hasSize(2);
+  }
+
   // --- Helpers ---
 
   private Cookie sessionCookie(String userId) {

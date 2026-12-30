@@ -347,6 +347,7 @@ public class SyncService {
     map.put("flavourId", edition.flavourId());
     map.put("name", edition.name());
     map.put("normalizedName", edition.normalizedName());
+    map.put("editionType", edition.editionType());
     map.put("source", edition.source());
     map.put("createdBy", edition.createdBy());
     map.put("createdAt", Timestamps.format(edition.createdAt()));

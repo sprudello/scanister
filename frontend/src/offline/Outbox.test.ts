@@ -444,14 +444,149 @@ describe('Outbox', () => {
       const items = await listOutboxItems(store)
       expect(items).toHaveLength(0)
 
-      // Aliases recorded for brand and flavour; CREATE_EDITION_FIND is not aliased.
+      // Aliases recorded for brand, flavour and the atomic edition+find.
       expect(await resolveLocalId('local-b', store)).toBe('b-server')
       expect(await resolveLocalId('local-f', store)).toBe('f-server')
-      expect(await resolveLocalId('local-e', store)).toBe('local-e')
+      expect(await resolveLocalId('local-e', store)).toBe('e-server')
       // Unknown local ID returns unchanged.
       expect(await resolveLocalId('local-unknown', store)).toBe('local-unknown')
       // Non-local IDs pass through unchanged.
       expect(await resolveLocalId('server-id', store)).toBe('server-id')
+    })
+
+    it('reconciles ATTACH_EAN editionId after CREATE_EDITION_FIND and records alias', async () => {
+      // E11-S3: barcode attached to a new special edition created offline.
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e',
+            flavourId: 'f-server',
+            name: 'Atomic Edition',
+            source: 'OURS',
+            clientFoundAt: '2026-12-30T12:00:00Z',
+          },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'ATTACH_EAN',
+          payload: { code: '1234567890123', editionId: 'local-e' },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        if (body.type === 'CREATE_EDITION_FIND') {
+          expect(body.payload.localId).toBe('local-e')
+          expect(body.photo?.fullBase64).toBeTruthy()
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'e-server', find: { id: 'find-server' } },
+          }
+        }
+        if (body.type === 'ATTACH_EAN') {
+          // The ATTACH_EAN payload should have been reconciled to use e-server.
+          expect(body.payload.editionId).toBe('e-server')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: '1234567890123' },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(2)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+
+      // Alias recorded for the atomic edition+find.
+      expect(await resolveLocalId('local-e', store)).toBe('e-server')
+    })
+
+    it('reconciles ATTACH_EAN editionId after replayed CREATE_EDITION_FIND and records alias', async () => {
+      // Same as above but the CREATE_EDITION_FIND is replayed (lost response).
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e',
+            flavourId: 'f-server',
+            name: 'Atomic Edition',
+            source: 'OURS',
+            clientFoundAt: '2026-12-30T12:00:00Z',
+          },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'ATTACH_EAN',
+          payload: { code: '1234567890123', editionId: 'local-e' },
+        },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        if (body.type === 'CREATE_EDITION_FIND') {
+          callCount++
+          if (callCount === 1) {
+            // Simulate server applied but response lost.
+            throw new NetworkError('offline')
+          }
+          // Second attempt: server replays with the original result.
+          return {
+            status: 'replayed',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'e-server', find: { id: 'find-server' } },
+          }
+        }
+        if (body.type === 'ATTACH_EAN') {
+          // The ATTACH_EAN payload should have been reconciled to use e-server.
+          expect(body.payload.editionId).toBe('e-server')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: '1234567890123' },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(2)
+
+      // Flush again with force to bypass nextRetryAt.
+      const summary2 = await flushOutbox({ store, submit: submitMock, force: true })
+
+      expect(summary2.replayed).toBe(1)
+      expect(summary2.applied).toBe(1)
+      expect(summary2.pending).toBe(0)
+      expect(summary2.failed).toBe(0)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+
+      // Alias recorded for the atomic edition+find even on replay.
+      expect(await resolveLocalId('local-e', store)).toBe('e-server')
     })
 
     it('replays CREATE_EDITION_FIND with the same clientMutationId after lost response', async () => {

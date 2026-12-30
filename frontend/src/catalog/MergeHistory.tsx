@@ -7,6 +7,7 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
+import { editionDisplayNameFromParts } from './editionDisplay'
 import { formatDate } from '../lib/formatDate'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
 
@@ -14,6 +15,8 @@ type Props = {
   editionId: string
   refreshKey?: number
   onUndone?: () => void
+  /** Flavour name used to display Standard editions by their flavour name (E11-S3). */
+  flavourName?: string
 }
 
 type FetchResult = {
@@ -37,7 +40,7 @@ function isRelevant(merge: MergeRecord, editionId: string): boolean {
  * Active, undoable merges can be undone inline with a confirmation step.
  * Mobile-first with ≥44px tap targets.
  */
-export default function MergeHistory({ editionId, refreshKey, onUndone }: Props) {
+export default function MergeHistory({ editionId, refreshKey, onUndone, flavourName }: Props) {
   const [reloadKey, setReloadKey] = useState(0)
   const [result, setResult] = useState<FetchResult | null>(null)
 
@@ -122,6 +125,19 @@ export default function MergeHistory({ editionId, refreshKey, onUndone }: Props)
             const isUndoing = undoingId === merge.id
             const undoBusy = undoingId !== null
 
+            // Display names: a Standard edition shows the flavour name; a Special
+            // (or missing/unknown type) keeps its own name.
+            const sourceName = editionDisplayNameFromParts(
+              merge.sourceEditionName,
+              merge.sourceEditionType,
+              flavourName,
+            )
+            const targetName = editionDisplayNameFromParts(
+              merge.targetEditionName,
+              merge.targetEditionType,
+              flavourName,
+            )
+
             return (
               <li
                 key={merge.id}
@@ -129,11 +145,10 @@ export default function MergeHistory({ editionId, refreshKey, onUndone }: Props)
               >
                 <div
                   className="text-sm"
-                  aria-label={`${merge.sourceEditionName} ${en.merge.historyMergedInto} ${merge.targetEditionName}`}
+                  aria-label={`${sourceName} ${en.merge.historyMergedInto} ${targetName}`}
                 >
-                  <span className="font-bold">{merge.sourceEditionName}</span>{' '}
-                  <span aria-hidden="true">→</span>{' '}
-                  <span className="font-bold">{merge.targetEditionName}</span>
+                  <span className="font-bold">{sourceName}</span> <span aria-hidden="true">→</span>{' '}
+                  <span className="font-bold">{targetName}</span>
                 </div>
                 <div className="text-sm text-text-muted">
                   {en.merge.historyMergedBy
@@ -155,7 +170,7 @@ export default function MergeHistory({ editionId, refreshKey, onUndone }: Props)
                     variant="secondary"
                     className="self-start text-red-400"
                     disabled={undoBusy}
-                    aria-label={`${en.merge.historyUndoLabel.replace('{source}', merge.sourceEditionName).replace('{target}', merge.targetEditionName)}`}
+                    aria-label={`${en.merge.historyUndoLabel.replace('{source}', sourceName).replace('{target}', targetName)}`}
                     onClick={() => {
                       setUndoError(null)
                       setConfirmingId(merge.id)
@@ -174,7 +189,7 @@ export default function MergeHistory({ editionId, refreshKey, onUndone }: Props)
                         className="text-red-400"
                         loading={isUndoing}
                         disabled={undoBusy && !isUndoing}
-                        aria-label={`${en.merge.historyConfirmUndoLabel.replace('{source}', merge.sourceEditionName).replace('{target}', merge.targetEditionName)}`}
+                        aria-label={`${en.merge.historyConfirmUndoLabel.replace('{source}', sourceName).replace('{target}', targetName)}`}
                         onClick={() => {
                           void handleUndo(merge)
                         }}

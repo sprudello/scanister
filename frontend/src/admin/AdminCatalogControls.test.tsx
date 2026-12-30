@@ -18,6 +18,7 @@ const mockDeletedEdition: DeletedEdition = {
   id: 'e1',
   name: '330ml',
   flavourId: 'f1',
+  editionType: 'SPECIAL',
   flavourName: 'Original',
   brandId: 'b1',
   brandName: 'Red Bull',
@@ -225,6 +226,43 @@ describe('DeletedEditionsAdminSection', () => {
     expect(within(container).getAllByText(/Red Bull · Original/)).toHaveLength(2)
     expect(within(container).getAllByText(/Deleted 02\.10\.2026/).length).toBeGreaterThan(0)
     expect(within(container).getByText('by Bob')).toBeInTheDocument()
+  })
+
+  it('shows the flavour name and uses it in restore labels for a deleted STANDARD edition', async () => {
+    const standardEdition: DeletedEdition = {
+      id: 'e9',
+      name: 'Standard',
+      flavourId: 'f1',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+      brandId: 'b1',
+      brandName: 'Red Bull',
+      deleted: true,
+      deletedAt: '2026-10-03T12:00:00.000Z',
+      deletedBy: 'u1',
+      deletedByName: 'Alice',
+    }
+
+    vi.mocked(catalogApi.getDeletedEditionsAdmin).mockResolvedValue([standardEdition])
+
+    render(<DeletedEditionsAdminSection />)
+
+    // Headline shows the flavour name, never the literal "Standard".
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Standard')).not.toBeInTheDocument()
+
+    const restoreButton = screen.getByRole('button', {
+      name: en.catalogAdmin.restoreLabel.replace('{name}', 'Original'),
+    })
+    fireEvent.click(restoreButton)
+
+    expect(
+      screen.getByRole('button', {
+        name: en.catalogAdmin.restoreConfirmLabel.replace('{name}', 'Original'),
+      }),
+    ).toBeInTheDocument()
   })
 
   it('shows empty state when no deleted editions', async () => {

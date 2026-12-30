@@ -111,6 +111,7 @@ public class CollectionService {
     map.put("findId", find.id());
     map.put("editionId", canonicalEditionId);
     map.put("editionName", entry.canonicalEdition().name());
+    map.put("editionType", entry.canonicalEdition().editionType());
     map.put("brandId", row.brandId());
     map.put("brandName", row.brandName());
     map.put("flavourId", row.flavourId());

@@ -95,6 +95,7 @@ public class CatalogController {
     Map<String, Object> body = JsonBody.parse(rawBody);
 
     String flavourId = JsonBody.strictString(body, "flavourId");
+    String editionType = JsonBody.strictString(body, "editionType");
     String name = JsonBody.strictString(body, "name");
     String source = JsonBody.strictString(body, "source");
 
@@ -102,7 +103,9 @@ public class CatalogController {
       throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "flavourId is required");
     }
 
-    Map<String, Object> edition = catalogService.createEdition(flavourId, name, source, user.id());
+    // The name is optional: the service validates it per edition type (E11-S3).
+    Map<String, Object> edition =
+        catalogService.createEdition(flavourId, editionType, name, source, user.id());
     return ResponseEntity.ok(edition);
   }
 }

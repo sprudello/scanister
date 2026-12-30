@@ -126,6 +126,7 @@ public class MutationService {
     PhotoRepository.PhotoRecord preparedPhoto = null;
     String editionId = null;
     String flavourId = null;
+    String editionType = null;
     String name = null;
     String source = null;
     String clientFoundAt = null;
@@ -175,6 +176,7 @@ public class MutationService {
       if (flavourId == null || flavourId.isBlank()) {
         throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "flavourId is required");
       }
+      editionType = JsonBody.strictString(payload, "editionType");
       name = JsonBody.strictString(payload, "name");
       source = JsonBody.strictString(payload, "source");
       clientFoundAt = JsonBody.strictString(payload, "clientFoundAt");
@@ -188,6 +190,7 @@ public class MutationService {
     final PhotoRepository.PhotoRecord finalPreparedPhoto = preparedPhoto;
     final String finalEditionId = editionId;
     final String finalFlavourId = flavourId;
+    final String finalEditionType = editionType;
     final String finalName = name;
     final String finalSource = source;
     final String finalClientFoundAt = clientFoundAt;
@@ -230,7 +233,7 @@ public class MutationService {
                   case "CREATE_EDITION_FIND" -> {
                     Map<String, Object> edition =
                         catalogService.createEdition(
-                            finalFlavourId, finalName, finalSource, user.id());
+                            finalFlavourId, finalEditionType, finalName, finalSource, user.id());
                     String newEditionId = (String) edition.get("id");
 
                     // Build a copy of the prepared photo record with the new edition id.
@@ -356,9 +359,10 @@ public class MutationService {
 
   private Map<String, Object> createEdition(Map<String, Object> payload, String userId) {
     String flavourId = JsonBody.strictString(payload, "flavourId");
+    String editionType = JsonBody.strictString(payload, "editionType");
     String name = JsonBody.strictString(payload, "name");
     String source = JsonBody.strictString(payload, "source");
-    return catalogService.createEdition(flavourId, name, source, userId);
+    return catalogService.createEdition(flavourId, editionType, name, source, userId);
   }
 
   private Map<String, Object> attachEan(Map<String, Object> payload, String userId) {

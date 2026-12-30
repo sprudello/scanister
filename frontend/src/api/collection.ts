@@ -4,6 +4,7 @@
  */
 
 import { apiFetch, apiJson } from './client'
+import type { EditionType } from './catalog'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -37,6 +38,8 @@ export type CollectionItem = {
   findId: string
   editionId: string
   editionName: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
   brandId: string
   brandName: string
   flavourId: string

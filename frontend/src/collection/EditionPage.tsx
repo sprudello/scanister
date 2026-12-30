@@ -22,6 +22,7 @@ import type { LocalEditionDetail } from '../offline/localCatalog'
 import { isLocalCatalogueSynced, readLocalEdition } from '../offline/localCatalog'
 import { CATALOGUE_UPDATED_EVENT, notifyCatalogueMutation } from '../offline/SyncManager'
 import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
+import { editionDisplayName, editionTypeOf } from '../catalog/editionDisplay'
 import FindForm from './FindForm'
 
 type Props = {
@@ -214,6 +215,9 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
   const places = edition.places ?? []
   const owners = edition.owners ?? []
   const myFind = edition.myFind
+  // Standard editions show the flavour name discreetly (E11-S3); Special keeps its own name.
+  const displayName = editionDisplayName(edition, edition.flavourName)
+  const isStandard = editionTypeOf(edition) === 'STANDARD'
 
   return (
     <div className="flex flex-col gap-4">
@@ -230,8 +234,15 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
         {edition.brandName} · {edition.flavourName}
       </p>
 
-      {/* Edition name */}
-      <h1 className="m-0 text-2xl font-bold">{edition.name}</h1>
+      {/* Edition name (Standard shows the flavour name with a discreet badge) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="m-0 text-2xl font-bold">{displayName}</h1>
+        {isStandard && (
+          <span className="rounded-full bg-card px-2 py-0.5 text-xs text-text-muted">
+            {en.editionPage.standardBadge}
+          </span>
+        )}
+      </div>
 
       {/* Actions: edit name, merge */}
       {!online ? (
@@ -243,15 +254,17 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {/* Edit name (E3-S2) */}
-          <NameEditor
-            currentName={edition.name}
-            inputId="edit-edition-name"
-            onSave={async (name: string) => {
-              await updateEditionName(edition.id, name)
-            }}
-            onSaved={retry}
-          />
+          {/* Edit name (E3-S2); hidden for Standard editions, which cannot be renamed. */}
+          {!isStandard && (
+            <NameEditor
+              currentName={edition.name}
+              inputId="edit-edition-name"
+              onSave={async (name: string) => {
+                await updateEditionName(edition.id, name)
+              }}
+              onSaved={retry}
+            />
+          )}
 
           {/* Merge edition (E3-S3): only for active editions. */}
           {!edition.mergedIntoId && (
@@ -264,7 +277,7 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
           {isAdmin === true && (
             <DeleteEditionControl
               editionId={edition.id}
-              editionName={edition.name}
+              editionName={displayName}
               onDeleted={() => navigate('/catalog')}
             />
           )}
@@ -275,7 +288,7 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
       {edition.titlePhotoId && titlePhotoFailedId !== edition.id ? (
         <img
           src={photoUrl(edition.titlePhotoId)}
-          alt={edition.name}
+          alt={displayName}
           className="w-full rounded-lg"
           onError={() => setTitlePhotoFailedId(edition.id)}
         />
@@ -416,7 +429,7 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
               setShowFindForm(false)
               setFindQueued(false)
             }}
-            editionName={edition.name}
+            editionName={displayName}
             onQueued={() => {
               setFindQueued(true)
               setReloadKey((k) => k + 1)
@@ -436,7 +449,12 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
 
       {/* Merge history with undo (E3-S4): needs network; show notice offline. */}
       {online ? (
-        <MergeHistory editionId={edition.id} refreshKey={reloadKey} onUndone={retry} />
+        <MergeHistory
+          editionId={edition.id}
+          refreshKey={reloadKey}
+          onUndone={retry}
+          flavourName={edition.flavourName}
+        />
       ) : (
         <p role="status" className="m-0 text-sm text-text-muted">
           {en.offline.mergeHistoryOffline}

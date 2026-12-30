@@ -47,7 +47,10 @@ public class MergeService {
 
   /**
    * Merges the source edition into the target edition. All finds of both editions stay in place;
-   * the cluster's discoverer, title photo and discovery bonuses are recomputed afterwards.
+   * the cluster's discoverer, title photo and discovery bonuses are recomputed afterwards. A
+   * Standard source may only be merged into a Standard target (legacy duplicate cleanup); merging
+   * it into a Special edition is rejected with 400 VALIDATION_ERROR to keep every flavour's usable
+   * Standard edition intact.
    */
   @Transactional
   public Map<String, Object> merge(String sourceId, String rawTargetId, String mergedBy) {
@@ -67,12 +70,28 @@ public class MergeService {
 
     // Only editions of the same flavour can be merged. Checked before already-merged conflicts so
     // validation order matches docs: blank/missing target -> source/target missing/deleted -> self
-    // -> cross-flavour 400 -> already-merged conflicts.
+    // -> cross-flavour 400 -> standard-into-special 400 -> already-merged conflicts.
     if (!source.flavourId().equals(target.flavourId())) {
       throw new ApiException(
           HttpStatus.BAD_REQUEST,
           "VALIDATION_ERROR",
           "Cannot merge editions of different flavours");
+    }
+
+    // Data integrity (E11-S3): merging a Standard source into a non-Standard target would leave
+    // the flavour without a usable Standard edition while the merged Standard alias still blocks
+    // creating or restoring one. Standard -> Standard (legacy duplicate cleanup), Special ->
+    // Standard and Special -> Special remain allowed; a missing/null type is treated as SPECIAL.
+    String sourceType =
+        source.editionType() != null ? source.editionType() : EditionRepository.TYPE_SPECIAL;
+    String targetType =
+        target.editionType() != null ? target.editionType() : EditionRepository.TYPE_SPECIAL;
+    if (EditionRepository.TYPE_STANDARD.equals(sourceType)
+        && !EditionRepository.TYPE_STANDARD.equals(targetType)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Cannot merge a standard edition into a special edition");
     }
 
     // No-op: the source is already merged into this exact target. A source whose chain resolves to
@@ -237,6 +256,21 @@ public class MergeService {
     map.put("sourceEditionName", record.sourceEditionName());
     map.put("targetEditionId", record.targetEditionId());
     map.put("targetEditionName", record.targetEditionName());
+    // Edition types (E11-S3): look up the current type from the editions table. Fall back to
+    // SPECIAL
+    // if the row is missing (should not happen in normal operation, but defensive).
+    String sourceType =
+        editionRepository
+            .findById(record.sourceEditionId())
+            .map(e -> e.editionType() != null ? e.editionType() : EditionRepository.TYPE_SPECIAL)
+            .orElse(EditionRepository.TYPE_SPECIAL);
+    map.put("sourceEditionType", sourceType);
+    String targetType =
+        editionRepository
+            .findById(record.targetEditionId())
+            .map(e -> e.editionType() != null ? e.editionType() : EditionRepository.TYPE_SPECIAL)
+            .orElse(EditionRepository.TYPE_SPECIAL);
+    map.put("targetEditionType", targetType);
     // The target may itself have been merged away since: report the final canonical edition.
     map.put("canonicalEditionId", canonicalResolver.resolveCanonicalId(record.targetEditionId()));
     map.put("mergedBy", record.mergedBy());

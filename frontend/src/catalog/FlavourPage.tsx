@@ -223,6 +223,7 @@ export default function FlavourPage({ flavourId }: Props) {
 
       <EditionList
         editions={flavour.editions}
+        flavourName={flavour.name}
         onSelect={handleOpenEdition}
         onYours={handleYours}
         emptyMessage={en.catalogBrowse.noEditions}

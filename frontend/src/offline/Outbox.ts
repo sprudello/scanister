@@ -253,9 +253,10 @@ export function dispatchOutboxChanged(): void {
 
 /**
  * In-memory alias map per store instance: local temp ID -> server ID assigned
- * by the server for a CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION mutation.
- * Kept in a WeakMap so it is garbage-collected with the store and does not
- * survive a page reload (flow state intentionally resets).
+ * by the server for a CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION or atomic
+ * CREATE_EDITION_FIND mutation. Kept in a WeakMap so it is garbage-collected
+ * with the store and does not survive a page reload (flow state intentionally
+ * resets).
  */
 const aliasMaps = new WeakMap<CatalogueStore, Map<string, string>>()
 
@@ -693,21 +694,22 @@ async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<
         applied++
       }
 
-      // Reconcile temp IDs for created entities. For CREATE_EDITION_FIND the
-      // result.id is the server edition id, but no other records reference it
-      // (the find/edition are one atomic mutation), so only
-      // CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION reconcile.
+      // Reconcile temp IDs for created entities. CREATE_EDITION_FIND creates an
+      // edition whose server id is returned as result.id; queued records such as
+      // ATTACH_EAN may still reference the local edition id and must be rewritten.
       const resultId = response.result.id
       if (typeof resultId === 'string') {
         const localId =
           typeof payload.localId === 'string' ? payload.localId : item.clientMutationId
 
         if (resultId !== localId) {
-          // Only reconcile for CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION.
+          // Reconcile for CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION and the
+          // atomic CREATE_EDITION_FIND (its result.id is the server edition id).
           if (
             item.type === 'CREATE_BRAND' ||
             item.type === 'CREATE_FLAVOUR' ||
-            item.type === 'CREATE_EDITION'
+            item.type === 'CREATE_EDITION' ||
+            item.type === 'CREATE_EDITION_FIND'
           ) {
             await reconcileTempIds(store, items, item.clientMutationId, localId, resultId, epoch)
             // Remember the alias so later lookups (e.g. resolveLocalId) can

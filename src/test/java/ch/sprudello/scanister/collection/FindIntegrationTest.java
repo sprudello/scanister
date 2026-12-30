@@ -14,6 +14,7 @@ import ch.sprudello.scanister.auth.RequestLoggingFilter;
 import ch.sprudello.scanister.auth.SessionService;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.auth.UserRepository;
+import ch.sprudello.scanister.catalog.EditionRepository;
 import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -947,6 +948,9 @@ class FindIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].editionId").value(editionId))
         .andExpect(jsonPath("$[0].editionName").value("Original 330ml"))
+        // Edition type (E11-S3): the fixture inserts editions without a type, so SPECIAL is the
+        // schema default.
+        .andExpect(jsonPath("$[0].editionType").value(EditionRepository.TYPE_SPECIAL))
         .andExpect(jsonPath("$[0].brandName").value("Red Bull"))
         .andExpect(jsonPath("$[0].flavourName").value("Original"))
         .andExpect(jsonPath("$[0].photoId").value(photo))
@@ -1278,6 +1282,9 @@ class FindIntegrationTest {
         .andExpect(jsonPath("$.length()").value(1))
         .andExpect(jsonPath("$[0].editionId").value(e1))
         .andExpect(jsonPath("$[0].editionName").value("250ml"))
+        // Canonical edition type (E11-S3): both editions were inserted without a type, so the
+        // schema default SPECIAL is reported.
+        .andExpect(jsonPath("$[0].editionType").value(EditionRepository.TYPE_SPECIAL))
         .andExpect(jsonPath("$[0].photoId").value(alicePhotoE3))
         .andExpect(jsonPath("$[0].effectiveFoundAt").value("2026-01-01T08:00:00.000Z"));
 
@@ -1287,6 +1294,28 @@ class FindIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.length()").value(1))
         .andExpect(jsonPath("$[0].editionId").value(e1));
+  }
+
+  @Test
+  void collectionItemReportsStandardEditionType() throws Exception {
+    String brandId = insertBrand("Standard Type Brand");
+    String flavourId = insertFlavour(brandId, "Original");
+    // Inserted without a type (schema default SPECIAL), then switched to STANDARD via SQL: the
+    // collection item must report the canonical edition's current type. The name avoids the
+    // reserved built-in "standard" so no other creation path could clash with it.
+    String standardEditionId = insertEdition(flavourId, "Classic");
+    jdbcTemplate.update(
+        "UPDATE editions SET edition_type = 'STANDARD' WHERE id = ?", standardEditionId);
+
+    String alicePhoto = uploadPhoto(aliceCookie, standardEditionId);
+    createFind(aliceCookie, standardEditionId, alicePhoto, null);
+
+    mockMvc
+        .perform(get("/api/collections/me").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].editionId").value(standardEditionId))
+        .andExpect(jsonPath("$[0].editionType").value(EditionRepository.TYPE_STANDARD));
   }
 
   @Test

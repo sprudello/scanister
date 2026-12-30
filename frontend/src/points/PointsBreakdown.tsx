@@ -7,6 +7,7 @@ import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
 import { navigate } from '../app/router'
+import { editionDisplayName } from '../catalog/editionDisplay'
 
 /** Map error to friendly message. */
 function errorMessageFor(error: unknown): string {
@@ -126,6 +127,13 @@ export default function PointsBreakdown() {
                 .replace('{owners}', String(item.owners))
                 .replace('{activeMembers}', String(item.activeMembers))
 
+              // A Standard edition shows the flavour name; a Special (or missing/unknown
+              // type) keeps its own name.
+              const displayName = editionDisplayName(
+                { name: item.editionName, editionType: item.editionType },
+                item.flavourName,
+              )
+
               return (
                 <li key={item.editionId}>
                   <button
@@ -133,7 +141,7 @@ export default function PointsBreakdown() {
                     onClick={() => navigate('/editions/' + encodeURIComponent(item.editionId))}
                     className="flex min-h-11 w-full cursor-pointer flex-col gap-1 rounded-lg bg-canvas p-3 text-left"
                   >
-                    <span className="text-sm font-bold">{item.editionName}</span>
+                    <span className="text-sm font-bold">{displayName}</span>
                     <span className="text-xs text-text-muted">
                       {item.brandName} · {item.flavourName}
                     </span>

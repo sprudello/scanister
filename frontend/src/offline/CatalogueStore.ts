@@ -25,7 +25,7 @@
  * - `lookupEan` resolves merged edition targets to their canonical edition.
  */
 
-import type { EanLookup } from '../api/catalog'
+import type { EditionType, EanLookup } from '../api/catalog'
 import { normalizeName } from '../lib/normalizeName'
 import { CATALOGUE_DB_NAME, CATALOGUE_DB_VERSION, CATALOGUE_STORE_NAMES } from './schema'
 import type {
@@ -152,14 +152,22 @@ async function getOne<T>(
   return requestResult<T | undefined>(store.get(key) as IDBRequest<T | undefined>)
 }
 
-/** Build the searchable text blob for an edition (used on write and overlay). */
+/**
+ * Build the searchable text blob for an edition (used on write and overlay).
+ * A STANDARD edition's search text uses brand + flavour + places only; the
+ * generic literal 'Standard' name is never added. A SPECIAL edition includes
+ * its own name as before. `editionType` is optional; a missing value is
+ * treated as 'SPECIAL'.
+ */
 function buildSearchText(
   brandName: string,
   flavourName: string,
   editionName: string,
   places: Array<{ placeText: string | null; placeCountry: string | null }>,
+  editionType?: EditionType,
 ): string {
-  const parts = [brandName, flavourName, editionName]
+  const parts = [brandName, flavourName]
+  if (editionType !== 'STANDARD') parts.push(editionName)
   for (const place of places) {
     if (place.placeText) parts.push(place.placeText)
     if (place.placeCountry) parts.push(place.placeCountry)
@@ -197,6 +205,25 @@ function isValidEditionPoints(value: unknown): boolean {
     Number.isFinite(value.discovererBonus) &&
     typeof value.activeBonus === 'boolean'
   )
+}
+
+/**
+ * Validate the optional `editionType` field on a synced edition (E11-S3). A
+ * missing or null value is accepted (backward compatibility: rows cached before
+ * this field existed); any other value must be exactly 'STANDARD' or 'SPECIAL'.
+ */
+function isValidEditionType(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  return value === 'STANDARD' || value === 'SPECIAL'
+}
+
+/**
+ * Normalize a synced edition's `editionType` for storage (E11-S3). A missing or
+ * null value defaults to 'SPECIAL' so stored rows always carry the field; the
+ * input is already validated by {@link isValidEditionType}.
+ */
+function normalizeEditionType(value: unknown): EditionType {
+  return value === 'STANDARD' ? 'STANDARD' : 'SPECIAL'
 }
 
 /**
@@ -304,7 +331,8 @@ function validateSyncResponse(response: unknown): asserts response is SyncCatalo
   // editions: id/flavourId/name/normalizedName strings, source valid, mergedIntoId
   // string|null, deleted boolean, deletedAt string|null, canonicalId string,
   // eans array of strings, ownerCount number, places array of objects, optional
-  // points breakdown.
+  // points breakdown, optional editionType ('STANDARD'|'SPECIAL'; missing/null
+  // accepted for backward compatibility).
   for (const edition of response.editions as unknown[]) {
     if (
       !isPlainObject(edition) ||
@@ -322,7 +350,8 @@ function validateSyncResponse(response: unknown): asserts response is SyncCatalo
       typeof edition.ownerCount !== 'number' ||
       !Array.isArray(edition.places) ||
       !(edition.places as unknown[]).every((place) => isPlainObject(place)) ||
-      (edition.points !== undefined && !isValidEditionPoints(edition.points))
+      (edition.points !== undefined && !isValidEditionPoints(edition.points)) ||
+      !isValidEditionType(edition.editionType)
     ) {
       throw new Error('Invalid sync response')
     }
@@ -430,6 +459,9 @@ function syntheticEdition(
   const name = typeof payload.name === 'string' ? payload.name : (record.name ?? '')
   const id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
   const flavourId = typeof payload.flavourId === 'string' ? payload.flavourId : ''
+  // E11-S3: a pending STANDARD edition overlays as STANDARD; anything else
+  // (missing, null, unknown string) defaults to SPECIAL.
+  const editionType: EditionType = payload.editionType === 'STANDARD' ? 'STANDARD' : 'SPECIAL'
   return {
     id,
     flavourId,
@@ -452,7 +484,8 @@ function syntheticEdition(
     places: [],
     brandName,
     flavourName,
-    searchText: buildSearchText(brandName, flavourName, name, []),
+    editionType,
+    searchText: buildSearchText(brandName, flavourName, name, [], editionType),
     pending: true,
   }
 }
@@ -901,18 +934,28 @@ export class CatalogueStore {
         flavourStore.put(flavour as StoredFlavour)
       }
 
-      // Put editions with denormalized names and searchText.
+      // Put editions with denormalized names and searchText. The validated
+      // editionType is normalized here (missing/null -> 'SPECIAL') so stored
+      // rows always carry the field (E11-S3).
       const editionStore = tx.objectStore('editions')
       for (const edition of response.editions) {
         const flavour = flavourMap.get(edition.flavourId)
         const brand = flavour ? brandMap.get(flavour.brandId) : undefined
         const brandName = brand?.name ?? ''
         const flavourName = flavour?.name ?? ''
+        const editionType = normalizeEditionType(edition.editionType)
         const stored: StoredEdition = {
           ...edition,
+          editionType,
           brandName,
           flavourName,
-          searchText: buildSearchText(brandName, flavourName, edition.name, edition.places),
+          searchText: buildSearchText(
+            brandName,
+            flavourName,
+            edition.name,
+            edition.places,
+            editionType,
+          ),
         }
         editionStore.put(stored)
       }
@@ -999,11 +1042,21 @@ export class CatalogueStore {
       const brand = flavour ? brandMap.get(flavour.brandId) : undefined
       const brandName = brand?.name ?? ''
       const flavourName = flavour?.name ?? ''
+      // Normalize the validated editionType (missing/null -> 'SPECIAL') so
+      // memory rows match the IDB path (E11-S3).
+      const editionType = normalizeEditionType(edition.editionType)
       nextEditions.set(edition.id, {
         ...edition,
+        editionType,
         brandName,
         flavourName,
-        searchText: buildSearchText(brandName, flavourName, edition.name, edition.places),
+        searchText: buildSearchText(
+          brandName,
+          flavourName,
+          edition.name,
+          edition.places,
+          editionType,
+        ),
       })
     }
 
@@ -1719,6 +1772,9 @@ export class CatalogueStore {
             flavourName: flavour?.name ?? edition.flavourName,
             name: edition.name,
             normalizedName: edition.normalizedName,
+            // E11-S3: carry the (normalized) edition type so offline EAN lookups
+            // show the same display name as online ones; missing -> SPECIAL.
+            editionType: edition.editionType ?? 'SPECIAL',
           }
         }
       }
@@ -1757,6 +1813,9 @@ export class CatalogueStore {
           flavourName: flavour?.name ?? edition.flavourName,
           name: edition.name,
           normalizedName: edition.normalizedName,
+          // E11-S3: carry the (normalized) edition type so offline EAN lookups
+          // show the same display name as online ones; missing -> SPECIAL.
+          editionType: edition.editionType ?? 'SPECIAL',
         }
       }
     }

@@ -103,6 +103,7 @@ public class AdminCatalogService {
     map.put("id", edition.id());
     map.put("name", edition.name());
     map.put("flavourId", edition.flavourId());
+    map.put("editionType", edition.editionType());
     map.put("deleted", true);
     map.put("deletedAt", Timestamps.format(now));
     map.put("deletedBy", adminId);
@@ -128,23 +129,55 @@ public class AdminCatalogService {
           HttpStatus.CONFLICT, "EDITION_MERGED", "Cannot restore a merged edition", details);
     }
 
+    // A Standard edition cannot be restored while the flavour already has an active Standard
+    // (E11-S3): at most one active Standard per flavour.
+    boolean isStandard = EditionRepository.TYPE_STANDARD.equals(edition.editionType());
+    if (isStandard) {
+      Optional<EditionRepository.EditionRecord> existingStandard =
+          editionRepository.findActiveStandardByFlavour(edition.flavourId());
+      if (existingStandard.isPresent()) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("existingEditionId", existingStandard.get().id());
+        throw ApiException.withDetails(
+            HttpStatus.CONFLICT,
+            "STANDARD_EDITION_EXISTS",
+            "This flavour already has a Standard edition",
+            details);
+      }
+    }
+
     Instant now = clock.instant();
     int affected;
     try {
       affected = editionRepository.restore(id, now);
     } catch (DataAccessException e) {
-      // Race condition: another request recreated the same normalized name under this flavour.
-      Optional<EditionRepository.EditionRecord> raced =
-          editionRepository.findByFlavourAndNormalizedName(
-              edition.flavourId(), edition.normalizedName());
-      if (raced.isPresent() && !raced.get().id().equals(id)) {
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("existingEditionId", raced.get().id());
-        throw ApiException.withDetails(
-            HttpStatus.CONFLICT,
-            "DUPLICATE_EDITION",
-            "Edition with this name already exists under this flavour",
-            details);
+      if (isStandard) {
+        // Race condition: another request restored or created the flavour's Standard edition.
+        Optional<EditionRepository.EditionRecord> racedStandard =
+            editionRepository.findActiveStandardByFlavour(edition.flavourId());
+        if (racedStandard.isPresent() && !racedStandard.get().id().equals(id)) {
+          Map<String, Object> details = new LinkedHashMap<>();
+          details.put("existingEditionId", racedStandard.get().id());
+          throw ApiException.withDetails(
+              HttpStatus.CONFLICT,
+              "STANDARD_EDITION_EXISTS",
+              "This flavour already has a Standard edition",
+              details);
+        }
+      } else {
+        // Race condition: another request recreated the same normalized name under this flavour.
+        Optional<EditionRepository.EditionRecord> raced =
+            editionRepository.findByFlavourAndNormalizedName(
+                edition.flavourId(), edition.normalizedName());
+        if (raced.isPresent() && !raced.get().id().equals(id)) {
+          Map<String, Object> details = new LinkedHashMap<>();
+          details.put("existingEditionId", raced.get().id());
+          throw ApiException.withDetails(
+              HttpStatus.CONFLICT,
+              "DUPLICATE_EDITION",
+              "Edition with this name already exists under this flavour",
+              details);
+        }
       }
       // Not a duplicate after all (e.g. FK violation): rethrow the original error.
       throw e;
@@ -175,6 +208,7 @@ public class AdminCatalogService {
     map.put("id", edition.id());
     map.put("name", edition.name());
     map.put("flavourId", edition.flavourId());
+    map.put("editionType", edition.editionType());
     map.put("deleted", false);
     map.put("deletedAt", null);
     map.put("deletedBy", null);
@@ -189,6 +223,7 @@ public class AdminCatalogService {
           map.put("id", row.id());
           map.put("name", row.name());
           map.put("flavourId", row.flavourId());
+          map.put("editionType", row.editionType());
           map.put("flavourName", row.flavourName());
           map.put("brandId", row.brandId());
           map.put("brandName", row.brandName());

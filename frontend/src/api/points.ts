@@ -4,6 +4,7 @@
  */
 
 import { apiFetch } from './client'
+import type { EditionType } from './catalog'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -16,6 +17,8 @@ export type PointsBreakdownEdition = {
   brandName: string
   flavourId: string
   flavourName: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
   rarity: number
   owners: number
   activeMembers: number

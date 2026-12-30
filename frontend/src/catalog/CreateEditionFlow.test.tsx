@@ -8,9 +8,16 @@ import * as router from '../app/router'
 import * as outbox from '../offline/Outbox'
 import * as syncManager from '../offline/SyncManager'
 import * as pendingScans from '../offline/PendingScans'
+import * as localCatalog from '../offline/localCatalog'
 import useOnlineStatus from '../lib/useOnlineStatus'
 import { NetworkError } from '../lib/errors'
-import type { BrandDetail, BrandWithCounts, FlavourDetail, FlavourWithCounts } from '../api/catalog'
+import type {
+  BrandDetail,
+  BrandWithCounts,
+  EditionSummary,
+  FlavourDetail,
+  FlavourWithCounts,
+} from '../api/catalog'
 import type { CompressedPhoto } from '../photos/compressImage'
 import { en } from '../i18n/en'
 import {
@@ -45,6 +52,11 @@ vi.mock('../offline/Outbox', () => ({
 }))
 vi.mock('../offline/PendingScans', () => ({
   deletePendingScan: vi.fn(async () => {}),
+}))
+vi.mock('../offline/localCatalog', () => ({
+  readLocalBrands: vi.fn(async () => []),
+  readLocalBrand: vi.fn(async () => null),
+  readLocalFlavour: vi.fn(async () => null),
 }))
 vi.mock('../offline/SyncManager', () => ({
   notifyCatalogueMutation: vi.fn(),
@@ -111,6 +123,21 @@ function makeFlavour(
   }
 }
 
+/** Standard edition fixture (E11-S3): displayed with the flavour name. */
+function makeStandardEdition(overrides: Partial<EditionSummary> & { id: string }): EditionSummary {
+  return {
+    flavourId: 'f1',
+    name: 'Original',
+    normalizedName: 'original',
+    editionType: 'STANDARD',
+    source: 'OURS',
+    createdBy: 'u1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
 describe('CreateEditionFlow', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -122,7 +149,10 @@ describe('CreateEditionFlow', () => {
     vi.mocked(catalogApi.getFlavour).mockResolvedValue({
       ...makeFlavour({ id: 'f1', name: 'Original' }),
       brandName: 'Red Bull',
-      editions: [],
+      // A Standard edition exists by default (E11-S3): the new-edition form is
+      // Special-only with a name input. Tests needing the no-Standard variant
+      // override this fixture.
+      editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
     })
     vi.mocked(catalogApi.createBrand).mockResolvedValue({
       ...makeBrand({ id: 'b-new', name: 'New Brand' }),
@@ -135,6 +165,7 @@ describe('CreateEditionFlow', () => {
       flavourId: 'f1',
       name: 'New Edition',
       normalizedName: 'new edition',
+      editionType: 'SPECIAL',
       source: 'OURS',
       createdBy: 'u1',
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -172,6 +203,10 @@ describe('CreateEditionFlow', () => {
     vi.mocked(detectSimilarFlavours).mockResolvedValue([])
     vi.mocked(detectSimilarEditions).mockResolvedValue([])
     vi.mocked(hasExactLocalDuplicate).mockResolvedValue(false)
+    // Cold-offline local fallback defaults: empty store / no local data.
+    vi.mocked(localCatalog.readLocalBrands).mockResolvedValue([])
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(null)
+    vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(null)
     // Default: online (navigator.onLine true in jsdom); individual tests override.
     vi.mocked(useOnlineStatus).mockReturnValue(true)
   })
@@ -259,9 +294,12 @@ describe('CreateEditionFlow', () => {
       target: { value: 'Original' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
-    await screen.findByLabelText('Edition name')
 
-    fireEvent.change(screen.getByLabelText('Edition name'), {
+    // New flavour: the edition type selector is shown with Standard preselected.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
+
+    fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'My Edition' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
@@ -539,12 +577,23 @@ describe('CreateEditionFlow', () => {
       ...makeBrand({ id: 'b1', name: 'Red Bull' }),
       flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
     })
+    // No Standard edition: the form shows the type selector with a name input.
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+      ...makeFlavour({ id: 'f1', name: 'Original' }),
+      brandName: 'Red Bull',
+      editions: [],
+    })
 
     render(<CreateEditionFlow />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
     fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
+
+    // No Standard edition exists, so the type selector is shown; switch to
+    // Special for the named form.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
 
     expect(await screen.findByLabelText('Edition name')).toBeInTheDocument()
     expect(screen.getByTestId('capture-photo')).toBeInTheDocument()
@@ -563,6 +612,9 @@ describe('CreateEditionFlow', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
+    // New flavour: Standard is preselected; switch to Special for a named edition.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'My Edition' },
     })
@@ -571,6 +623,7 @@ describe('CreateEditionFlow', () => {
     await waitFor(() => {
       expect(catalogApi.createEdition).toHaveBeenCalledWith({
         flavourId: 'f-new',
+        editionType: 'SPECIAL',
         name: 'My Edition',
         source: 'OURS',
       })
@@ -593,6 +646,9 @@ describe('CreateEditionFlow', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
+    // New flavour: Standard is preselected; switch to Special for a named edition.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'My Edition' },
     })
@@ -606,6 +662,7 @@ describe('CreateEditionFlow', () => {
         payload: expect.objectContaining({
           localId: 'local-abc123',
           flavourId: 'f-new',
+          editionType: 'SPECIAL',
           name: 'My Edition',
           source: 'OURS',
         }),
@@ -634,6 +691,9 @@ describe('CreateEditionFlow', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
+    // New flavour: Standard is preselected; switch to Special for a named edition.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'Duplicate Name' },
     })
@@ -662,6 +722,9 @@ describe('CreateEditionFlow', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
+    // New flavour: Standard is preselected; switch to Special for a named edition.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'Duplicate Name' },
     })
@@ -689,6 +752,9 @@ describe('CreateEditionFlow', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
+    // New flavour: Standard is preselected; switch to Special for a named edition.
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'Duplicate Name' },
     })
@@ -708,6 +774,12 @@ describe('CreateEditionFlow', () => {
     vi.mocked(catalogApi.getBrand).mockResolvedValue({
       ...makeBrand({ id: 'b1', name: 'Red Bull' }),
       flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+    })
+    // No Standard edition: the flavour-level attach path is used (E11-S3).
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+      ...makeFlavour({ id: 'f1', name: 'Original' }),
+      brandName: 'Red Bull',
+      editions: [],
     })
 
     render(<CreateEditionFlow ean="4006381333931" source="OPEN_FOOD_FACTS" />)
@@ -737,6 +809,12 @@ describe('CreateEditionFlow', () => {
       ...makeBrand({ id: 'b1', name: 'Red Bull' }),
       flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
     })
+    // No Standard edition: the flavour-level attach path is used (E11-S3).
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+      ...makeFlavour({ id: 'f1', name: 'Original' }),
+      brandName: 'Red Bull',
+      editions: [],
+    })
 
     render(<CreateEditionFlow ean="4006381333931" />)
 
@@ -764,6 +842,12 @@ describe('CreateEditionFlow', () => {
     vi.mocked(catalogApi.getBrand).mockResolvedValue({
       ...makeBrand({ id: 'b1', name: 'Red Bull' }),
       flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+    })
+    // No Standard edition: the flavour-level attach path is used (E11-S3).
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+      ...makeFlavour({ id: 'f1', name: 'Original' }),
+      brandName: 'Red Bull',
+      editions: [],
     })
 
     render(<CreateEditionFlow ean="4006381333931" />)
@@ -948,7 +1032,10 @@ describe('CreateEditionFlow', () => {
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
-      // A's editions are NOT rendered; new-edition form is shown.
+      // A's editions are NOT rendered; new-edition form is shown. New flavour:
+      // Standard is preselected, so switch to Special for the name input.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
       expect(screen.queryByAltText('Summer Edition')).not.toBeInTheDocument()
     })
@@ -1087,7 +1174,8 @@ describe('CreateEditionFlow', () => {
       fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
       await screen.findByRole('heading', { name: 'Known editions' })
 
-      // Open new-edition form.
+      // Open new-edition form. The flavour has a Standard edition (default
+      // fixture), so the form is Special-only with a name input.
       fireEvent.click(screen.getByRole('button', { name: 'Add new edition' }))
       const nameInput = await screen.findByLabelText('Edition name')
       fireEvent.change(nameInput, { target: { value: 'My Edition' } })
@@ -1121,7 +1209,10 @@ describe('CreateEditionFlow', () => {
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
-      // New-edition form shown.
+      // New-edition form shown. New flavour: Standard is preselected, so switch
+      // to Special for the name input.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       const nameInput = await screen.findByLabelText('Edition name')
       fireEvent.change(nameInput, { target: { value: 'My Edition' } })
 
@@ -1145,6 +1236,9 @@ describe('CreateEditionFlow', () => {
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       fireEvent.change(await screen.findByLabelText('Edition name'), {
         target: { value: 'My Edition' },
       })
@@ -1164,6 +1258,12 @@ describe('CreateEditionFlow', () => {
       vi.mocked(catalogApi.getBrand).mockResolvedValue({
         ...makeBrand({ id: 'b1', name: 'Red Bull' }),
         flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      // No Standard edition: the flavour-level attach path is used (E11-S3).
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [],
       })
 
       render(<CreateEditionFlow ean="4006381333931" />)
@@ -1199,6 +1299,12 @@ describe('CreateEditionFlow', () => {
       vi.mocked(catalogApi.getBrand).mockResolvedValue({
         ...makeBrand({ id: 'b1', name: 'Red Bull' }),
         flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      // No Standard edition: the flavour-level attach path is used (E11-S3).
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [],
       })
 
       render(<CreateEditionFlow ean="4006381333931" />)
@@ -1291,7 +1397,10 @@ describe('CreateEditionFlow', () => {
         source: 'OURS',
       })
 
-      // Edition step with the new-edition form shown.
+      // Edition step with the new-edition form shown. New flavour: Standard is
+      // preselected, so switch to Special for the name input.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       expect(await screen.findByLabelText('Edition name')).toBeInTheDocument()
     })
 
@@ -1312,6 +1421,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -1328,6 +1441,7 @@ describe('CreateEditionFlow', () => {
       expect(editionCall.payload).toEqual({
         localId: 'local-abc123',
         flavourId: 'local-abc123',
+        editionType: 'SPECIAL',
         name: 'My Edition',
         source: 'OURS',
       })
@@ -1358,6 +1472,7 @@ describe('CreateEditionFlow', () => {
       fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
       fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
 
+      // Flavour has a Standard edition (default fixture): form is Special-only.
       fireEvent.change(await screen.findByLabelText('Edition name'), {
         target: { value: 'My Edition' },
       })
@@ -1372,6 +1487,7 @@ describe('CreateEditionFlow', () => {
       expect(call.payload).toEqual({
         localId: 'local-abc123',
         flavourId: 'f1',
+        editionType: 'SPECIAL',
         name: 'My Edition',
         source: 'OURS',
       })
@@ -1666,6 +1782,7 @@ describe('CreateEditionFlow', () => {
       await waitFor(() => {
         expect(catalogApi.createEdition).toHaveBeenCalledWith({
           flavourId: 'f1',
+          editionType: 'SPECIAL',
           name: 'Summer Editio',
           source: 'OURS',
         })
@@ -1763,6 +1880,7 @@ describe('CreateEditionFlow', () => {
       await waitFor(() => {
         expect(catalogApi.createEdition).toHaveBeenCalledWith({
           flavourId: 'f1',
+          editionType: 'SPECIAL',
           name: 'summer edition',
           source: 'OURS',
         })
@@ -1906,6 +2024,7 @@ describe('CreateEditionFlow', () => {
       expect(call.payload).toEqual({
         localId: 'local-abc123',
         flavourId: 'f1',
+        editionType: 'SPECIAL',
         name: 'My Edition',
         source: 'OURS',
       })
@@ -2217,6 +2336,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2242,6 +2365,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2268,6 +2395,12 @@ describe('CreateEditionFlow', () => {
       vi.mocked(catalogApi.getBrand).mockResolvedValue({
         ...makeBrand({ id: 'b1', name: 'Red Bull' }),
         flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      // No Standard edition: the flavour-level attach path is used (E11-S3).
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [],
       })
 
       render(<CreateEditionFlow ean="4006381333931" />)
@@ -2342,6 +2475,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       // Place/country fields NOT shown before photo.
@@ -2367,6 +2504,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2411,6 +2552,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2457,6 +2602,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2486,6 +2635,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2528,6 +2681,10 @@ describe('CreateEditionFlow', () => {
           target: { value: 'Original' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+        // New flavour: Standard is preselected; switch to Special for a named edition.
+        await screen.findByRole('radio', { name: 'Standard' })
+        fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
         await screen.findByLabelText('Edition name')
 
         // Attach photo and create edition with local flavour id.
@@ -2584,6 +2741,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2630,6 +2791,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2666,6 +2831,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       fireEvent.change(screen.getByLabelText('Edition name'), {
@@ -2710,6 +2879,10 @@ describe('CreateEditionFlow', () => {
           target: { value: 'Original' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+        // New flavour: Standard is preselected; switch to Special for a named edition.
+        await screen.findByRole('radio', { name: 'Standard' })
+        fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
         await screen.findByLabelText('Edition name')
 
         // Create edition without photo under local flavour id.
@@ -2739,6 +2912,7 @@ describe('CreateEditionFlow', () => {
         expect(editionCall.payload).toEqual({
           localId: 'local-id3',
           flavourId: 'local-id2',
+          editionType: 'SPECIAL',
           name: 'My Edition',
           source: 'OURS',
         })
@@ -2768,6 +2942,10 @@ describe('CreateEditionFlow', () => {
         target: { value: 'Original' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // New flavour: Standard is preselected; switch to Special for a named edition.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
       await screen.findByLabelText('Edition name')
 
       // Capture button visible before photo.
@@ -2946,6 +3124,985 @@ describe('CreateEditionFlow', () => {
         // Reset mock for subsequent tests.
         vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => id)
       }
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Edition types and barcode question (E11-S3)
+  // -------------------------------------------------------------------------
+
+  describe('edition types and barcode question', () => {
+    beforeEach(() => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+    })
+
+    /**
+     * Set the brand/flavour mocks for an existing flavour (brand b1, flavour f1).
+     * Must be called BEFORE render so the component's initial brand load resolves
+     * these values instead of the outer beforeEach defaults.
+     */
+    function setupExistingFlavourMocks(): void {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+    }
+
+    /** Navigate to the edition step of an existing flavour (brand b1, flavour f1). */
+    async function openExistingFlavour(): Promise<void> {
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+    }
+
+    /** Create a brand-new flavour and land on its (Standard-first) edition step. */
+    async function createNewFlavour(): Promise<void> {
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      fireEvent.change(await screen.findByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+    }
+
+    // -----------------------------------------------------------------------
+    // Goal B1/B2: first edition of a brand-new flavour is Standard.
+    // -----------------------------------------------------------------------
+
+    it('first edition of a brand-new flavour preselects Standard with hint and no name input', async () => {
+      render(<CreateEditionFlow />)
+      await createNewFlavour()
+
+      // Type selector visible with Standard preselected and its hint shown.
+      const standardRadio = await screen.findByRole('radio', { name: 'Standard' })
+      expect(standardRadio).toBeChecked()
+      expect(screen.getByRole('radio', { name: 'Special edition' })).not.toBeChecked()
+      expect(screen.getByText(en.createEdition.standardEditionHint)).toBeInTheDocument()
+      // Standard editions have no typed name.
+      expect(screen.queryByLabelText('Edition name')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+      await waitFor(() => {
+        expect(catalogApi.createEdition).toHaveBeenCalledWith({
+          flavourId: 'f-new',
+          editionType: 'STANDARD',
+          source: 'OURS',
+        })
+      })
+      // No name in the payload.
+      const call = vi.mocked(catalogApi.createEdition).mock.calls[0][0]
+      expect(call).not.toHaveProperty('name')
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      })
+    })
+
+    it('first edition of a brand-new flavour with photo submits CREATE_EDITION_FIND without name', async () => {
+      render(<CreateEditionFlow />)
+      await createNewFlavour()
+
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalledWith({
+          clientMutationId: 'abc123',
+          type: 'CREATE_EDITION_FIND',
+          payload: expect.objectContaining({
+            localId: 'local-abc123',
+            flavourId: 'f-new',
+            editionType: 'STANDARD',
+            source: 'OURS',
+          }),
+          photo: { fullBase64: expect.any(String), previewBase64: expect.any(String) },
+        })
+      })
+      // No name in the payload.
+      const call = vi.mocked(syncApi.submitSyncMutation).mock.calls[0][0]
+      expect(call.payload).not.toHaveProperty('name')
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      })
+    })
+
+    it('offline brand-new flavour queues CREATE_EDITION with editionType STANDARD and no name', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      // Offline brand + flavour -> local ids, Standard preselected.
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      const standardRadio = await screen.findByRole('radio', { name: 'Standard' })
+      expect(standardRadio).toBeChecked()
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
+      })
+      const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[2][0]
+      expect(editionCall.type).toBe('CREATE_EDITION')
+      // Pending overlay shows the generic "Standard" label, not a typed name.
+      expect(editionCall.name).toBe(en.createEdition.standardOption)
+      expect(editionCall.payload).toEqual({
+        localId: 'local-abc123',
+        flavourId: 'local-abc123',
+        editionType: 'STANDARD',
+        source: 'OURS',
+      })
+      expect(editionCall.payload).not.toHaveProperty('name')
+    })
+
+    it('offline brand-new flavour with photo queues CREATE_EDITION_FIND with editionType STANDARD and no name', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
+      })
+      const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[2][0]
+      expect(editionCall.type).toBe('CREATE_EDITION_FIND')
+      expect(editionCall.name).toBe(en.createEdition.standardOption)
+      expect(editionCall.payload).toEqual(
+        expect.objectContaining({
+          localId: 'local-abc123',
+          flavourId: 'local-abc123',
+          editionType: 'STANDARD',
+          source: 'OURS',
+        }),
+      )
+      expect(editionCall.payload).not.toHaveProperty('name')
+      // Blob queue path: no base64 conversion offline.
+      expect(outbox.blobToBase64).not.toHaveBeenCalled()
+      expect(editionCall.fullBlob).toBeInstanceOf(Blob)
+      expect(editionCall.previewBlob).toBeInstanceOf(Blob)
+    })
+
+    // -----------------------------------------------------------------------
+    // Goal B3: existing flavour with an existing Standard edition.
+    // -----------------------------------------------------------------------
+
+    it('existing flavour with a Standard hides the type selector and shows standardAlreadyExists', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow />)
+      await openExistingFlavour()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
+
+      // No type selector; info text shown instead.
+      expect(screen.queryByRole('radio', { name: 'Standard' })).not.toBeInTheDocument()
+      expect(screen.getByText(en.createEdition.standardAlreadyExists)).toBeInTheDocument()
+      // Form is Special-only with a name input.
+      expect(await screen.findByLabelText('Edition name')).toBeInTheDocument()
+    })
+
+    it('rejects the reserved name "Standard" (case/whitespace) without calling createEdition', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow />)
+      await openExistingFlavour()
+      fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
+
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: '  sTaNdArD  ' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+      expect(await screen.findByText(en.createEdition.standardNameReserved)).toBeInTheDocument()
+      expect(catalogApi.createEdition).not.toHaveBeenCalled()
+    })
+
+    // -----------------------------------------------------------------------
+    // Goal B4: Special creation and similarity scoping.
+    // -----------------------------------------------------------------------
+
+    it('Special selection clears the similarity warning and name when switching to Standard', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const matches: DetectedEdition[] = [
+          {
+            id: 'e1',
+            name: 'Summer Edition',
+            flavourId: 'f1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            titlePhotoId: null,
+            similarity: {
+              normalizedA: 'test',
+              normalizedB: 'test',
+              exact: false,
+              score: 0.8,
+              tokenOverlap: 0.5,
+              trigram: 0.7,
+              levenshtein: 0.9,
+              strong: true,
+            },
+          },
+        ]
+        vi.mocked(detectSimilarEditions).mockResolvedValue(matches)
+
+        render(<CreateEditionFlow />)
+        await createNewFlavour()
+
+        // Switch to Special and type a name -> similarity warning shows.
+        fireEvent.click(await screen.findByRole('radio', { name: 'Special edition' }))
+        const nameInput = await screen.findByLabelText('Edition name')
+        fireEvent.change(nameInput, { target: { value: 'Summer Editio' } })
+        await flushDebounce()
+        expect(await screen.findByText(en.similarity.editionsHeading)).toBeInTheDocument()
+
+        // Switch to Standard: name input and similarity warning are cleared.
+        fireEvent.click(screen.getByRole('radio', { name: 'Standard' }))
+        expect(screen.queryByLabelText('Edition name')).not.toBeInTheDocument()
+        expect(screen.queryByText(en.similarity.editionsHeading)).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('Special edition similarity detection is scoped to the target flavour', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        render(<CreateEditionFlow />)
+        await createNewFlavour()
+
+        fireEvent.click(await screen.findByRole('radio', { name: 'Special edition' }))
+        const nameInput = await screen.findByLabelText('Edition name')
+        fireEvent.change(nameInput, { target: { value: 'Summer Edition' } })
+        await flushDebounce()
+
+        expect(detectSimilarEditions).toHaveBeenCalledWith('Summer Edition', {
+          flavourId: 'f-new',
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    // -----------------------------------------------------------------------
+    // Goal B5: 409 STANDARD_EDITION_EXISTS redirects to the existing edition.
+    // -----------------------------------------------------------------------
+
+    it('redirects to the existing edition on STANDARD_EDITION_EXISTS from createEdition', async () => {
+      const { ApiError } = await import('../api/client')
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(
+        new ApiError(409, 'STANDARD_EDITION_EXISTS', 'Standard exists', {
+          existingEditionId: 'e-std-existing',
+        }),
+      )
+
+      render(<CreateEditionFlow />)
+      await createNewFlavour()
+
+      // Standard is preselected; submit without a photo.
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std-existing')
+      })
+    })
+
+    it('redirects to the existing edition on STANDARD_EDITION_EXISTS from photo submit', async () => {
+      const { ApiError } = await import('../api/client')
+      vi.mocked(syncApi.submitSyncMutation).mockRejectedValue(
+        new ApiError(409, 'STANDARD_EDITION_EXISTS', 'Standard exists', {
+          existingEditionId: 'e-std-existing',
+        }),
+      )
+
+      render(<CreateEditionFlow />)
+      await createNewFlavour()
+
+      await screen.findByRole('radio', { name: 'Standard' })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std-existing')
+      })
+    })
+
+    // -----------------------------------------------------------------------
+    // Goal B6: barcode question for scanned EANs meeting flavours with Standards.
+    // -----------------------------------------------------------------------
+
+    it('shows the barcode prompt instead of attaching at flavour level when a Standard exists', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      expect(await screen.findByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+      expect(screen.getByText(en.createEdition.barcodeQuestionBody)).toBeInTheDocument()
+      // No flavour-level attach.
+      expect(catalogApi.createEan).not.toHaveBeenCalled()
+    })
+
+    it('renders one link button per Standard with the flavour display name', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [
+          makeStandardEdition({ id: 'e-std-1', flavourId: 'f1' }),
+          makeStandardEdition({ id: 'e-std-2', flavourId: 'f1' }),
+        ],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      // Standard editions display the flavour name ("Original"), so both link
+      // buttons share the same accessible name.
+      const linkButtons = await screen.findAllByRole('button', {
+        name: 'Link barcode to Original',
+      })
+      expect(linkButtons).toHaveLength(2)
+      for (const button of linkButtons) {
+        expect(button.tagName).toBe('BUTTON')
+      }
+    })
+
+    it('online link calls createEan with the edition id, clears the pending scan and navigates', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
+
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-std',
+          source: 'OURS',
+        })
+      })
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std')
+      })
+    })
+
+    it('network-error link queues ATTACH_EAN with the edition id and navigates', async () => {
+      vi.mocked(catalogApi.createEan).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+          type: 'ATTACH_EAN',
+          payload: { code: '4006381333931', editionId: 'e-std', source: 'OURS' },
+          name: '4006381333931',
+        })
+      })
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std')
+      })
+    })
+
+    it('offline link queues ATTACH_EAN without calling createEan and navigates', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
+
+      expect(catalogApi.createEan).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+          type: 'ATTACH_EAN',
+          payload: { code: '4006381333931', editionId: 'e-std', source: 'OURS' },
+          name: '4006381333931',
+        })
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std')
+      })
+    })
+
+    it('cancel hides the prompt and shows the editions list with Add new edition', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      expect(await screen.findByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: en.createEdition.barcodeQuestionCancel }))
+
+      expect(screen.queryByText(en.createEdition.barcodeQuestionTitle)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Add new edition' })).toBeInTheDocument()
+    })
+
+    it('online link conflict (existing on another edition) warns, keeps the prompt and the pending scan', async () => {
+      vi.mocked(catalogApi.createEan).mockResolvedValue({
+        code: '4006381333931',
+        flavourId: 'f-other',
+        editionId: 'e-other',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: true,
+        flavour: null,
+        edition: null,
+      })
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
+
+      expect(await screen.findByText(en.createEdition.barcodeAlreadyLinked)).toBeInTheDocument()
+      // Prompt stays so the user can retry.
+      expect(screen.getByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+      // No navigation and no pending-scan clear on a conflict.
+      expect(router.navigate).not.toHaveBeenCalled()
+      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+    })
+
+    it('non-network link error shows barcodeLinkFailed and keeps the prompt', async () => {
+      const { ApiError } = await import('../api/client')
+      vi.mocked(catalogApi.createEan).mockRejectedValue(
+        new ApiError(400, 'UNKNOWN', 'Server said no'),
+      )
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
+
+      expect(await screen.findByText(en.createEdition.barcodeLinkFailed)).toBeInTheDocument()
+      // Prompt stays so the user can retry.
+      expect(screen.getByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+    })
+
+    it('create special from prompt opens the Special form with name required', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+
+      // Prompt hidden; Special form shown (flavour has a Standard, so no selector).
+      expect(screen.queryByText(en.createEdition.barcodeQuestionTitle)).not.toBeInTheDocument()
+      const nameInput = await screen.findByLabelText('Edition name')
+      expect(nameInput).toBeRequired()
+    })
+
+    it('online special with photo from prompt attaches the EAN to the created edition then navigates', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      // Edition created via submitSyncMutation (result id e-new).
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalled()
+      })
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-new',
+          source: 'OURS',
+        })
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      })
+    })
+
+    it('offline special without photo from prompt queues CREATE_EDITION then ATTACH_EAN with the same local id', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      // Simulate a real offline network failure for the no-photo create path so
+      // it queues instead of navigating.
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(2)
+      })
+      const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(editionCall.type).toBe('CREATE_EDITION')
+      const attachCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[1][0]
+      expect(attachCall.type).toBe('ATTACH_EAN')
+      // ATTACH_EAN targets the queued local edition id.
+      expect(attachCall.payload).toEqual({
+        code: '4006381333931',
+        editionId: (editionCall.payload as { localId: string }).localId,
+        source: 'OURS',
+      })
+    })
+
+    it('offline special with photo from prompt queues CREATE_EDITION_FIND then ATTACH_EAN with the same local id', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(2)
+      })
+      const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(editionCall.type).toBe('CREATE_EDITION_FIND')
+      const attachCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[1][0]
+      expect(attachCall.type).toBe('ATTACH_EAN')
+      // ATTACH_EAN targets the queued local edition id (same localId as the payload).
+      expect(attachCall.payload).toEqual({
+        code: '4006381333931',
+        editionId: (editionCall.payload as { localId: string }).localId,
+        source: 'OURS',
+      })
+    })
+
+    // -----------------------------------------------------------------------
+    // E11-S3 review tests
+    // -----------------------------------------------------------------------
+
+    it('cold offline barcode question uses local catalogue and queues ATTACH_EAN editionId', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(catalogApi.listBrands).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.getBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.getFlavour).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(localCatalog.readLocalBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(localCatalog.readLocalBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      render(<CreateEditionFlow ean="4006381333931" />)
+
+      // Local brand list shown (no error).
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      // Local brand detail with flavour shown.
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+
+      // Barcode question from local flavour detail (has a Standard edition).
+      expect(await screen.findByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+      expect(screen.queryByText(en.createEdition.editionsLoadFailed)).not.toBeInTheDocument()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
+
+      // ATTACH_EAN queued with the edition id (offline path skips createEan).
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+          type: 'ATTACH_EAN',
+          payload: { code: '4006381333931', editionId: 'e-std', source: 'OURS' },
+          name: '4006381333931',
+        })
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std')
+      })
+    })
+
+    it('cold offline flavour without Standard falls back locally and queues flavour-level ATTACH_EAN', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(catalogApi.listBrands).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.getBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.getFlavour).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createEan).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(localCatalog.readLocalBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(localCatalog.readLocalBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      // Local flavour with no editions (no Standard) -> flavour-level attach.
+      vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [],
+      })
+
+      render(<CreateEditionFlow ean="4006381333931" />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+
+      // Known editions step shown without error (local fallback succeeded).
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.editionsStepTitle }),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(en.createEdition.editionsLoadFailed)).not.toBeInTheDocument()
+      expect(
+        await screen.findByRole('button', { name: en.createEdition.addNewButton }),
+      ).toBeInTheDocument()
+
+      // Flavour-level ATTACH_EAN queued (createEan failed with network error).
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+          type: 'ATTACH_EAN',
+          payload: { code: '4006381333931', flavourId: 'f1', source: 'OURS' },
+          name: '4006381333931',
+        })
+      })
+    })
+
+    it('network error with empty local fallback shows brands load failed error and no brand list', async () => {
+      vi.mocked(catalogApi.listBrands).mockRejectedValue(new NetworkError('offline'))
+      // localCatalog defaults are empty (readLocalBrands -> [], readLocalBrand -> null,
+      // readLocalFlavour -> null), so the cold-offline fallback finds nothing.
+
+      render(<CreateEditionFlow />)
+
+      expect(await screen.findByText(en.createEdition.brandsLoadFailed)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Red Bull/ })).not.toBeInTheDocument()
+    })
+
+    it('online special-from-prompt with photo keeps pending scan when EAN attach fails non-network', async () => {
+      // Default getFlavour mock already returns a flavour with a Standard edition.
+      setupExistingFlavourMocks()
+      vi.mocked(catalogApi.createEan).mockRejectedValue(new Error('Server failed'))
+
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      // Barcode prompt shown (flavour has a Standard edition).
+      expect(await screen.findByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      // CREATE_EDITION_FIND submitted successfully.
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalled()
+      })
+      // EAN attach attempted with the new edition id.
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-new',
+          source: 'OURS',
+        })
+      })
+      // Non-network attach failure does NOT clear the pending scan.
+      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+      // Navigation does NOT happen; the warning stays visible with a Continue button.
+      await waitFor(() => {
+        expect(
+          screen.getByText(
+            en.createEdition.eanAttachWarning.replace('{message}', en.common.errorTitle),
+          ),
+        ).toBeInTheDocument()
+      })
+      expect(
+        screen.getByRole('button', { name: en.createEdition.continueToEdition }),
+      ).toBeInTheDocument()
+      expect(router.navigate).not.toHaveBeenCalled()
+    })
+
+    it('online special-from-prompt with photo shows barcodeAlreadyLinked when EAN attach conflicts', async () => {
+      // Default getFlavour mock already returns a flavour with a Standard edition.
+      setupExistingFlavourMocks()
+      vi.mocked(catalogApi.createEan).mockResolvedValue({
+        code: '4006381333931',
+        flavourId: 'f-other',
+        editionId: 'e-other',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: true,
+        flavour: null,
+        edition: null,
+      })
+
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      // Barcode prompt shown (flavour has a Standard edition).
+      expect(await screen.findByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      // CREATE_EDITION_FIND submitted successfully.
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalled()
+      })
+      // EAN attach attempted with the new edition id (conflict response).
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-new',
+          source: 'OURS',
+        })
+      })
+      // Conflict warning shown; pending scan NOT cleared.
+      expect(await screen.findByText(en.createEdition.barcodeAlreadyLinked)).toBeInTheDocument()
+      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+      // Navigation does NOT happen; the Continue button stays visible.
+      expect(
+        screen.getByRole('button', { name: en.createEdition.continueToEdition }),
+      ).toBeInTheDocument()
+      expect(router.navigate).not.toHaveBeenCalled()
+    })
+
+    it('offline special-from-prompt with photo clears pending scan after successful enqueue', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      // CREATE_EDITION_FIND queued.
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'CREATE_EDITION_FIND' }),
+        )
+      })
+      // ATTACH_EAN queued after the edition.
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'ATTACH_EAN' }),
+        )
+      })
+      // Pending scan cleared after successful enqueue.
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
+    })
+
+    it('online special-from-prompt without photo warns on EAN attach conflict, keeps the pending scan and offers Continue', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(true)
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions: [makeStandardEdition({ id: 'e-std', flavourId: 'f1' })],
+      })
+      // The Special create succeeds with a new server edition id.
+      vi.mocked(catalogApi.createEdition).mockResolvedValue(
+        makeStandardEdition({
+          id: 'e-new-special',
+          flavourId: 'f1',
+          name: 'My Special',
+          normalizedName: 'my special',
+          editionType: 'SPECIAL',
+        }),
+      )
+      // The EAN attach conflicts: the server reports an existing mapping on a
+      // different edition.
+      vi.mocked(catalogApi.createEan).mockResolvedValue({
+        code: '4006381333931',
+        flavourId: null,
+        editionId: 'e-other',
+        source: 'OURS',
+        createdBy: 'u1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        existing: true,
+        flavour: null,
+        edition: null,
+      })
+
+      setupExistingFlavourMocks()
+      render(<CreateEditionFlow ean="4006381333931" />)
+      await openExistingFlavour()
+
+      // Barcode prompt shown (flavour has a Standard edition).
+      expect(await screen.findByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: en.createEdition.createSpecialEditionButton }),
+      )
+      const nameInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+      // Edition created online with the typed name.
+      await waitFor(() => {
+        expect(catalogApi.createEdition).toHaveBeenCalledWith({
+          flavourId: 'f1',
+          editionType: 'SPECIAL',
+          name: 'My Special',
+          source: 'OURS',
+        })
+      })
+      // EAN attach attempted with the new edition id (conflict response).
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-new-special',
+          source: 'OURS',
+        })
+      })
+      // Conflict warning shown; pending scan NOT cleared.
+      expect(await screen.findByText(en.createEdition.barcodeAlreadyLinked)).toBeInTheDocument()
+      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+      // Navigation does NOT happen; the Continue button stays visible.
+      expect(router.navigate).not.toHaveBeenCalledWith(expect.stringContaining('/editions/'))
+      expect(
+        screen.getByRole('button', { name: en.createEdition.continueToEdition }),
+      ).toBeInTheDocument()
     })
   })
 })

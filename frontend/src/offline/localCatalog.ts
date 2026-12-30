@@ -249,6 +249,9 @@ export async function readLocalFlavour(
     createdBy: edition.createdBy,
     createdAt: edition.createdAt,
     updatedAt: edition.updatedAt,
+    // E11-S3: old cached rows may lack the field; default to SPECIAL and
+    // preserve STANDARD (pending overlays carry it on StoredEdition).
+    editionType: edition.editionType ?? 'SPECIAL',
     titlePhotoId: edition.titlePhotoId,
     ownerCount: edition.ownerCount,
     discovererId: edition.discovererId,
@@ -345,6 +348,9 @@ export async function readLocalEdition(
     createdBy: edition.createdBy,
     createdAt: edition.createdAt,
     updatedAt: edition.updatedAt,
+    // E11-S3: old cached rows may lack the field; default to SPECIAL and
+    // preserve STANDARD (pending overlays carry it on StoredEdition).
+    editionType: edition.editionType ?? 'SPECIAL',
     flavourName: flavour?.name ?? edition.flavourName,
     brandId: brand?.id ?? '',
     brandName: edition.brandName || brand?.name || '',
@@ -419,6 +425,9 @@ export async function readLocalCollection(store?: CatalogueStore): Promise<Local
       findId: find.id,
       editionId: canonicalId,
       editionName: edition.name,
+      // E11-S3: old cached rows may lack the field; default to SPECIAL and
+      // preserve STANDARD (pending overlays carry it on StoredEdition).
+      editionType: edition.editionType ?? 'SPECIAL',
       brandId,
       brandName: edition.brandName,
       flavourId,

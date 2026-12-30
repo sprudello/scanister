@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -278,9 +279,10 @@ public class CatalogService {
 
   @Transactional
   public Map<String, Object> createEdition(
-      String flavourId, String name, String source, String createdBy) {
-    String trimmedName = validateName(name);
-    String validatedSource = validateSource(source);
+      String flavourId, String editionTypeRaw, String name, String source, String createdBy) {
+    // Parse the optional edition type (E11-S3): trimmed uppercase; null/blank means omitted. Only
+    // STANDARD and SPECIAL are accepted.
+    String editionType = parseEditionType(editionTypeRaw);
 
     FlavourRepository.FlavourRecord flavour =
         flavourRepository
@@ -305,29 +307,89 @@ public class CatalogService {
       throw new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found");
     }
 
-    String normalizedName = NameNormalizer.normalize(trimmedName);
+    String validatedSource = validateSource(source);
     Instant now = clock.instant();
 
-    Optional<EditionRepository.EditionRecord> existing =
-        editionRepository.findByFlavourAndNormalizedName(flavourId, normalizedName);
-    if (existing.isPresent()) {
-      Map<String, Object> details = new LinkedHashMap<>();
-      details.put("existingEditionId", existing.get().id());
-      throw ApiException.withDetails(
-          HttpStatus.CONFLICT,
-          "DUPLICATE_EDITION",
-          "Edition with this name already exists under this flavour",
-          details);
+    // Resolve the stored name and type (E11-S3): an explicit STANDARD ignores any provided name.
+    // When the type is omitted, only a name that normalizes to exactly "standard" maps to the
+    // built-in Standard edition (stored with the canonical name); everything else — including
+    // punctuation-only or emoji names whose normalized form is empty — stays a Special edition. An
+    // explicit SPECIAL requires a name that is not the reserved built-in "Standard".
+    String trimmedName;
+    String normalizedName;
+    boolean standard = EditionRepository.TYPE_STANDARD.equals(editionType);
+    if (!standard && editionType == null) {
+      // Omitted type: legacy compatibility — a provided name that normalizes to exactly
+      // "standard" becomes the built-in Standard edition.
+      standard = "standard".equals(NameNormalizer.normalize(name));
+    }
+    if (standard) {
+      trimmedName = "Standard";
+      normalizedName = "standard";
+    } else {
+      trimmedName = validateName(name);
+      normalizedName = NameNormalizer.normalize(trimmedName);
+      if ("standard".equals(normalizedName)) {
+        // Reserved name: only reachable for an explicit SPECIAL now, because an omitted type with
+        // a name normalizing to "standard" was resolved to STANDARD above.
+        throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "Standard is a built-in edition type; choose Standard instead of entering it as a name");
+      }
+    }
+
+    // Uniqueness (E11-S3): at most one active Standard per flavour; Special editions keep the
+    // existing duplicate-name check within the flavour. The stored type is always explicit: an
+    // omitted request type with a name normalizing to exactly "standard" was resolved to STANDARD
+    // above, everything else (including punctuation-only names) is a Special edition.
+    String effectiveEditionType =
+        standard ? EditionRepository.TYPE_STANDARD : EditionRepository.TYPE_SPECIAL;
+    if (EditionRepository.TYPE_STANDARD.equals(effectiveEditionType)) {
+      Optional<EditionRepository.EditionRecord> existingStandard =
+          editionRepository.findActiveStandardByFlavour(flavourId);
+      if (existingStandard.isPresent()) {
+        throw standardExistsException(existingStandard.get().id());
+      }
+    } else {
+      Optional<EditionRepository.EditionRecord> existing =
+          editionRepository.findByFlavourAndNormalizedName(flavourId, normalizedName);
+      if (existing.isPresent()) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("existingEditionId", existing.get().id());
+        throw ApiException.withDetails(
+            HttpStatus.CONFLICT,
+            "DUPLICATE_EDITION",
+            "Edition with this name already exists under this flavour",
+            details);
+      }
     }
 
     try {
       String id =
           editionRepository.insert(
-              flavourId, trimmedName, normalizedName, validatedSource, createdBy, now);
+              flavourId,
+              effectiveEditionType,
+              trimmedName,
+              normalizedName,
+              validatedSource,
+              createdBy,
+              now);
       EditionRepository.EditionRecord edition = editionRepository.findById(id).orElseThrow();
       changeRecorder.recordEdition(id);
       return editionSummaryMap(edition);
     } catch (DataIntegrityViolationException e) {
+      if (EditionRepository.TYPE_STANDARD.equals(effectiveEditionType)) {
+        // Race condition: another request inserted the flavour's Standard edition. Requery for
+        // details; if none is active after all (e.g. FK violation), rethrow the original error.
+        Optional<EditionRepository.EditionRecord> racedStandard =
+            editionRepository.findActiveStandardByFlavour(flavourId);
+        if (racedStandard.isPresent()) {
+          throw standardExistsException(racedStandard.get().id());
+        }
+        // Not a duplicate after all (e.g. FK violation): rethrow the original error.
+        throw e;
+      }
       // Race condition: another request inserted the same normalized name. Requery for details.
       Optional<EditionRepository.EditionRecord> raced =
           editionRepository.findByFlavourAndNormalizedName(flavourId, normalizedName);
@@ -343,6 +405,31 @@ public class CatalogService {
       // Not a duplicate after all (e.g. FK violation): rethrow the original error.
       throw e;
     }
+  }
+
+  /** Parses and validates the optional edition type: trimmed uppercase STANDARD or SPECIAL. */
+  private static String parseEditionType(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    String upper = raw.trim().toUpperCase(Locale.ROOT);
+    if (!EditionRepository.TYPE_STANDARD.equals(upper)
+        && !EditionRepository.TYPE_SPECIAL.equals(upper)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "editionType must be STANDARD or SPECIAL");
+    }
+    return upper;
+  }
+
+  /** 409 error for a second Standard edition under the same flavour (E11-S3). */
+  private static ApiException standardExistsException(String existingEditionId) {
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("existingEditionId", existingEditionId);
+    return ApiException.withDetails(
+        HttpStatus.CONFLICT,
+        "STANDARD_EDITION_EXISTS",
+        "This flavour already has a Standard edition",
+        details);
   }
 
   public Map<String, Object> getEdition(String id, String currentUserId) {
@@ -635,6 +722,7 @@ public class CatalogService {
     map.put("flavourId", edition.flavourId());
     map.put("name", edition.name());
     map.put("normalizedName", edition.normalizedName());
+    map.put("editionType", edition.editionType());
     map.put("source", edition.source());
     map.put("createdBy", edition.createdBy());
     map.put("createdAt", Timestamps.format(edition.createdAt()));
@@ -688,6 +776,7 @@ public class CatalogService {
       editionSummary.put("flavourName", flavour.name());
       editionSummary.put("name", edition.name());
       editionSummary.put("normalizedName", edition.normalizedName());
+      editionSummary.put("editionType", edition.editionType());
       map.put("edition", editionSummary);
     } else {
       map.put("edition", null);

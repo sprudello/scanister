@@ -105,6 +105,11 @@ class SyncIntegrationTest {
     // deleted before them.
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
     jdbcTemplate.update("DELETE FROM sync_changes");
+    // client_mutations references users; content_revisions references users; catalog_admin_audit
+    // references both users and editions, so all three are deleted before their parents.
+    jdbcTemplate.update("DELETE FROM client_mutations");
+    jdbcTemplate.update("DELETE FROM content_revisions");
+    jdbcTemplate.update("DELETE FROM catalog_admin_audit");
     jdbcTemplate.update("DELETE FROM finds");
     jdbcTemplate.update("DELETE FROM photos");
     jdbcTemplate.update("DELETE FROM eans");
@@ -1084,6 +1089,165 @@ class SyncIntegrationTest {
         .containsEntry("photoId", sourcePhoto) // earlier received_at wins over later target find
         .containsEntry("isDiscoverer", true)
         .containsEntry("discoveryBonus", 10);
+  }
+
+  // --- E11-S3: editionType in sync DTOs ---
+
+  @Test
+  void snapshotIncludesEditionTypeForStandardAndSpecial() throws Exception {
+    String brandId = createBrand(aliceCookie, "Type Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Type Flavour");
+
+    // Create a Standard edition via the mutation API (editionType STANDARD, no name).
+    String standardBody =
+        "{\"clientMutationId\":\""
+            + UUID.randomUUID()
+            + "\","
+            + "\"type\":\"CREATE_EDITION\","
+            + "\"payload\":{\"flavourId\":\""
+            + flavourId
+            + "\",\"editionType\":\"STANDARD\"}}";
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(standardBody))
+        .andExpect(status().isOk());
+
+    // Create a Special edition via the HTTP endpoint (editionType SPECIAL with name).
+    String specialBody =
+        mockMvc
+            .perform(
+                post("/api/catalog/editions")
+                    .cookie(aliceCookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        "{\"flavourId\":\""
+                            + flavourId
+                            + "\",\"editionType\":\"SPECIAL\",\"name\":\"Cherry Edition\"}"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String specialEditionId = JsonPath.read(specialBody, "$.id");
+
+    Map<String, Object> body = getJson(aliceCookie, null);
+    List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
+    assertThat(editions).hasSize(2);
+
+    // Standard edition: editionType STANDARD, name "Standard".
+    Map<String, Object> standardEdition =
+        editions.stream()
+            .filter(e -> "STANDARD".equals(e.get("editionType")))
+            .findFirst()
+            .orElseThrow();
+    assertThat(standardEdition).containsEntry("name", "Standard");
+
+    // Special edition: editionType SPECIAL with the given name.
+    Map<String, Object> specialEdition =
+        editions.stream()
+            .filter(e -> specialEditionId.equals(e.get("id")))
+            .findFirst()
+            .orElseThrow();
+    assertThat(specialEdition)
+        .containsEntry("editionType", "SPECIAL")
+        .containsEntry("name", "Cherry Edition");
+  }
+
+  @Test
+  void deltaIncludesEditionTypeForChangedEditions() throws Exception {
+    String brandId = createBrand(aliceCookie, "Delta Type Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Delta Type Flavour");
+
+    long baseline = maxSeq();
+
+    // Create a Standard edition via the mutation API.
+    String standardBody =
+        "{\"clientMutationId\":\""
+            + UUID.randomUUID()
+            + "\","
+            + "\"type\":\"CREATE_EDITION\","
+            + "\"payload\":{\"flavourId\":\""
+            + flavourId
+            + "\",\"editionType\":\"STANDARD\"}}";
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(standardBody))
+        .andExpect(status().isOk());
+
+    // Create a Special edition via the HTTP endpoint.
+    String specialBody =
+        mockMvc
+            .perform(
+                post("/api/catalog/editions")
+                    .cookie(aliceCookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        "{\"flavourId\":\""
+                            + flavourId
+                            + "\",\"editionType\":\"SPECIAL\",\"name\":\"Berry Edition\"}"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String specialEditionId = JsonPath.read(specialBody, "$.id");
+
+    // Delta from baseline includes both editions with their types.
+    Map<String, Object> body = getJson(aliceCookie, String.valueOf(baseline));
+    List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
+    assertThat(editions).hasSize(2);
+
+    Map<String, Object> standardEdition =
+        editions.stream()
+            .filter(e -> "STANDARD".equals(e.get("editionType")))
+            .findFirst()
+            .orElseThrow();
+    assertThat(standardEdition).containsEntry("name", "Standard");
+
+    Map<String, Object> specialEdition =
+        editions.stream()
+            .filter(e -> specialEditionId.equals(e.get("id")))
+            .findFirst()
+            .orElseThrow();
+    assertThat(specialEdition)
+        .containsEntry("editionType", "SPECIAL")
+        .containsEntry("name", "Berry Edition");
+  }
+
+  @Test
+  void migratedRowWithLegacyStandardNameShowsEditionTypeStandard() throws Exception {
+    String brandId = createBrand(aliceCookie, "Migrate Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Migrate Flavour");
+
+    // Insert an edition row directly with name "Standard" and no edition_type (simulates a
+    // pre-migration row). The migration would set edition_type to STANDARD; here we verify that
+    // the sync DTO reads whatever is in the column.
+    String editionId = UUID.randomUUID().toString();
+    String now = Timestamps.format(clock.instant());
+    jdbcTemplate.update(
+        "INSERT INTO editions (id, flavour_id, name, normalized_name, source, created_by,"
+            + " created_at, updated_at) VALUES (?, ?, 'Standard', 'standard', 'OURS', ?, ?, ?)",
+        editionId,
+        flavourId,
+        aliceId,
+        now,
+        now);
+
+    // The row has no edition_type yet (NULL). After the migration it would be STANDARD.
+    // For this test we set it explicitly to verify the DTO reads it.
+    jdbcTemplate.update("UPDATE editions SET edition_type = 'STANDARD' WHERE id = ?", editionId);
+
+    Map<String, Object> body = getJson(aliceCookie, null);
+    List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
+    Map<String, Object> migratedEdition =
+        editions.stream().filter(e -> editionId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(migratedEdition)
+        .containsEntry("editionType", "STANDARD")
+        .containsEntry("name", "Standard");
   }
 
   // --- Helpers ---

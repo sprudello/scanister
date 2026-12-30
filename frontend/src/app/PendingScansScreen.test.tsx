@@ -45,6 +45,32 @@ function localEditionResolution(): PendingResolution {
   }
 }
 
+function localStandardEditionResolution(): PendingResolution {
+  return {
+    status: 'local',
+    ean: {
+      code: '4006381333931',
+      flavourId: 'f1',
+      editionId: 'e1',
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '2026-12-30T12:00:00Z',
+      existing: true,
+      flavour: null,
+      edition: {
+        id: 'e1',
+        flavourId: 'f1',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        name: 'Standard',
+        normalizedName: 'standard',
+        editionType: 'STANDARD',
+      },
+    },
+  }
+}
+
 function localFlavourResolution(): PendingResolution {
   return {
     status: 'local',
@@ -455,6 +481,26 @@ describe('PendingScansScreen', () => {
       expect(PendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
       expect(navigate).toHaveBeenCalledWith('/editions/e1?addFind=1')
     })
+  })
+
+  it('shows the flavour name as headline for a local STANDARD edition candidate', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(localStandardEditionResolution())
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    // A Standard edition shows its flavour name, never the literal "Standard".
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Standard')).not.toBeInTheDocument()
+    // Brand/flavour subtitle stays unchanged.
+    expect(screen.getByText('Red Bull · Original')).toBeInTheDocument()
   })
 
   it('navigates even when delete fails on Open edition', async () => {

@@ -28,7 +28,14 @@ import {
   getFlavour,
   listBrands,
 } from '../api/catalog'
-import type { BrandDetail, BrandWithCounts, FlavourDetail, Source } from '../api/catalog'
+import type {
+  BrandDetail,
+  BrandWithCounts,
+  EditionSummary,
+  EditionType,
+  FlavourDetail,
+  Source,
+} from '../api/catalog'
 import CapturePhoto from '../photos/CapturePhoto'
 import type { CompressedPhoto } from '../photos/compressImage'
 import Button from '../components/ui/Button'
@@ -46,12 +53,14 @@ import {
 } from '../offline/Outbox'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
 import { deletePendingScan } from '../offline/PendingScans'
+import { readLocalBrands, readLocalBrand, readLocalFlavour } from '../offline/localCatalog'
 import useOnlineStatus from '../lib/useOnlineStatus'
 import { isNetworkError } from '../lib/errors'
 import { en } from '../i18n/en'
 import { normalizeName } from '../lib/normalizeName'
 import EditionList from './EditionList'
 import SimilarNamesWarning from './SimilarNamesWarning'
+import { editionDisplayName, editionTypeOf } from './editionDisplay'
 import {
   detectSimilarBrands,
   detectSimilarFlavours,
@@ -76,6 +85,13 @@ type BrandSelection =
 
 type Step = 'brand' | 'flavour' | 'edition'
 
+/** Barcode question shown when a scanned EAN meets a flavour with Standard(s). */
+type BarcodePrompt = {
+  flavourId: string
+  flavourName: string
+  standards: EditionSummary[]
+}
+
 /** Map errors to friendly messages, falling back to a story-specific message. */
 function errorMessageFor(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.message) {
@@ -89,7 +105,8 @@ function errorMessageFor(error: unknown, fallback: string): string {
  * brand -> flavour -> edition steps; an existing flavour shows its known
  * editions before offering the new-edition form. Creating an edition never
  * creates a find (stub without owning); the user adds a find on the edition
- * page later.
+ * page later. E11-S3 adds Standard/Special edition types and the barcode
+ * question for scanned EANs meeting flavours that already have a Standard.
  */
 export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, source }: Props) {
   const effectiveSource: Source = source ?? 'OURS'
@@ -125,6 +142,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [editionsLoading, setEditionsLoading] = useState(false)
   const [editionsError, setEditionsError] = useState<string | null>(null)
   const [showNewEditionForm, setShowNewEditionForm] = useState(false)
+  const [editionTypeInput, setEditionTypeInput] = useState<EditionType>('SPECIAL')
   const [editionNameInput, setEditionNameInput] = useState('')
   const [photo, setPhoto] = useState<CompressedPhoto | null>(null)
   const [placeText, setPlaceText] = useState('')
@@ -133,7 +151,17 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [editionFormError, setEditionFormError] = useState<string | null>(null)
   const [createdEditionId, setCreatedEditionId] = useState<string | null>(null)
 
-  // Remember which flavour the EAN was already attached to (attach once).
+  // Barcode question (E11-S3): shown when a scanned EAN meets an existing
+  // flavour that already has Standard edition(s). While active it replaces the
+  // new-edition form and the "Add new edition" button.
+  const [barcodePrompt, setBarcodePrompt] = useState<BarcodePrompt | null>(null)
+  const [attachingBarcode, setAttachingBarcode] = useState(false)
+  /** True when a special edition is being created from the barcode prompt. */
+  const [attachEanToCreatedEdition, setAttachEanToCreatedEdition] = useState(false)
+
+  // Remember which target the EAN was already attached to (attach once). Keys
+  // are namespaced: `flavour:<id>` for flavour-level attaches, `edition:<id>`
+  // for edition-level attaches.
   const [eanAttachedFor] = useState(() => new Set<string>())
 
   // Monotonic request guards for stale-async race conditions.
@@ -214,11 +242,13 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     }
   }, [step, flavourNameInput, brandSelection])
 
-  // Debounced similar-edition detection while typing on the edition step. The
-  // warning covers the whole catalogue (not just the target flavour); an exact
+  // Debounced similar-edition detection while typing on the edition step. Only
+  // Special editions warn (E11-S3): Standard editions have no typed name and
+  // never produce a warning. The scope is the target flavour only; an exact
   // match under a different flavour does not block creation.
   useEffect(() => {
-    const active = step === 'edition' && editionNameInput.trim() !== ''
+    const active =
+      step === 'edition' && editionTypeInput === 'SPECIAL' && editionNameInput.trim() !== ''
     let cancelled = false
     const timer = window.setTimeout(
       () => {
@@ -228,7 +258,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           return
         }
         void Promise.all([
-          detectSimilarEditions(editionNameInput.trim()),
+          detectSimilarEditions(editionNameInput.trim(), { flavourId: targetFlavourId }),
           hasExactLocalDuplicate(editionNameInput.trim(), {
             kind: 'edition',
             flavourId: targetFlavourId,
@@ -253,7 +283,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [step, editionNameInput, targetFlavourId])
+  }, [step, editionTypeInput, editionNameInput, targetFlavourId])
 
   // Exact normalized duplicates block only at their own scope; near matches are
   // advisory and never disable creation.
@@ -271,7 +301,20 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       .then((data) => {
         if (!cancelled) setBrands(data)
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        if (cancelled) return
+        // Cold-offline fallback: try the local catalogue store on network errors.
+        if (isNetworkError(err)) {
+          try {
+            const local = await readLocalBrands()
+            if (!cancelled && local.length > 0) {
+              setBrands(local)
+              return
+            }
+          } catch {
+            // Local fallback failed: fall through to the error message.
+          }
+        }
         if (!cancelled) setBrandsError(errorMessageFor(err, en.createEdition.brandsLoadFailed))
       })
       .finally(() => {
@@ -300,12 +343,133 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         setBrandDetail(data)
       } catch (err: unknown) {
         if (!flavoursGuard.isCurrent(requestId)) return
-        setFlavoursError(errorMessageFor(err, en.createEdition.flavoursLoadFailed))
+        // Cold-offline fallback: try the local catalogue store on network errors.
+        if (isNetworkError(err)) {
+          try {
+            const local = await readLocalBrand(brandId)
+            if (local !== null && flavoursGuard.isCurrent(requestId)) {
+              setBrandDetail(local)
+              return
+            }
+          } catch {
+            // Local fallback failed: fall through to the error message.
+          }
+        }
+        if (flavoursGuard.isCurrent(requestId)) {
+          setFlavoursError(errorMessageFor(err, en.createEdition.flavoursLoadFailed))
+        }
       } finally {
         if (flavoursGuard.isCurrent(requestId)) setFlavoursLoading(false)
       }
     },
     [flavoursGuard],
+  )
+
+  /**
+   * Attach the scanned EAN to a target (flavour or edition). Failures are
+   * non-blocking warnings; network errors queue an ATTACH_EAN outbox record.
+   * Dedupe key is namespaced (`flavour:<id>` / `edition:<id>`) so one target
+   * type does not suppress the other.
+   *
+   * Returns true when the EAN was attached or queued successfully, false
+   * otherwise (no EAN in the flow, already attached for this target, a
+   * conflict response from the server, or a non-recoverable failure). Callers
+   * that navigate after attaching use the result to stay on the created
+   * edition and keep the warning visible instead.
+   */
+  const attachEanToTarget = useCallback(
+    async (target: { kind: 'flavour' | 'edition'; id: string }): Promise<boolean> => {
+      if (!ean) return false
+      const dedupeKey = `${target.kind}:${target.id}`
+      if (eanAttachedFor.has(dedupeKey)) return false
+      eanAttachedFor.add(dedupeKey)
+      try {
+        const result = await createEan(
+          target.kind === 'flavour'
+            ? { code: ean, flavourId: target.id, source: effectiveSource }
+            : { code: ean, editionId: target.id, source: effectiveSource },
+        )
+        // Conflict: the server reports an existing mapping for a different
+        // entry. Warn and let the caller stay (do not clear the pending scan).
+        const targetMatches =
+          target.kind === 'flavour'
+            ? result.flavourId === target.id && result.editionId === null
+            : result.editionId === target.id
+        if (result.existing && !targetMatches) {
+          eanAttachedFor.delete(dedupeKey)
+          setWarning(en.createEdition.barcodeAlreadyLinked)
+          return false
+        }
+        // EAN attached online: clear any stale pending scan for this code.
+        void deletePendingScan(ean).catch(() => {})
+        notifyCatalogueMutation()
+        setWarning(null)
+        return true
+      } catch (err: unknown) {
+        // Network unavailable: queue the EAN attach so it syncs later. Keep the
+        // eanAttachedFor entry so it is not queued twice for this target.
+        if (isNetworkError(err)) {
+          try {
+            await enqueueOutboxMutation({
+              type: 'ATTACH_EAN',
+              payload: {
+                code: ean,
+                ...(target.kind === 'flavour' ? { flavourId: target.id } : {}),
+                ...(target.kind === 'edition' ? { editionId: target.id } : {}),
+                source: effectiveSource,
+              },
+              name: ean,
+            })
+            // Queued offline: the pending scan is resolved by the sync flow,
+            // so clear it here too (best-effort).
+            void deletePendingScan(ean).catch(() => {})
+            setWarning(null)
+            return true
+          } catch {
+            // Enqueue failed: fall through to the normal warning below.
+          }
+        }
+        // Remove from set so a later retry for the same target is allowed.
+        eanAttachedFor.delete(dedupeKey)
+        setWarning(
+          en.createEdition.eanAttachWarning.replace(
+            '{message}',
+            err instanceof ApiError && err.message ? err.message : en.common.errorTitle,
+          ),
+        )
+        return false
+      }
+    },
+    [ean, effectiveSource, eanAttachedFor],
+  )
+
+  /** Attach the scanned EAN to a flavour; failures are non-blocking warnings. */
+  const attachEan = useCallback(
+    async (flavourId: string): Promise<boolean> => {
+      return await attachEanToTarget({ kind: 'flavour', id: flavourId })
+    },
+    [attachEanToTarget],
+  )
+
+  /**
+   * Apply the barcode-question / flavour-level-attach decision for a resolved
+   * flavour detail (E11-S3). Shared by the happy path and the cold-offline
+   * local fallback so both behave identically. When a scanned EAN is present
+   * and the flavour already has Standard edition(s), ask whether the barcode
+   * belongs to the existing Standard instead of attaching it at flavour level;
+   * otherwise keep the previous flavour-level attach behaviour.
+   */
+  const applyBarcodeDecision = useCallback(
+    (flavourId: string, data: FlavourDetail) => {
+      if (!ean) return
+      const standards = data.editions.filter((e) => editionTypeOf(e) === 'STANDARD')
+      if (standards.length > 0) {
+        setBarcodePrompt({ flavourId, flavourName: data.name, standards })
+      } else {
+        void attachEan(flavourId)
+      }
+    },
+    [ean, attachEan],
   )
 
   const loadEditions = useCallback(
@@ -317,57 +481,38 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         const data = await getFlavour(flavourId)
         if (!editionsGuard.isCurrent(requestId)) return
         setFlavourDetail(data)
+        applyBarcodeDecision(flavourId, data)
       } catch (err: unknown) {
         if (!editionsGuard.isCurrent(requestId)) return
+        // Cold-offline fallback: try the local catalogue store on network errors.
+        if (isNetworkError(err)) {
+          try {
+            const local = await readLocalFlavour(flavourId)
+            // Re-check after the async local read: a newer flavour selection may
+            // have invalidated this request while it was in flight.
+            if (!editionsGuard.isCurrent(requestId)) return
+            if (local !== null) {
+              setFlavourDetail(local)
+              applyBarcodeDecision(flavourId, local)
+              return
+            }
+          } catch {
+            // Local fallback failed: fall through to the error message.
+          }
+        }
+        // Never silently drop the scanned EAN: if a barcode question cannot be
+        // answered from local data, still attempt the flavour-level attach so it
+        // is queued (offline) or warned about, then surface the load error. The
+        // guard check keeps a stale request from attaching/queueing an EAN for a
+        // previous flavour.
+        if (!editionsGuard.isCurrent(requestId)) return
+        if (ean) void attachEan(flavourId)
         setEditionsError(errorMessageFor(err, en.createEdition.editionsLoadFailed))
       } finally {
         if (editionsGuard.isCurrent(requestId)) setEditionsLoading(false)
       }
     },
-    [editionsGuard],
-  )
-
-  /** Attach the scanned EAN to a flavour; failures are non-blocking warnings. */
-  const attachEan = useCallback(
-    async (flavourId: string) => {
-      if (!ean || eanAttachedFor.has(flavourId)) return
-      eanAttachedFor.add(flavourId)
-      try {
-        await createEan({ code: ean, flavourId, source: effectiveSource })
-        // EAN attached online: clear any stale pending scan for this code.
-        void deletePendingScan(ean).catch(() => {})
-        notifyCatalogueMutation()
-        setWarning(null)
-      } catch (err: unknown) {
-        // Network unavailable: queue the EAN attach so it syncs later. Keep the
-        // eanAttachedFor entry so it is not queued twice for this flavour.
-        if (isNetworkError(err)) {
-          try {
-            await enqueueOutboxMutation({
-              type: 'ATTACH_EAN',
-              payload: { code: ean, ...(flavourId ? { flavourId } : {}), source: effectiveSource },
-              name: ean,
-            })
-            // Queued offline: the pending scan is resolved by the sync flow,
-            // so clear it here too (best-effort).
-            void deletePendingScan(ean).catch(() => {})
-            setWarning(null)
-            return
-          } catch {
-            // Enqueue failed: fall through to the normal warning below.
-          }
-        }
-        // Remove from set so a later retry for the same flavour is allowed.
-        eanAttachedFor.delete(flavourId)
-        setWarning(
-          en.createEdition.eanAttachWarning.replace(
-            '{message}',
-            err instanceof ApiError && err.message ? err.message : en.common.errorTitle,
-          ),
-        )
-      }
-    },
-    [ean, effectiveSource, eanAttachedFor],
+    [editionsGuard, ean, attachEan, applyBarcodeDecision],
   )
 
   // ---------------------------------------------------------------------------
@@ -478,6 +623,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setFlavourSimilar([])
     setEditionSimilar([])
     // Reset edition form state when switching flavours.
+    setEditionTypeInput('SPECIAL')
     setEditionNameInput('')
     setPhoto(null)
     setPlaceText('')
@@ -485,14 +631,18 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setEditionFormError(null)
     setCreatedEditionId(null)
     setEditionScopedExact(false)
+    // Cancel any active barcode prompt when switching flavours.
+    setBarcodePrompt(null)
+    setAttachEanToCreatedEdition(false)
     setTargetFlavourId(flavourId)
     setTargetFlavourName(flavourName)
     setShowNewEditionForm(false)
     // Invalidate any in-flight editions request for a previous flavour.
     editionsGuard.invalidate()
     setStep('edition')
+    // loadEditions decides between the barcode question and the flavour-level
+    // EAN attach once the flavour detail resolves (E11-S3).
     void loadEditions(flavourId)
-    void attachEan(flavourId)
   }
 
   const handleCreateFlavour = async (event: FormEvent<HTMLFormElement>) => {
@@ -547,7 +697,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setEditionsError(null)
       setEditionsLoading(false)
       editionsGuard.invalidate()
-      // Reset edition form state for the new flavour.
+      // Reset edition form state for the new flavour. Brand-new flavour: the
+      // first edition is preselected as Standard (E11-S3).
+      setEditionTypeInput('STANDARD')
       setEditionNameInput('')
       setPhoto(null)
       setPlaceText('')
@@ -557,6 +709,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setEditionScopedExact(false)
       setFlavourSimilar([])
       setEditionSimilar([])
+      setBarcodePrompt(null)
+      setAttachEanToCreatedEdition(false)
       setTargetFlavourId(flavour.id)
       setTargetFlavourName(flavour.name)
       setShowNewEditionForm(true)
@@ -587,7 +741,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           setEditionsError(null)
           setEditionsLoading(false)
           editionsGuard.invalidate()
-          // Reset edition form state for the new flavour.
+          // Reset edition form state for the new flavour. Brand-new flavour:
+          // the first edition is preselected as Standard (E11-S3).
+          setEditionTypeInput('STANDARD')
           setEditionNameInput('')
           setPhoto(null)
           setPlaceText('')
@@ -597,6 +753,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           setEditionScopedExact(false)
           setFlavourSimilar([])
           setEditionSimilar([])
+          setBarcodePrompt(null)
+          setAttachEanToCreatedEdition(false)
           setTargetFlavourId(localId)
           setTargetFlavourName(name)
           setShowNewEditionForm(true)
@@ -629,9 +787,18 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     navigate(`/editions/${encodeURIComponent(editionId)}?addFind=1`)
   }
 
+  /** Standard editions of the target flavour (E11-S3). */
+  const existingStandards = (flavourDetail?.editions ?? []).filter(
+    (e) => editionTypeOf(e) === 'STANDARD',
+  )
+  const hasExistingStandard = existingStandards.length > 0
+
   const handleStartNewEdition = () => {
     setEditionFormError(null)
     setCreatedEditionId(null)
+    // First edition of a flavour is preselected as Standard; once a Standard
+    // exists the form is Special-only (E11-S3).
+    setEditionTypeInput(hasExistingStandard ? 'SPECIAL' : 'STANDARD')
     setShowNewEditionForm(true)
   }
 
@@ -643,19 +810,117 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const buildCreateEditionFindPayload = (
     localId: string,
     flavourId: string,
-    name: string,
+    name: string | undefined,
+    editionType: EditionType,
     source: Source,
   ): Record<string, unknown> => {
     const trimmedPlace = placeText.trim()
     return {
       localId,
       flavourId,
-      name,
+      ...(name !== undefined ? { name } : {}),
+      editionType,
       source,
       clientFoundAt: new Date().toISOString(),
       ...(trimmedPlace ? { placeText: trimmedPlace } : {}),
       ...(countryCode ? { placeCountry: countryCode } : {}),
     }
+  }
+
+  /**
+   * Queue an ATTACH_EAN outbox record for an edition (E11-S3). Used by the
+   * offline fallbacks after a queued CREATE_EDITION/CREATE_EDITION_FIND so the
+   * outbox reconciliation rewrites the local edition id once the create syncs.
+   */
+  const queueAttachEanForEdition = async (editionId: string) => {
+    if (!ean) return
+    await enqueueOutboxMutation({
+      type: 'ATTACH_EAN',
+      payload: { code: ean, editionId, source: effectiveSource },
+      name: ean,
+    })
+    // Queued successfully: the pending scan is resolved by the sync flow, so
+    // clear it here too (best-effort). Only after a successful enqueue; callers
+    // keep their wrap/catch for enqueue failure.
+    void deletePendingScan(ean).catch(() => {})
+  }
+
+  /**
+   * Link the scanned EAN to an existing Standard edition from the barcode
+   * question (E11-S3). Online: attach directly and navigate. Network error or
+   * offline: queue ATTACH_EAN with the edition id and navigate. Other errors:
+   * friendly warning, prompt stays so the user can retry.
+   */
+  const handleLinkBarcode = async (standard: EditionSummary) => {
+    if (!ean || attachingBarcode) return
+    setAttachingBarcode(true)
+    try {
+      if (online) {
+        try {
+          const result = await createEan({
+            code: ean,
+            editionId: standard.id,
+            source: effectiveSource,
+          })
+          // Conflict: the barcode is already linked to a different entry. Warn
+          // and keep the prompt so the user can retry; do not clear the pending
+          // scan, clear the prompt or navigate.
+          if (result.existing && result.editionId !== standard.id) {
+            setWarning(en.createEdition.barcodeAlreadyLinked)
+            return
+          }
+          notifyCatalogueMutation()
+          void deletePendingScan(ean).catch(() => {})
+          setWarning(null)
+          setBarcodePrompt(null)
+          navigate(`/editions/${encodeURIComponent(standard.id)}`)
+          return
+        } catch (err: unknown) {
+          if (!isNetworkError(err)) {
+            // Non-network error: friendly warning, keep the prompt.
+            setWarning(en.createEdition.barcodeLinkFailed)
+            return
+          }
+          // Network error falls through to the offline queue below.
+        }
+      }
+      // Offline or network error: queue ATTACH_EAN for this edition.
+      try {
+        await queueAttachEanForEdition(standard.id)
+        void deletePendingScan(ean).catch(() => {})
+        setWarning(null)
+        setBarcodePrompt(null)
+        navigate(`/editions/${encodeURIComponent(standard.id)}`)
+      } catch {
+        // Enqueue failed: friendly warning, keep the prompt.
+        setWarning(en.createEdition.barcodeLinkFailed)
+      }
+    } finally {
+      setAttachingBarcode(false)
+    }
+  }
+
+  /** Barcode question: start creating a Special edition instead (E11-S3). */
+  const handleCreateSpecialFromPrompt = () => {
+    setBarcodePrompt(null)
+    setEditionNameInput('')
+    setPhoto(null)
+    setPlaceText('')
+    setCountryCode('')
+    setEditionFormError(null)
+    setCreatedEditionId(null)
+    setEditionScopedExact(false)
+    setEditionSimilar([])
+    setEditionTypeInput('SPECIAL')
+    setAttachEanToCreatedEdition(true)
+    setShowNewEditionForm(true)
+  }
+
+  /** Barcode question: cancel; the EAN stays unattached for now (E11-S3). */
+  const handleCancelBarcodePrompt = () => {
+    setBarcodePrompt(null)
+    setAttachEanToCreatedEdition(false)
+    setShowNewEditionForm(false)
   }
 
   const handleCreateEdition = async (event: FormEvent<HTMLFormElement>) => {
@@ -664,10 +929,22 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     // is still running its exact duplicate check.
     if (creatingEdition) return
     if (!targetFlavourId) return
+
+    const isStandard = editionTypeInput === 'STANDARD'
     const name = editionNameInput.trim()
-    if (!name) {
-      setEditionFormError(en.createEdition.editionNameRequired)
-      return
+
+    // Standard editions have no typed name and skip the name/duplicate checks
+    // entirely (E11-S3).
+    if (!isStandard) {
+      if (!name) {
+        setEditionFormError(en.createEdition.editionNameRequired)
+        return
+      }
+      // "Standard" is a reserved edition type, not a valid Special name.
+      if (normalizeName(name) === 'standard') {
+        setEditionFormError(en.createEdition.standardNameReserved)
+        return
+      }
     }
 
     setCreatingEdition(true)
@@ -677,20 +954,23 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       const effectiveFlavourId = await resolveLocalId(targetFlavourId)
 
       // Submit-time exact duplicate check (not relying on debounced state).
-      let exact: boolean
-      try {
-        exact = await hasExactLocalDuplicate(name, {
-          kind: 'edition',
-          flavourId: effectiveFlavourId,
-        })
-      } catch (err) {
-        console.warn('Similar-name check failed:', err)
-        setEditionFormError(en.similarity.similarityCheckFailed)
-        return
-      }
-      if (exact) {
-        setEditionFormError(en.similarity.exactEditionBlocked)
-        return
+      // Only Special editions can collide by name (E11-S3).
+      if (!isStandard) {
+        let exact: boolean
+        try {
+          exact = await hasExactLocalDuplicate(name, {
+            kind: 'edition',
+            flavourId: effectiveFlavourId,
+          })
+        } catch (err) {
+          console.warn('Similar-name check failed:', err)
+          setEditionFormError(en.similarity.similarityCheckFailed)
+          return
+        }
+        if (exact) {
+          setEditionFormError(en.similarity.exactEditionBlocked)
+          return
+        }
       }
 
       // Without photo: keep existing flow (stub creation without owning).
@@ -701,29 +981,71 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           const localId = `local-${createClientMutationId()}`
           await enqueueOutboxMutation({
             type: 'CREATE_EDITION',
-            payload: { localId, flavourId: effectiveFlavourId, name, source: effectiveSource },
-            name,
+            payload: isStandard
+              ? {
+                  localId,
+                  flavourId: effectiveFlavourId,
+                  editionType: 'STANDARD',
+                  source: effectiveSource,
+                }
+              : {
+                  localId,
+                  flavourId: effectiveFlavourId,
+                  editionType: 'SPECIAL',
+                  name,
+                  source: effectiveSource,
+                },
+            // Pending overlay shows a name; Standard editions display the
+            // generic "Standard" label (E11-S3).
+            name: isStandard ? en.createEdition.standardOption : name,
           })
           setCreatedEditionId(localId)
           setNotice(en.createEdition.savedOffline)
+          if (attachEanToCreatedEdition && ean) {
+            try {
+              await queueAttachEanForEdition(localId)
+            } catch {
+              // Best-effort: the edition is queued; warn about the attach.
+              setWarning(
+                en.createEdition.eanAttachWarning.replace('{message}', en.common.errorTitle),
+              )
+            }
+          }
           return
         }
 
         // Server flavour id: try direct create.
         try {
-          const created = await createEdition({
-            flavourId: effectiveFlavourId,
-            name,
-            source: effectiveSource,
-          })
+          const created = await createEdition(
+            isStandard
+              ? { flavourId: effectiveFlavourId, editionType: 'STANDARD', source: effectiveSource }
+              : {
+                  flavourId: effectiveFlavourId,
+                  editionType: 'SPECIAL',
+                  name,
+                  source: effectiveSource,
+                },
+          )
           notifyCatalogueMutation()
+          // Special edition started from the barcode question: attach the EAN
+          // to the created edition. When the attach does not succeed (conflict
+          // or failure), stay on the created-edition state so the warning and
+          // the "Continue to edition" button remain visible instead of
+          // navigating away from it.
+          if (attachEanToCreatedEdition && ean) {
+            const attached = await attachEanToTarget({ kind: 'edition', id: created.id })
+            if (!attached) {
+              setCreatedEditionId(created.id)
+              return
+            }
+          }
           navigate(`/editions/${encodeURIComponent(created.id)}`)
           return
         } catch (err: unknown) {
-          // ApiError 409 DUPLICATE_EDITION: redirect to existing edition.
+          // ApiError 409 DUPLICATE_EDITION / STANDARD_EDITION_EXISTS: redirect to existing edition.
           if (
             err instanceof ApiError &&
-            err.code === 'DUPLICATE_EDITION' &&
+            (err.code === 'DUPLICATE_EDITION' || err.code === 'STANDARD_EDITION_EXISTS') &&
             typeof err.details?.existingEditionId === 'string'
           ) {
             navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
@@ -735,11 +1057,34 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
               const localId = `local-${createClientMutationId()}`
               await enqueueOutboxMutation({
                 type: 'CREATE_EDITION',
-                payload: { localId, flavourId: effectiveFlavourId, name, source: effectiveSource },
-                name,
+                payload: isStandard
+                  ? {
+                      localId,
+                      flavourId: effectiveFlavourId,
+                      editionType: 'STANDARD',
+                      source: effectiveSource,
+                    }
+                  : {
+                      localId,
+                      flavourId: effectiveFlavourId,
+                      editionType: 'SPECIAL',
+                      name,
+                      source: effectiveSource,
+                    },
+                name: isStandard ? en.createEdition.standardOption : name,
               })
               setCreatedEditionId(localId)
               setNotice(en.createEdition.savedOffline)
+              if (attachEanToCreatedEdition && ean) {
+                try {
+                  await queueAttachEanForEdition(localId)
+                } catch {
+                  // Best-effort: the edition is queued; warn about the attach.
+                  setWarning(
+                    en.createEdition.eanAttachWarning.replace('{message}', en.common.errorTitle),
+                  )
+                }
+              }
               return
             } catch {
               // Enqueue failed: fall through to the normal error below.
@@ -756,9 +1101,12 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       const payload = buildCreateEditionFindPayload(
         localEditionId,
         effectiveFlavourId,
-        name,
+        isStandard ? undefined : name,
+        isStandard ? 'STANDARD' : 'SPECIAL',
         effectiveSource,
       )
+      // Pending overlay display name (E11-S3).
+      const outboxName = isStandard ? en.createEdition.standardOption : name
 
       // Case C: targetFlavourId starts with local- (new brand/flavour queued offline).
       // Cannot server-create composite with local flavour id; queue single CREATE_EDITION_FIND.
@@ -767,13 +1115,21 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           clientMutationId,
           type: 'CREATE_EDITION_FIND',
           payload,
-          name,
+          name: outboxName,
           scanTime: new Date().toISOString(),
           fullBlob: photo.full,
           previewBlob: photo.preview,
         })
         setCreatedEditionId(localEditionId)
         setNotice(en.createEdition.savedOffline)
+        if (attachEanToCreatedEdition && ean) {
+          try {
+            await queueAttachEanForEdition(localEditionId)
+          } catch {
+            // Best-effort: the edition is queued; warn about the attach.
+            setWarning(en.createEdition.eanAttachWarning.replace('{message}', en.common.errorTitle))
+          }
+        }
         return
       }
 
@@ -791,14 +1147,31 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
             photo: { fullBase64, previewBase64 },
           })
           notifyCatalogueMutation()
-          if (ean) void deletePendingScan(ean).catch(() => {})
+          // Special edition started from the barcode question: attach the EAN
+          // to the created edition. The pending scan is cleared by
+          // attachEanToTarget only after the attach succeeds or queues; when
+          // the attach does not succeed (conflict or failure), stay on the
+          // created-edition state so the warning and the "Continue to edition"
+          // button remain visible instead of navigating away from it. When
+          // there is no attach target the EAN was already attached/cleared
+          // earlier, so nothing premature runs here.
+          if (attachEanToCreatedEdition && ean) {
+            const attached = await attachEanToTarget({
+              kind: 'edition',
+              id: String(response.result.id),
+            })
+            if (!attached) {
+              setCreatedEditionId(String(response.result.id))
+              return
+            }
+          }
           navigate(`/editions/${encodeURIComponent(String(response.result.id))}`)
           return
         } catch (err: unknown) {
-          // ApiError 409 DUPLICATE_EDITION: redirect to existing edition.
+          // ApiError 409 DUPLICATE_EDITION / STANDARD_EDITION_EXISTS: redirect to existing edition.
           if (
             err instanceof ApiError &&
-            err.code === 'DUPLICATE_EDITION' &&
+            (err.code === 'DUPLICATE_EDITION' || err.code === 'STANDARD_EDITION_EXISTS') &&
             typeof err.details?.existingEditionId === 'string'
           ) {
             navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
@@ -810,13 +1183,23 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
               clientMutationId,
               type: 'CREATE_EDITION_FIND',
               payload,
-              name,
+              name: outboxName,
               scanTime: new Date().toISOString(),
               fullBlob: photo.full,
               previewBlob: photo.preview,
             })
             setCreatedEditionId(localEditionId)
             setNotice(en.createEdition.savedOffline)
+            if (attachEanToCreatedEdition && ean) {
+              try {
+                await queueAttachEanForEdition(localEditionId)
+              } catch {
+                // Best-effort: the edition is queued; warn about the attach.
+                setWarning(
+                  en.createEdition.eanAttachWarning.replace('{message}', en.common.errorTitle),
+                )
+              }
+            }
             return
           }
           // Non-network error (400/404/409 other): show field/form error.
@@ -828,22 +1211,30 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           clientMutationId,
           type: 'CREATE_EDITION_FIND',
           payload,
-          name,
+          name: outboxName,
           scanTime: new Date().toISOString(),
           fullBlob: photo.full,
           previewBlob: photo.preview,
         })
         setCreatedEditionId(localEditionId)
         setNotice(en.createEdition.savedOffline)
+        if (attachEanToCreatedEdition && ean) {
+          try {
+            await queueAttachEanForEdition(localEditionId)
+          } catch {
+            // Best-effort: the edition is queued; warn about the attach.
+            setWarning(en.createEdition.eanAttachWarning.replace('{message}', en.common.errorTitle))
+          }
+        }
         return
       }
     } catch (err: unknown) {
       if (
         err instanceof ApiError &&
-        err.code === 'DUPLICATE_EDITION' &&
+        (err.code === 'DUPLICATE_EDITION' || err.code === 'STANDARD_EDITION_EXISTS') &&
         typeof err.details?.existingEditionId === 'string'
       ) {
-        // Exact duplicate: redirect to the existing edition instead.
+        // Exact duplicate / second Standard: redirect to the existing edition.
         navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
         return
       }
@@ -873,6 +1264,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     }
     if (step === 'edition') {
       // Reset edition form state on back.
+      setEditionTypeInput('SPECIAL')
       setEditionNameInput('')
       setPhoto(null)
       setPlaceText('')
@@ -882,6 +1274,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setEditionScopedExact(false)
       // Clear stale similar-name warnings on step transition.
       setEditionSimilar([])
+      // Cancel any active barcode prompt on back.
+      setBarcodePrompt(null)
+      setAttachEanToCreatedEdition(false)
 
       if (showNewEditionForm && flavourDetail) {
         // Existing flavour: only close the form, stay on edition step.
@@ -1065,34 +1460,112 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     </div>
   )
 
+  /** Barcode question card (E11-S3): link the EAN to an existing Standard or create a Special. */
+  const renderBarcodePrompt = () => {
+    if (!barcodePrompt) return null
+    return (
+      <Card className="flex flex-col gap-3">
+        <h3 className="m-0 text-base font-bold">{en.createEdition.barcodeQuestionTitle}</h3>
+        <p className="m-0 text-sm text-text-muted">{en.createEdition.barcodeQuestionBody}</p>
+        {barcodePrompt.standards.map((standard) => (
+          <Button
+            key={standard.id}
+            variant="secondary"
+            disabled={attachingBarcode}
+            onClick={() => void handleLinkBarcode(standard)}
+          >
+            {en.createEdition.linkBarcodeToEdition.replace(
+              '{name}',
+              editionDisplayName(standard, barcodePrompt.flavourName),
+            )}
+          </Button>
+        ))}
+        <Button disabled={attachingBarcode} onClick={handleCreateSpecialFromPrompt}>
+          {en.createEdition.createSpecialEditionButton}
+        </Button>
+        <Button variant="ghost" onClick={handleCancelBarcodePrompt}>
+          {en.createEdition.barcodeQuestionCancel}
+        </Button>
+      </Card>
+    )
+  }
+
   const renderNewEditionForm = () => (
     <Card className="flex flex-col gap-3">
       <h3 className="m-0 text-base font-bold">{en.createEdition.newEditionHeading}</h3>
       {editionFormError && <p className="m-0 text-sm text-red-400">{editionFormError}</p>}
-      {!createdEditionId && (
+      {!createdEditionId && !barcodePrompt && (
         <form onSubmit={handleCreateEdition} className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1">
-            <label htmlFor="create-edition-name" className="text-sm font-bold">
-              {en.createEdition.editionNameLabel}
-            </label>
-            <input
-              id="create-edition-name"
-              type="text"
-              maxLength={120}
-              required
-              value={editionNameInput}
-              onChange={(e) => {
-                setEditionNameInput(e.target.value)
-                setEditionSimilar([])
-                setEditionScopedExact(false)
-                setEditionFormError(null)
-              }}
-              placeholder={en.createEdition.editionNamePlaceholder}
-              className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
-            />
-          </div>
+          {/* Edition type selector (E11-S3): hidden when the flavour already has a Standard. */}
+          {!hasExistingStandard ? (
+            <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+              <legend className="text-sm font-bold">{en.createEdition.editionTypeHeading}</legend>
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-text">
+                <input
+                  type="radio"
+                  name="edition-type"
+                  value="STANDARD"
+                  checked={editionTypeInput === 'STANDARD'}
+                  onChange={() => {
+                    setEditionTypeInput('STANDARD')
+                    setEditionNameInput('')
+                    setEditionSimilar([])
+                    setEditionScopedExact(false)
+                    setEditionFormError(null)
+                  }}
+                  className="h-5 w-5"
+                />
+                {en.createEdition.standardOption}
+              </label>
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-text">
+                <input
+                  type="radio"
+                  name="edition-type"
+                  value="SPECIAL"
+                  checked={editionTypeInput === 'SPECIAL'}
+                  onChange={() => {
+                    setEditionTypeInput('SPECIAL')
+                    setEditionFormError(null)
+                  }}
+                  className="h-5 w-5"
+                />
+                {en.createEdition.specialOption}
+              </label>
+              {editionTypeInput === 'STANDARD' && (
+                <p className="m-0 text-sm text-text-muted">
+                  {en.createEdition.standardEditionHint}
+                </p>
+              )}
+            </fieldset>
+          ) : (
+            <p className="m-0 text-sm text-text-muted">{en.createEdition.standardAlreadyExists}</p>
+          )}
 
-          {editionSimilar.length > 0 && (
+          {/* Name input: only for Special editions (E11-S3). */}
+          {editionTypeInput === 'SPECIAL' && (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="create-edition-name" className="text-sm font-bold">
+                {en.createEdition.editionNameLabel}
+              </label>
+              <input
+                id="create-edition-name"
+                type="text"
+                maxLength={120}
+                required
+                value={editionNameInput}
+                onChange={(e) => {
+                  setEditionNameInput(e.target.value)
+                  setEditionSimilar([])
+                  setEditionScopedExact(false)
+                  setEditionFormError(null)
+                }}
+                placeholder={en.createEdition.editionNamePlaceholder}
+                className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+              />
+            </div>
+          )}
+
+          {editionTypeInput === 'SPECIAL' && editionSimilar.length > 0 && (
             <SimilarNamesWarning
               heading={en.similarity.editionsHeading}
               explanation={en.similarity.explanationEdition}
@@ -1203,12 +1676,12 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           onSelect={handleOpenEdition}
           onYours={handleYours}
           onAddNew={handleStartNewEdition}
-          showAddNew={!showNewEditionForm}
+          showAddNew={!showNewEditionForm && !barcodePrompt}
           emptyMessage={en.createEdition.noEditions}
         />
       )}
 
-      {showNewEditionForm && renderNewEditionForm()}
+      {barcodePrompt ? renderBarcodePrompt() : showNewEditionForm && renderNewEditionForm()}
     </div>
   )
 

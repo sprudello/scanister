@@ -144,7 +144,7 @@ function makeStore(editions = EDITIONS, finds = FINDS) {
 /** Ids of the currently rendered result rows, in display order. */
 function rowIds(): string[] {
   return screen
-    .getAllByRole('button', { name: /^Open edition/ })
+    .queryAllByRole('button', { name: /^Open edition/ })
     .map((b) => b.getAttribute('data-testid') ?? '')
 }
 
@@ -463,5 +463,103 @@ describe('SearchScreen', () => {
       vi.advanceTimersByTime(200)
     })
     expect(rowIds()).toEqual(['search-result-e10', 'search-result-e11'])
+  })
+
+  it('displays a STANDARD stored edition with its flavour name and finds it by flavour/brand', async () => {
+    const editions: StoredEdition[] = [
+      makeEdition({
+        id: 'e-std',
+        name: 'Standard',
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        editionType: 'STANDARD',
+        createdAt: '2026-01-01T00:00:00Z',
+      }),
+    ]
+    getCatalogueStoreMock.mockResolvedValue(makeStore(editions, []))
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    render(<SearchScreen />)
+    await screen.findByLabelText(en.search.inputLabel)
+
+    // The row shows the flavour name; the raw 'Standard' never appears.
+    expect(screen.getByText('Original')).toBeInTheDocument()
+    expect(screen.queryByText('Standard')).not.toBeInTheDocument()
+
+    // Found by flavour name.
+    fireEvent.change(screen.getByLabelText(en.search.inputLabel), { target: { value: 'original' } })
+    await act(async () => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(rowIds()).toEqual(['search-result-e-std'])
+
+    // Found by brand name.
+    fireEvent.change(screen.getByLabelText(en.search.inputLabel), { target: { value: 'red bull' } })
+    await act(async () => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(rowIds()).toEqual(['search-result-e-std'])
+
+    // The raw name is not searchable for a STANDARD edition.
+    fireEvent.change(screen.getByLabelText(en.search.inputLabel), { target: { value: 'standard' } })
+    await act(async () => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(rowIds()).toHaveLength(0)
+  })
+
+  it('sorts by name using the display name for STANDARD editions', async () => {
+    // Same brand and flavour, different display names: the STANDARD edition shows
+    // its flavour name 'Alpha', the SPECIAL keeps its own name 'Beta Edition'.
+    // Name sort must use the display names, so 'Alpha' sorts first.
+    const editions: StoredEdition[] = [
+      makeEdition({
+        id: 'e-special',
+        name: 'Beta Edition',
+        brandName: 'BrandB',
+        flavourName: 'Alpha',
+        editionType: 'SPECIAL',
+        createdAt: '2026-01-02T00:00:00Z',
+      }),
+      makeEdition({
+        id: 'e-standard',
+        name: 'Standard',
+        brandName: 'BrandB',
+        flavourName: 'Alpha',
+        editionType: 'STANDARD',
+        createdAt: '2026-01-01T00:00:00Z',
+      }),
+    ]
+    getCatalogueStoreMock.mockResolvedValue(makeStore(editions, []))
+
+    render(<SearchScreen />)
+    await screen.findByLabelText(en.search.inputLabel)
+
+    const select = screen.getByLabelText(en.search.sortLabel)
+    fireEvent.change(select, { target: { value: 'name' } })
+
+    // Display name 'Alpha' (STANDARD) sorts before 'Beta Edition' (SPECIAL).
+    expect(rowIds()).toEqual(['search-result-e-standard', 'search-result-e-special'])
+  })
+
+  it('displays a SPECIAL stored edition with its own name unchanged', async () => {
+    const editions: StoredEdition[] = [
+      makeEdition({
+        id: 'e-special',
+        name: 'Summer Edition',
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        editionType: 'SPECIAL',
+        createdAt: '2026-01-01T00:00:00Z',
+      }),
+    ]
+    getCatalogueStoreMock.mockResolvedValue(makeStore(editions, []))
+
+    render(<SearchScreen />)
+    await screen.findByLabelText(en.search.inputLabel)
+
+    // SPECIAL keeps its own name; the flavour name is only in the subtitle.
+    expect(screen.getByText('Summer Edition')).toBeInTheDocument()
+    expect(screen.getByText('Red Bull · Original')).toBeInTheDocument()
   })
 })

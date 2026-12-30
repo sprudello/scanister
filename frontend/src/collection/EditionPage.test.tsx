@@ -1015,4 +1015,83 @@ describe('EditionPage', () => {
     expect(screen.getByText('Server error')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '330ml' })).not.toBeInTheDocument()
   })
+
+  it('shows flavour name and Standard badge for a Standard edition', async () => {
+    const standardEdition: EditionDetail = {
+      ...mockEdition,
+      name: 'Standard Edition',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(standardEdition)
+    render(<EditionPage editionId="e1" />)
+
+    // Heading shows the flavour name, not the raw edition name.
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Original' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('heading', { name: 'Standard Edition' })).not.toBeInTheDocument()
+
+    // Standard badge is shown.
+    expect(screen.getByText(en.editionPage.standardBadge)).toBeInTheDocument()
+  })
+
+  it('hides NameEditor for a Standard edition even when online', async () => {
+    const standardEdition: EditionDetail = {
+      ...mockEdition,
+      name: 'Standard Edition',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(standardEdition)
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Original' })).toBeInTheDocument()
+    })
+    // NameEditor is hidden for Standard editions (backend 409 on rename).
+    expect(screen.queryByRole('button', { name: 'Edit name' })).not.toBeInTheDocument()
+  })
+
+  it('uses display name in photo alt and Delete control for a Standard edition', async () => {
+    const standardEdition: EditionDetail = {
+      ...mockEdition,
+      name: 'Standard Edition',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(standardEdition)
+    render(<EditionPage editionId="e1" isAdmin={true} />)
+
+    // Photo alt uses the display name.
+    await waitFor(() => {
+      expect(screen.getByAltText('Original')).toBeInTheDocument()
+    })
+
+    // Delete control aria-label uses the display name.
+    const deleteButton = await screen.findByRole('button', { name: /Delete edition/ })
+    expect(deleteButton).toHaveAttribute('aria-label', 'Delete edition: Original')
+  })
+
+  it('shows own name and NameEditor for a Special edition', async () => {
+    const specialEdition: EditionDetail = {
+      ...mockEdition,
+      name: 'Special Edition',
+      editionType: 'SPECIAL',
+      flavourName: 'Original',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(specialEdition)
+    render(<EditionPage editionId="e1" />)
+
+    // Heading shows the edition's own name.
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Special Edition' })).toBeInTheDocument()
+    })
+
+    // NameEditor is shown for Special editions.
+    expect(await screen.findByRole('button', { name: 'Edit name' })).toBeInTheDocument()
+
+    // Standard badge is not shown.
+    expect(screen.queryByText(en.editionPage.standardBadge)).not.toBeInTheDocument()
+  })
 })

@@ -20,6 +20,7 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { formatDate } from '../lib/formatDate'
+import { editionDisplayName } from '../catalog/editionDisplay'
 import { en } from '../i18n/en'
 
 type Props = {
@@ -205,7 +206,7 @@ function ResolvedPanel({
 
       {resolution.status === 'local' && resolution.ean.edition && (
         <>
-          <p>{resolution.ean.edition.name}</p>
+          <p>{editionDisplayName(resolution.ean.edition, resolution.ean.edition.flavourName)}</p>
           <p className="text-sm text-text-muted">
             {resolution.ean.edition.brandName} · {resolution.ean.edition.flavourName}
           </p>

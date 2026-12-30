@@ -7,6 +7,7 @@ import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
+import { editionDisplayName, editionTypeOf } from './editionDisplay'
 
 type Props = {
   edition: EditionDetail
@@ -58,7 +59,14 @@ export default function MergeDialog({ edition, onClose, onMerged }: Props) {
         if (!cancelled) {
           // Exclude the current edition from candidates.
           const others = data.editions.filter((e) => e.id !== edition.id)
-          setCandidatesResult({ key: candidatesKey, candidates: others })
+          // The backend rejects merging a Standard source into a non-Standard
+          // target (400 VALIDATION_ERROR), so only offer Standard targets when
+          // the source is Standard; Special sources may merge into any target.
+          const filtered =
+            editionTypeOf(edition) === 'STANDARD'
+              ? others.filter((candidate) => editionTypeOf(candidate) === 'STANDARD')
+              : others
+          setCandidatesResult({ key: candidatesKey, candidates: filtered })
         }
       })
       .catch(() => {
@@ -264,7 +272,9 @@ export default function MergeDialog({ edition, onClose, onMerged }: Props) {
                         : 'bg-card hover:bg-card/80',
                     ].join(' ')}
                   >
-                    <span className="font-bold">{candidate.name}</span>
+                    <span className="font-bold">
+                      {editionDisplayName(candidate, edition.flavourName)}
+                    </span>
                   </button>
                 </li>
               ))}
@@ -284,6 +294,11 @@ export default function MergeDialog({ edition, onClose, onMerged }: Props) {
         {selectedTargetId && !targetLoading && !targetError && targetDetail && (
           <Card className="flex flex-col gap-2">
             <h3 className="m-0 text-base font-bold">{en.merge.previewHeading}</h3>
+            {/* Target edition display name (E11-S3): Standard targets show the
+                flavour name, Special targets their own name. */}
+            <p className="m-0 font-bold">
+              {editionDisplayName(targetDetail, targetDetail.flavourName)}
+            </p>
             <p className="m-0 text-sm">
               {en.merge.previewCollectors.replace('{count}', String(edition.ownerCount ?? 0))}
             </p>

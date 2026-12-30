@@ -15,6 +15,7 @@ import { navigate } from '../app/router'
 import { isLocalCatalogueSynced, readLocalCollection } from '../offline/localCatalog'
 import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
 import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
+import { editionDisplayName } from '../catalog/editionDisplay'
 
 const PAGE_SIZE = 20
 
@@ -217,6 +218,17 @@ export default function MyCollection() {
         {visibleItems.map((item) => {
           const photoId = item.titlePhotoId ?? item.photoId
           const hasImage = !item.deleted && photoId !== null && !failedImageIds.has(item.findId)
+          // Discreet Standard display (E11-S3): a STANDARD edition shows the
+          // flavour name; SPECIAL (and legacy rows without an editionType) keep
+          // their own name.
+          const displayName = editionDisplayName(
+            {
+              name: item.editionName,
+              editionType: item.editionType,
+              flavourName: item.flavourName,
+            },
+            item.flavourName,
+          )
 
           if (item.deleted) {
             // Deleted edition: non-tappable card with grey placeholder and "Edition removed" message.
@@ -225,7 +237,7 @@ export default function MyCollection() {
                 <div className="flex aspect-square items-center justify-center rounded-lg bg-canvas text-text-muted">
                   <CanOutline />
                 </div>
-                <p className="m-0 text-sm font-bold">{item.editionName}</p>
+                <p className="m-0 text-sm font-bold">{displayName}</p>
                 <p className="m-0 text-xs text-text-muted">{en.collection.editionRemoved}</p>
               </div>
             )
@@ -236,13 +248,13 @@ export default function MyCollection() {
               key={item.findId}
               type="button"
               onClick={() => navigate(`/editions/${encodeURIComponent(item.editionId)}`)}
-              aria-label={en.collection.openEdition(item.editionName)}
+              aria-label={en.collection.openEdition(displayName)}
               className="flex min-h-11 flex-col gap-2 rounded-lg bg-card p-3 text-left hover:bg-card/80"
             >
               {hasImage ? (
                 <img
                   src={photoUrl(photoId, true)}
-                  alt={item.editionName}
+                  alt={displayName}
                   loading="lazy"
                   onError={() => handleImageError(item.findId)}
                   className="aspect-square w-full rounded-lg object-cover"
@@ -256,7 +268,7 @@ export default function MyCollection() {
                 <p className="m-0 text-xs text-text-muted">
                   {item.brandName} · {item.flavourName}
                 </p>
-                <p className="m-0 text-sm font-bold">{item.editionName}</p>
+                <p className="m-0 text-sm font-bold">{displayName}</p>
                 <p className="m-0 text-xs text-text-muted">{formatDate(item.effectiveFoundAt)}</p>
                 {(item.placeText || item.placeCountry) && (
                   <p className="m-0 text-xs text-text-muted">

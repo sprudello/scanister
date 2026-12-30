@@ -11,6 +11,7 @@ import { isValidEanCode } from './eanCode'
 import { navigate } from '../app/router'
 import { getCatalogueStore } from '../offline/CatalogueStore'
 import { deletePendingScan, savePendingScan } from '../offline/PendingScans'
+import { editionDisplayName } from '../catalog/editionDisplay'
 
 type Mode = 'camera' | 'manual'
 
@@ -276,7 +277,9 @@ export default function ScanScreen({ onClose }: Props) {
             <div className="flex flex-col gap-1">
               {localResult.edition && (
                 <>
-                  <p className="m-0 text-lg font-bold">{localResult.edition.name}</p>
+                  <p className="m-0 text-lg font-bold">
+                    {editionDisplayName(localResult.edition, localResult.edition.flavourName)}
+                  </p>
                   <p className="m-0 text-sm text-text-muted">
                     {localResult.edition.brandName} · {localResult.edition.flavourName}
                   </p>

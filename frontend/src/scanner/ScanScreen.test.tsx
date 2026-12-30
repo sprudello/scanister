@@ -234,6 +234,57 @@ describe('ScanScreen', () => {
     expect(routerModule.navigate).toHaveBeenCalledWith('/editions/edition%2Fspecial%3Fchars')
   })
 
+  it('shows the flavour name for a Standard local edition result', async () => {
+    const standardEditionResult = {
+      ...localEditionResult,
+      edition: {
+        ...localEditionResult.edition!,
+        name: 'Test Edition',
+        editionType: 'STANDARD' as const,
+      },
+    }
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: standardEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    detectAndConfirm()
+
+    await waitFor(() => {
+      // Standard edition shows the flavour name as title.
+      expect(screen.getByText('Test Flavour')).toBeInTheDocument()
+      expect(screen.queryByText('Test Edition')).not.toBeInTheDocument()
+    })
+
+    // Brand · flavour subtitle is still shown.
+    expect(screen.getByText('Test Brand · Test Flavour')).toBeInTheDocument()
+  })
+
+  it('shows its own name for a Special local edition result', async () => {
+    const specialEditionResult = {
+      ...localEditionResult,
+      edition: {
+        ...localEditionResult.edition!,
+        name: 'Test Edition',
+        editionType: 'SPECIAL' as const,
+      },
+    }
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: specialEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    detectAndConfirm()
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+  })
+
   it('shows result panel with flavour info and Choose edition button', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
       status: 'local',

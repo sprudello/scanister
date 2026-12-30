@@ -2,13 +2,16 @@
 'use strict'
 
 /**
- * Offline E2E test for stories E2-S7 and E11-S2.
+ * Offline E2E test for stories E2-S7, E11-S2 and E11-S3.
  * Tests the full offline flow: sign in, create edition/find, go offline, close/reopen app,
  * catalogue/collection visible, scan known/unknown cans with photos, back online,
  * items on server exactly once. Also covers creating an edition with a photo while
  * offline (edition+photo+find queued atomically and synced exactly once), and
  * creating a NEW brand + flavour + edition with a photo offline (a single composite
  * CREATE_EDITION_FIND queued, local IDs reconciled to server IDs, synced exactly once).
+ * Also covers E11-S3: Standard editions created via the real UI with their discreet
+ * display, the barcode question card (link online/offline, create special edition
+ * offline with photo), and ATTACH_EAN outbox reconciliation of local edition IDs.
  *
  * Requires a fresh runtime-build server with an empty data dir on port 24752.
  */
@@ -148,6 +151,10 @@ async function runTests() {
     await page.getByLabel('Flavour name').waitFor()
     await page.getByLabel('Flavour name').fill('Original')
     await page.getByRole('button', { name: 'Create flavour' }).click()
+    // E11-S3: first edition of a brand-new flavour is Standard (preselected, no name input).
+    // Switch to Special so the Edition name field appears.
+    await page.getByRole('radio', { name: 'Special edition' }).waitFor({ timeout: 20000 })
+    await page.getByRole('radio', { name: 'Special edition' }).click()
     await page.getByLabel('Edition name').waitFor()
     await page.getByLabel('Edition name').fill('Original 250ml')
     await page.getByRole('button', { name: 'Create only' }).click()
@@ -234,6 +241,10 @@ async function runTests() {
     await flavourButton.click()
     await page.getByRole('button', { name: 'Add new edition' }).waitFor({ timeout: 20000 })
     await page.getByRole('button', { name: 'Add new edition' }).click()
+    // E11-S3: Red Bull/Original has no Standard yet, so the type selector is shown with
+    // Standard preselected; switch to Special to reveal the Edition name input.
+    await page.getByRole('radio', { name: 'Special edition' }).waitFor({ timeout: 20000 })
+    await page.getByRole('radio', { name: 'Special edition' }).click()
     await page.getByLabel('Edition name').fill('Offline Photo Edition')
     await page.locator('input[type="file"]').waitFor()
     await page.locator('input[type="file"]').setInputFiles({
@@ -337,6 +348,9 @@ async function runTests() {
     await page.getByLabel('Flavour name').waitFor()
     await page.getByLabel('Flavour name').fill('Offline Flavour')
     await page.getByRole('button', { name: 'Create flavour' }).click()
+    // E11-S3: first edition of a brand-new flavour is Standard (preselected, no name input).
+    await page.getByRole('radio', { name: 'Special edition' }).waitFor({ timeout: 20000 })
+    await page.getByRole('radio', { name: 'Special edition' }).click()
     await page.getByLabel('Edition name').waitFor()
     await page.getByLabel('Edition name').fill('Offline Local Photo Edition')
     await page.locator('input[type="file"]').setInputFiles({
@@ -640,6 +654,307 @@ async function runTests() {
     await page.getByRole('button', { name: 'Open Classic 330ml' }).waitFor()
     await page.getByRole('button', { name: 'Open Original 250ml' }).waitFor()
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'online-collection-after-sync.png') })
+
+    // -------------------------------------------------------------------------
+    // E11-S3: Standard editions and the barcode question (real browser).
+    // -------------------------------------------------------------------------
+
+    // (a) Create a Standard edition via the real UI and verify its discreet display.
+    await page.goto(BASE_URL + '/create', { waitUntil: 'networkidle' })
+    const e11BrandButton = page.getByRole('button', { name: /Red Bull/ }).first()
+    await e11BrandButton.waitFor({ timeout: 20000 })
+    await e11BrandButton.click()
+    const e11FlavourButton = page.getByRole('button', { name: /Original/ }).first()
+    await e11FlavourButton.waitFor({ timeout: 20000 })
+    await e11FlavourButton.click()
+    await page.getByRole('button', { name: 'Add new edition' }).waitFor({ timeout: 20000 })
+    await page.getByRole('button', { name: 'Add new edition' }).click()
+
+    // Standard is preselected with its hint; no Edition name input for Standard.
+    const standardRadio = page.getByRole('radio', { name: 'Standard' })
+    await standardRadio.waitFor({ timeout: 20000 })
+    if (!(await standardRadio.isChecked())) {
+      throw new Error('Standard edition type is not preselected')
+    }
+    await page.getByText('The default edition of this flavour.').waitFor({ timeout: 15000 })
+    const nameInputCount = await page.getByLabel('Edition name').count()
+    if (nameInputCount !== 0) {
+      throw new Error('Edition name input must be hidden for Standard editions, found ' + nameInputCount)
+    }
+
+    await page.getByRole('button', { name: 'Create only' }).click()
+    await page.waitForFunction(() => window.location.pathname.startsWith('/editions/'), undefined, {
+      timeout: 20000
+    })
+    const standardId = decodeURIComponent(page.url().split('/editions/')[1].split('?')[0])
+    console.log('OK created Standard edition via UI', standardId)
+
+    // Standard editions show the flavour name with a discreet "Standard" badge.
+    await page.getByRole('heading', { level: 1, name: 'Original' }).waitFor({ timeout: 20000 })
+    await page.getByText('Standard', { exact: true }).first().waitFor({ timeout: 15000 })
+    console.log('OK Standard edition shows flavour name with discreet badge')
+
+    // Verify the server has a STANDARD edition of Red Bull/Original with this id.
+    const standardCheck = await page.evaluate(async (id) => {
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: 'include' })
+        if (!r.ok) throw new Error(url + ' ' + r.status)
+        return r.json()
+      }
+      const brands = await get('/api/catalog/brands')
+      const brandMatches = brands.filter((b) => b.name === 'Red Bull')
+      let found = null
+      for (const b of brandMatches) {
+        const bd = await get('/api/catalog/brands/' + b.id)
+        for (const f of bd.flavours.filter((x) => x.name === 'Original')) {
+          const fd = await get('/api/catalog/flavours/' + f.id)
+          found = fd.editions.find((e) => e.id === id) || null
+        }
+      }
+      return found ? { editionType: found.editionType, name: found.name } : null
+    }, standardId)
+    if (!standardCheck || standardCheck.editionType !== 'STANDARD') {
+      throw new Error('Standard edition not on server as STANDARD: ' + JSON.stringify(standardCheck))
+    }
+    console.log('OK Standard edition verified on server', JSON.stringify(standardCheck))
+
+    // (b) Online barcode question: link a scanned EAN to the existing Standard.
+    await page.goto(BASE_URL + '/create?ean=4006381333932', { waitUntil: 'networkidle' })
+    const e11BrandButton2 = page.getByRole('button', { name: /Red Bull/ }).first()
+    await e11BrandButton2.waitFor({ timeout: 20000 })
+    await e11BrandButton2.click()
+    const e11FlavourButton2 = page.getByRole('button', { name: /Original/ }).first()
+    await e11FlavourButton2.waitFor({ timeout: 20000 })
+    await e11FlavourButton2.click()
+    await page.getByText('Same can with another barcode?').waitFor({ timeout: 20000 })
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'e11s3-barcode-question.png') })
+    await page.getByRole('button', { name: 'Link barcode to Original' }).click()
+    await page.waitForFunction(
+      (id) => window.location.pathname === '/editions/' + encodeURIComponent(id),
+      standardId,
+      { timeout: 20000 }
+    )
+    const linkCheck = await page.evaluate(async () => {
+      const r = await fetch('/api/eans/4006381333932', { credentials: 'include' })
+      if (!r.ok) throw new Error('GET /api/eans/4006381333932 ' + r.status)
+      return r.json()
+    })
+    if (linkCheck.editionId !== standardId) {
+      throw new Error(
+        'linked EAN does not map to the Standard edition: ' + JSON.stringify(linkCheck.editionId)
+      )
+    }
+    console.log('OK online barcode linked to Standard edition')
+
+    // (c) Cold offline start with a barcode question: go offline FIRST, then navigate
+    // to /create?ean=... so the shell is served by the service worker and the catalogue
+    // comes from local IndexedDB. The barcode question still appears (local fallback),
+    // linking queues ATTACH_EAN, and it syncs and maps on return.
+    await context.setOffline(true)
+    await page.goto(BASE_URL + '/create?ean=4006381333933', { waitUntil: 'domcontentloaded' })
+    const e11BrandButton3 = page.getByRole('button', { name: /Red Bull/ }).first()
+    await e11BrandButton3.waitFor({ timeout: 20000 })
+    await e11BrandButton3.click()
+    const e11FlavourButton3 = page.getByRole('button', { name: /Original/ }).first()
+    await e11FlavourButton3.waitFor({ timeout: 20000 })
+    await e11FlavourButton3.click()
+    await page.getByText('Same can with another barcode?').waitFor({ timeout: 20000 })
+    await page.getByRole('button', { name: 'Link barcode to Original' }).click()
+
+    // The cold offline link queues ATTACH_EAN targeting the Standard edition id.
+    await page.waitForFunction(
+      async (id) => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.some(
+          (item) =>
+            item.type === 'ATTACH_EAN' &&
+            item.payload &&
+            item.payload.code === '4006381333933' &&
+            item.payload.editionId === id
+        )
+      },
+      standardId,
+      { timeout: 20000 }
+    )
+    console.log('OK offline barcode link queued ATTACH_EAN')
+
+    await context.setOffline(false)
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
+    await page.getByText('Catalogue up to date').waitFor({ timeout: 20000 })
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.length === 0
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    const offlineLinkCheck = await page.evaluate(async (id) => {
+      const r = await fetch('/api/eans/4006381333933', { credentials: 'include' })
+      if (!r.ok) throw new Error('GET /api/eans/4006381333933 ' + r.status)
+      const ean = await r.json()
+      // Uniqueness: the EAN code is a single server-side mapping (unique per code),
+      // so a correct resolution to exactly this edition proves there is no duplicate.
+      return { editionId: ean.editionId, matchesStandard: ean.editionId === id }
+    }, standardId)
+    if (!offlineLinkCheck.matchesStandard) {
+      throw new Error(
+        'offline-linked EAN does not map to the Standard edition: ' + JSON.stringify(offlineLinkCheck)
+      )
+    }
+    console.log('OK offline barcode link synced and mapped to Standard edition')
+
+    // (d) Offline Special edition with photo created from the barcode question.
+    await page.goto(BASE_URL + '/create?ean=4006381333934', { waitUntil: 'networkidle' })
+    const e11BrandButton4 = page.getByRole('button', { name: /Red Bull/ }).first()
+    await e11BrandButton4.waitFor({ timeout: 20000 })
+    await e11BrandButton4.click()
+    const e11FlavourButton4 = page.getByRole('button', { name: /Original/ }).first()
+    await e11FlavourButton4.waitFor({ timeout: 20000 })
+    await e11FlavourButton4.click()
+    await page.getByText('Same can with another barcode?').waitFor({ timeout: 20000 })
+    await page.getByRole('button', { name: 'Create special edition' }).click()
+    await page.getByLabel('Edition name').waitFor({ timeout: 20000 })
+    await page.getByLabel('Edition name').fill('Offline Barcode Special')
+    await page.locator('input[type="file"]').waitFor()
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'e11s3-special.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+
+    await context.setOffline(true)
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.getByText('Saved offline').waitFor({ timeout: 10000 })
+
+    // Both the composite CREATE_EDITION_FIND and the ATTACH_EAN (targeting the same
+    // local edition id) must be queued before going back online.
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        const createItem = all.find(
+          (item) => item.type === 'CREATE_EDITION_FIND' && item.payload && item.payload.name === 'Offline Barcode Special'
+        )
+        if (!createItem || !createItem.payload || typeof createItem.payload.localId !== 'string') return false
+        return all.some(
+          (item) =>
+            item.type === 'ATTACH_EAN' &&
+            item.payload &&
+            item.payload.code === '4006381333934' &&
+            item.payload.editionId === createItem.payload.localId
+        )
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    console.log('OK offline barcode special edition with photo queued (CREATE_EDITION_FIND + ATTACH_EAN)')
+
+    await context.setOffline(false)
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
+    await page.getByText('Catalogue up to date').waitFor({ timeout: 20000 })
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.length === 0
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+
+    const specialCheck = await page.evaluate(async (stdId) => {
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: 'include' })
+        if (!r.ok) throw new Error(url + ' ' + r.status)
+        return r.json()
+      }
+      const brands = await get('/api/catalog/brands')
+      const brandMatches = brands.filter((b) => b.name === 'Red Bull')
+      let specialEditions = []
+      let standardEditions = []
+      for (const b of brandMatches) {
+        const bd = await get('/api/catalog/brands/' + b.id)
+        for (const f of bd.flavours.filter((x) => x.name === 'Original')) {
+          const fd = await get('/api/catalog/flavours/' + f.id)
+          specialEditions = specialEditions.concat(fd.editions.filter((e) => e.name === 'Offline Barcode Special'))
+          standardEditions = standardEditions.concat(fd.editions.filter((e) => e.editionType === 'STANDARD'))
+        }
+      }
+      const coll = await get('/api/collections/me')
+      const items = coll.filter((c) => c.editionName === 'Offline Barcode Special')
+      const r = await fetch('/api/eans/4006381333934', { credentials: 'include' })
+      if (!r.ok) throw new Error('GET /api/eans/4006381333934 ' + r.status)
+      const ean = await r.json()
+      return {
+        specialCount: specialEditions.length,
+        specialType: specialEditions[0] ? specialEditions[0].editionType : null,
+        specialId: specialEditions[0] ? specialEditions[0].id : null,
+        findCount: items.length,
+        hasPhoto: Boolean(items[0] && items[0].photoId),
+        eanEditionId: ean.editionId,
+        standardCount: standardEditions.length,
+        standardType: standardEditions[0] ? standardEditions[0].editionType : null,
+        standardMatches: standardEditions.some((e) => e.id === stdId)
+      }
+    }, standardId)
+
+    if (
+      specialCheck.specialCount !== 1 ||
+      specialCheck.specialType !== 'SPECIAL' ||
+      specialCheck.findCount !== 1 ||
+      specialCheck.hasPhoto !== true ||
+      specialCheck.eanEditionId !== specialCheck.specialId ||
+      !specialCheck.standardMatches ||
+      specialCheck.standardType !== 'STANDARD'
+    ) {
+      throw new Error('offline barcode special edition not synced/reconciled correctly: ' + JSON.stringify(specialCheck))
+    }
+    console.log('OK offline barcode special edition synced; EAN reconciled to server id', JSON.stringify(specialCheck))
 
     console.log('\n✓ All offline E2E tests passed!')
   } finally {

@@ -13,6 +13,7 @@ import LoadingState from '../components/ui/LoadingState'
 import ErrorState from '../components/ui/ErrorState'
 import { en } from '../i18n/en'
 import { MAX_QUERY_LENGTH } from './normalization'
+import { editionDisplayName } from '../catalog/editionDisplay'
 
 export const SEARCH_DEBOUNCE_MS = 200
 
@@ -72,7 +73,18 @@ function mapStoredEditions(
 
     return {
       id: edition.id,
-      name: edition.name,
+      // Discreet Standard display (E11-S3): a STANDARD edition is searched and
+      // displayed with its flavour name; SPECIAL (and legacy rows without an
+      // editionType) keep their own name. The raw 'Standard' name never reaches
+      // the list or the sort tie-breaks.
+      name: editionDisplayName(
+        {
+          name: edition.name,
+          editionType: edition.editionType,
+          flavourName: edition.flavourName,
+        },
+        edition.flavourName,
+      ),
       brandName: edition.brandName,
       flavourName: edition.flavourName,
       flavourId: edition.flavourId,

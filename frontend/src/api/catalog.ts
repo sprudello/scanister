@@ -11,6 +11,14 @@ import { apiFetch, apiJson } from './client'
 
 export type Source = 'OURS' | 'OPEN_FOOD_FACTS'
 
+/**
+ * Edition type (E11-S3). A Standard edition is the default edition of a
+ * flavour and is displayed with the flavour's name; every other edition is
+ * Special and keeps its own name. Missing/unknown values are treated as
+ * SPECIAL everywhere.
+ */
+export type EditionType = 'STANDARD' | 'SPECIAL'
+
 export type Brand = {
   id: string
   name: string
@@ -60,6 +68,8 @@ export type EditionSummary = {
   createdBy: string
   createdAt: string
   updatedAt: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
   // Fields added in E1-S7 (optional so they can be extended without breaking):
   titlePhotoId?: string | null
   ownerCount?: number
@@ -81,6 +91,8 @@ export type EditionDetail = {
   flavourName: string
   brandId: string
   brandName: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
   // Fields added in later stories (optional so they can be extended without breaking):
   titlePhotoId?: string | null
   discovererId?: string | null
@@ -133,8 +145,12 @@ export type MergeRecord = {
   id: string
   sourceEditionId: string
   sourceEditionName: string
+  /** Edition type of the source edition; missing/unknown is treated as SPECIAL (E11-S3). */
+  sourceEditionType?: EditionType
   targetEditionId: string
   targetEditionName: string
+  /** Edition type of the target edition; missing/unknown is treated as SPECIAL (E11-S3). */
+  targetEditionType?: EditionType
   canonicalEditionId: string
   mergedBy: string
   mergedByName: string
@@ -149,6 +165,8 @@ export type AdminEditionActionResult = {
   id: string
   name: string
   flavourId: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
   deleted: boolean
   deletedAt: string | null
   deletedBy: string | null
@@ -159,6 +177,8 @@ export type DeletedEdition = {
   id: string
   name: string
   flavourId: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
   flavourName: string
   brandId: string
   brandName: string
@@ -192,6 +212,8 @@ export type EanTargetEdition = {
   flavourName: string
   name: string
   normalizedName: string
+  /** Edition type; missing/unknown values are treated as SPECIAL (E11-S3). */
+  editionType?: EditionType
 }
 
 export type EanLookup = {
@@ -258,10 +280,15 @@ export function getEdition(id: string): Promise<EditionDetail> {
   return apiFetch<EditionDetail>(`/api/catalog/editions/${encodeURIComponent(id)}`)
 }
 
-/** Create a new edition under a flavour. Returns the Edition summary. */
+/**
+ * Create a new edition under a flavour. Returns the Edition summary. The name
+ * is optional for Standard editions (the server derives it from the flavour);
+ * Special editions require it.
+ */
 export function createEdition(input: {
   flavourId: string
-  name: string
+  editionType?: EditionType
+  name?: string
   source?: Source
 }): Promise<EditionSummary> {
   return apiJson<EditionSummary>('/api/catalog/editions', { method: 'POST', body: input })

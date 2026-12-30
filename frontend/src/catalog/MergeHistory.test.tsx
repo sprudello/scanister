@@ -130,6 +130,109 @@ describe('MergeHistory', () => {
     })
   })
 
+  it('shows the flavour name for a Standard source and target edition', async () => {
+    vi.mocked(catalogApi.getMerges).mockResolvedValue([
+      makeMerge({
+        id: 'm1',
+        sourceEditionName: '330ml',
+        sourceEditionType: 'STANDARD',
+        targetEditionName: '500ml',
+        targetEditionType: 'STANDARD',
+      }),
+    ])
+
+    render(<MergeHistory editionId="e1" flavourName="Original" />)
+
+    // The row renders source and target as separate spans, so query the row via
+    // its accessible aria-label instead of a single combined text node.
+    const row = await screen.findByLabelText('Original merged into Original')
+    expect(row).toHaveTextContent('Original → Original')
+    expect(screen.queryByText('330ml')).not.toBeInTheDocument()
+    expect(screen.queryByText('500ml')).not.toBeInTheDocument()
+  })
+
+  it('shows its own name for a Special source and target edition', async () => {
+    vi.mocked(catalogApi.getMerges).mockResolvedValue([
+      makeMerge({
+        id: 'm1',
+        sourceEditionName: '330ml',
+        sourceEditionType: 'SPECIAL',
+        targetEditionName: '500ml',
+        targetEditionType: 'SPECIAL',
+      }),
+    ])
+
+    render(<MergeHistory editionId="e1" flavourName="Original" />)
+
+    // Special editions keep their own names; query the row via its aria-label.
+    const row = await screen.findByLabelText('330ml merged into 500ml')
+    expect(row).toHaveTextContent('330ml → 500ml')
+  })
+
+  it('uses display names in the undo aria label', async () => {
+    vi.mocked(catalogApi.getMerges).mockResolvedValue([
+      makeMerge({
+        id: 'm1',
+        sourceEditionName: '330ml',
+        sourceEditionType: 'STANDARD',
+        targetEditionName: '500ml',
+        targetEditionType: 'SPECIAL',
+        undoable: true,
+      }),
+    ])
+
+    render(<MergeHistory editionId="e1" flavourName="Original" />)
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Undo merge: Original into 500ml' }),
+      ).toBeInTheDocument()
+    })
+  })
+
+  it('uses display names in the confirm-undo aria label', async () => {
+    vi.mocked(catalogApi.getMerges).mockResolvedValue([
+      makeMerge({
+        id: 'm1',
+        sourceEditionName: '330ml',
+        sourceEditionType: 'SPECIAL',
+        targetEditionName: '500ml',
+        targetEditionType: 'STANDARD',
+        undoable: true,
+      }),
+    ])
+
+    render(<MergeHistory editionId="e1" flavourName="Original" />)
+
+    const undoButton = await screen.findByRole('button', { name: /^Undo merge: / })
+    fireEvent.click(undoButton)
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Confirm undo: 330ml into Original' }),
+      ).toBeInTheDocument()
+    })
+  })
+
+  it('falls back to raw names for a Standard edition without flavourName', async () => {
+    vi.mocked(catalogApi.getMerges).mockResolvedValue([
+      makeMerge({
+        id: 'm1',
+        sourceEditionName: '330ml',
+        sourceEditionType: 'STANDARD',
+        targetEditionName: '500ml',
+        targetEditionType: 'STANDARD',
+      }),
+    ])
+
+    render(<MergeHistory editionId="e1" />)
+
+    // Without a flavourName the raw names are shown (acceptable fallback);
+    // query the row via its aria-label since the text is split across spans.
+    const row = await screen.findByLabelText('330ml merged into 500ml')
+    expect(row).toHaveTextContent('330ml → 500ml')
+  })
+
   it('shows empty state when no merges exist', async () => {
     vi.mocked(catalogApi.getMerges).mockResolvedValue([])
 
