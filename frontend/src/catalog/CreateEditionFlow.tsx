@@ -43,6 +43,17 @@ import { isNetworkError } from '../lib/errors'
 import { en } from '../i18n/en'
 import { normalizeName } from '../lib/normalizeName'
 import EditionList from './EditionList'
+import SimilarNamesWarning from './SimilarNamesWarning'
+import {
+  detectSimilarBrands,
+  detectSimilarFlavours,
+  detectSimilarEditions,
+  hasExactLocalDuplicate,
+} from './SimilarityDetector'
+import type { DetectedBrand, DetectedFlavour, DetectedEdition } from './SimilarityDetector'
+
+/** Debounce for local similar-name detection while typing (no network calls). */
+const SIMILARITY_DEBOUNCE_MS = 200
 
 type Props = {
   ean?: string
@@ -84,7 +95,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [brandsLoading, setBrandsLoading] = useState(true)
   const [brandsError, setBrandsError] = useState<string | null>(null)
   const [reloadBrandsKey, setReloadBrandsKey] = useState(0)
-  const [brandNameInput, setBrandNameInput] = useState(prefilledBrand ?? '')
+  const [brandNameInput, setBrandNameInput] = useState((prefilledBrand ?? '').slice(0, 120))
   const [creatingBrand, setCreatingBrand] = useState(false)
   const [brandFormError, setBrandFormError] = useState<string | null>(null)
 
@@ -93,7 +104,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [brandDetail, setBrandDetail] = useState<BrandDetail | null>(null)
   const [flavoursLoading, setFlavoursLoading] = useState(false)
   const [flavoursError, setFlavoursError] = useState<string | null>(null)
-  const [flavourNameInput, setFlavourNameInput] = useState(prefilledName ?? '')
+  const [flavourNameInput, setFlavourNameInput] = useState((prefilledName ?? '').slice(0, 120))
   const [creatingFlavour, setCreatingFlavour] = useState(false)
   const [flavourFormError, setFlavourFormError] = useState<string | null>(null)
 
@@ -117,6 +128,122 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   // Monotonic request guards for stale-async race conditions.
   const [flavoursGuard] = useState(createRequestGuard)
   const [editionsGuard] = useState(createRequestGuard)
+
+  // Local similar-name detection (E3-S1): debounced, catalogue-only, non-blocking.
+  const [brandSimilar, setBrandSimilar] = useState<DetectedBrand[]>([])
+  const [flavourSimilar, setFlavourSimilar] = useState<DetectedFlavour[]>([])
+  const [editionSimilar, setEditionSimilar] = useState<DetectedEdition[]>([])
+  // Exact duplicate under the target flavour found by the debounced scope-aware
+  // check (independent of the display top-8 limit).
+  const [editionScopedExact, setEditionScopedExact] = useState(false)
+
+  // Debounced similar-brand detection while typing on the brand step. Each effect
+  // cancels its timer and invalidates stale async results on change/unmount; the
+  // detect functions read the local catalogue store only (no network calls).
+  // setState never runs synchronously in the effect body (react-hooks lint):
+  // an inactive state clears via a 0 ms timeout instead.
+  useEffect(() => {
+    const active = step === 'brand' && brandNameInput.trim() !== ''
+    let cancelled = false
+    const timer = window.setTimeout(
+      () => {
+        if (!active) {
+          setBrandSimilar([])
+          return
+        }
+        void detectSimilarBrands(brandNameInput.trim())
+          .then((matches) => {
+            if (!cancelled) setBrandSimilar(matches)
+          })
+          .catch((err: unknown) => {
+            console.warn('Similar-name detection failed:', err)
+            if (!cancelled) setBrandSimilar([])
+          })
+      },
+      active ? SIMILARITY_DEBOUNCE_MS : 0,
+    )
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [step, brandNameInput])
+
+  // Debounced similar-flavour detection while typing on the flavour step.
+  useEffect(() => {
+    const active = step === 'flavour' && flavourNameInput.trim() !== '' && brandSelection !== null
+    const brandId = brandSelection?.id
+    let cancelled = false
+    const timer = window.setTimeout(
+      () => {
+        if (!active || brandId === undefined) {
+          setFlavourSimilar([])
+          return
+        }
+        void detectSimilarFlavours(flavourNameInput.trim(), { brandId })
+          .then((matches) => {
+            if (!cancelled) setFlavourSimilar(matches)
+          })
+          .catch((err: unknown) => {
+            console.warn('Similar-name detection failed:', err)
+            if (!cancelled) setFlavourSimilar([])
+          })
+      },
+      active ? SIMILARITY_DEBOUNCE_MS : 0,
+    )
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [step, flavourNameInput, brandSelection])
+
+  // Debounced similar-edition detection while typing on the edition step. The
+  // warning covers the whole catalogue (not just the target flavour); an exact
+  // match under a different flavour does not block creation.
+  useEffect(() => {
+    const active = step === 'edition' && editionNameInput.trim() !== ''
+    let cancelled = false
+    const timer = window.setTimeout(
+      () => {
+        if (!active || targetFlavourId === null) {
+          setEditionSimilar([])
+          setEditionScopedExact(false)
+          return
+        }
+        void Promise.all([
+          detectSimilarEditions(editionNameInput.trim()),
+          hasExactLocalDuplicate(editionNameInput.trim(), {
+            kind: 'edition',
+            flavourId: targetFlavourId,
+          }),
+        ])
+          .then(([matches, exact]) => {
+            if (cancelled) return
+            setEditionSimilar(matches)
+            setEditionScopedExact(!!exact)
+          })
+          .catch((err: unknown) => {
+            console.warn('Similar-name detection failed:', err)
+            if (!cancelled) {
+              setEditionSimilar([])
+              setEditionScopedExact(false)
+            }
+          })
+      },
+      active ? SIMILARITY_DEBOUNCE_MS : 0,
+    )
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [step, editionNameInput, targetFlavourId])
+
+  // Exact normalized duplicates block only at their own scope; near matches are
+  // advisory and never disable creation.
+  const brandExactDuplicate = brandSimilar.some((m) => m.similarity.exact)
+  const flavourExactDuplicate = flavourSimilar.some((m) => m.similarity.exact)
+  const editionExactDuplicate =
+    editionScopedExact ||
+    editionSimilar.some((m) => m.similarity.exact && m.flavourId === targetFlavourId)
 
   // Fetch the brand list. Runs only from the effect (initial load and retries);
   // state is set inside promise callbacks so no setState happens synchronously in the effect.
@@ -232,6 +359,10 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setNotice(null)
     setWarning(null)
     setBrandFormError(null)
+    // Clear stale similar-name warnings on step transition.
+    setBrandSimilar([])
+    setFlavourSimilar([])
+    setEditionSimilar([])
     setBrandSelection({ kind: 'existing', id: brand.id, name: brand.name })
     setTargetBrandName(brand.name)
     // Invalidate any in-flight flavours request for a previous brand.
@@ -242,16 +373,35 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
 
   const handleCreateBrand = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // Double-submit guard: a second rapid submit must not start while the first
+    // is still running its exact duplicate check.
+    if (creatingBrand) return
     const name = brandNameInput.trim()
     if (!name) {
       setBrandFormError(en.createEdition.brandNameRequired)
       return
     }
+
     setCreatingBrand(true)
     setBrandFormError(null)
     try {
+      // Submit-time exact duplicate check (not relying on debounced state).
+      let exact: boolean
+      try {
+        exact = await hasExactLocalDuplicate(name, { kind: 'brand' })
+      } catch (err) {
+        console.warn('Similar-name check failed:', err)
+        setBrandFormError(en.similarity.similarityCheckFailed)
+        return
+      }
+      if (exact) {
+        setBrandFormError(en.similarity.exactBrandBlocked)
+        return
+      }
+
       const brand = await createBrand({ name, source: effectiveSource })
       // New brand created here; the flavour step only shows the create form.
+      setBrandSimilar([])
       setBrandSelection({ kind: 'new', id: brand.id, name })
       setTargetBrandName(brand.name)
       setBrandDetail(null)
@@ -279,6 +429,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
             payload: { localId, name, source: effectiveSource },
             name,
           })
+          setBrandSimilar([])
           setBrandSelection({ kind: 'new', id: localId, name })
           setTargetBrandName(name)
           setBrandDetail(null)
@@ -303,11 +454,15 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setNotice(null)
     setWarning(null)
     setFlavourFormError(null)
+    // Clear stale similar-name warnings on step transition.
+    setFlavourSimilar([])
+    setEditionSimilar([])
     // Reset edition form state when switching flavours.
     setEditionNameInput('')
     setPhoto(null)
     setEditionFormError(null)
     setCreatedEditionId(null)
+    setEditionScopedExact(false)
     setTargetFlavourId(flavourId)
     setTargetFlavourName(flavourName)
     setShowNewEditionForm(false)
@@ -320,6 +475,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
 
   const handleCreateFlavour = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // Double-submit guard: a second rapid submit must not start while the first
+    // is still running its exact duplicate check.
+    if (creatingFlavour) return
     const name = flavourNameInput.trim()
     if (!name) {
       setFlavourFormError(en.createEdition.flavourNameRequired)
@@ -330,9 +488,24 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setFlavourFormError(en.createEdition.flavoursLoadFailed)
       return
     }
+
     setCreatingFlavour(true)
     setFlavourFormError(null)
     try {
+      // Submit-time exact duplicate check (not relying on debounced state).
+      let exact: boolean
+      try {
+        exact = await hasExactLocalDuplicate(name, { kind: 'flavour', brandId: brandSelection.id })
+      } catch (err) {
+        console.warn('Similar-name check failed:', err)
+        setFlavourFormError(en.similarity.similarityCheckFailed)
+        return
+      }
+      if (exact) {
+        setFlavourFormError(en.similarity.exactFlavourBlocked)
+        return
+      }
+
       // Both 'existing' and 'new' brand selections carry the id; use it directly (no createBrand call).
       const brandId = brandSelection.id
       const flavour = await createFlavour({ brandId, name, source: effectiveSource })
@@ -346,6 +519,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setPhoto(null)
       setEditionFormError(null)
       setCreatedEditionId(null)
+      setEditionScopedExact(false)
+      setFlavourSimilar([])
+      setEditionSimilar([])
       setTargetFlavourId(flavour.id)
       setTargetFlavourName(flavour.name)
       setShowNewEditionForm(true)
@@ -381,6 +557,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           setPhoto(null)
           setEditionFormError(null)
           setCreatedEditionId(null)
+          setEditionScopedExact(false)
+          setFlavourSimilar([])
+          setEditionSimilar([])
           setTargetFlavourId(localId)
           setTargetFlavourName(name)
           setShowNewEditionForm(true)
@@ -425,6 +604,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
 
   const handleCreateEdition = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // Double-submit guard: a second rapid submit must not start while the first
+    // is still running its exact duplicate check.
+    if (creatingEdition) return
     if (!targetFlavourId) return
     const name = editionNameInput.trim()
     if (!name) {
@@ -435,6 +617,20 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setCreatingEdition(true)
     setEditionFormError(null)
     try {
+      // Submit-time exact duplicate check (not relying on debounced state).
+      let exact: boolean
+      try {
+        exact = await hasExactLocalDuplicate(name, { kind: 'edition', flavourId: targetFlavourId })
+      } catch (err) {
+        console.warn('Similar-name check failed:', err)
+        setEditionFormError(en.similarity.similarityCheckFailed)
+        return
+      }
+      if (exact) {
+        setEditionFormError(en.similarity.exactEditionBlocked)
+        return
+      }
+
       // Stub creation without owning: never create a find here.
       const created = await createEdition({
         flavourId: targetFlavourId,
@@ -505,6 +701,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setBrandDetail(null)
       setFlavoursError(null)
       setFlavourFormError(null)
+      // Clear stale similar-name warnings on step transition.
+      setFlavourSimilar([])
+      setEditionSimilar([])
       // Invalidate any in-flight flavours request.
       flavoursGuard.invalidate()
       return
@@ -515,6 +714,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       setPhoto(null)
       setEditionFormError(null)
       setCreatedEditionId(null)
+      setEditionScopedExact(false)
+      // Clear stale similar-name warnings on step transition.
+      setEditionSimilar([])
 
       if (showNewEditionForm && flavourDetail) {
         // Existing flavour: only close the form, stay on edition step.
@@ -584,12 +786,31 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
               type="text"
               maxLength={120}
               value={brandNameInput}
-              onChange={(e) => setBrandNameInput(e.target.value)}
+              onChange={(e) => {
+                setBrandNameInput(e.target.value)
+                setBrandSimilar([])
+                setBrandFormError(null)
+              }}
               placeholder={en.createEdition.brandNamePlaceholder}
               className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
             />
           </div>
-          <Button type="submit" loading={creatingBrand}>
+          {brandSimilar.length > 0 && (
+            <SimilarNamesWarning
+              heading={en.similarity.brandsHeading}
+              explanation={en.similarity.explanation}
+              items={brandSimilar.map((m) => ({
+                id: m.id,
+                name: m.name,
+                strong: m.similarity.strong,
+                exact: m.similarity.exact,
+              }))}
+              exactBlockedMessage={
+                brandExactDuplicate ? en.similarity.exactBrandBlocked : undefined
+              }
+            />
+          )}
+          <Button type="submit" loading={creatingBrand} disabled={brandExactDuplicate}>
             {creatingBrand ? en.createEdition.creatingBrand : en.createEdition.createBrandButton}
           </Button>
         </form>
@@ -645,12 +866,31 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
               type="text"
               maxLength={120}
               value={flavourNameInput}
-              onChange={(e) => setFlavourNameInput(e.target.value)}
+              onChange={(e) => {
+                setFlavourNameInput(e.target.value)
+                setFlavourSimilar([])
+                setFlavourFormError(null)
+              }}
               placeholder={en.createEdition.flavourNamePlaceholder}
               className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
             />
           </div>
-          <Button type="submit" loading={creatingFlavour}>
+          {flavourSimilar.length > 0 && (
+            <SimilarNamesWarning
+              heading={en.similarity.flavoursHeading}
+              explanation={en.similarity.explanation}
+              items={flavourSimilar.map((m) => ({
+                id: m.id,
+                name: m.name,
+                strong: m.similarity.strong,
+                exact: m.similarity.exact,
+              }))}
+              exactBlockedMessage={
+                flavourExactDuplicate ? en.similarity.exactFlavourBlocked : undefined
+              }
+            />
+          )}
+          <Button type="submit" loading={creatingFlavour} disabled={flavourExactDuplicate}>
             {creatingFlavour
               ? en.createEdition.creatingFlavour
               : en.createEdition.createFlavourButton}
@@ -676,11 +916,37 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
               maxLength={120}
               required
               value={editionNameInput}
-              onChange={(e) => setEditionNameInput(e.target.value)}
+              onChange={(e) => {
+                setEditionNameInput(e.target.value)
+                setEditionSimilar([])
+                setEditionScopedExact(false)
+                setEditionFormError(null)
+              }}
               placeholder={en.createEdition.editionNamePlaceholder}
               className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
             />
           </div>
+
+          {editionSimilar.length > 0 && (
+            <SimilarNamesWarning
+              heading={en.similarity.editionsHeading}
+              explanation={en.similarity.explanationEdition}
+              items={editionSimilar.map((m) => ({
+                id: m.id,
+                name: m.name,
+                subtitle: `${m.brandName} · ${m.flavourName}`,
+                showPhoto: true,
+                titlePhotoId: m.titlePhotoId,
+                strong: m.similarity.strong,
+                exact: m.similarity.exact,
+              }))}
+              // Only block-worthy when the exact match is under the target flavour;
+              // an exact match elsewhere must not show a misleading blocked message.
+              exactBlockedMessage={
+                editionExactDuplicate ? en.similarity.exactEditionBlocked : undefined
+              }
+            />
+          )}
 
           <div className="flex flex-col gap-2">
             <p className="m-0 text-sm font-bold">{en.createEdition.photoOptionalHeading}</p>
@@ -693,7 +959,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
             )}
           </div>
 
-          <Button type="submit" loading={creatingEdition}>
+          <Button type="submit" loading={creatingEdition} disabled={editionExactDuplicate}>
             {creatingEdition
               ? en.createEdition.creatingEdition
               : en.createEdition.createEditionButton}

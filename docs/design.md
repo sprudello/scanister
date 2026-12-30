@@ -239,8 +239,34 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 - **Actions at bottom:** per-card "Yours" secondary button with an accessible name that includes the edition name; omitted on editions the current user already owns (per-edition `owned` flag) — they open the edition page via the card, which shows "I have it". "Add new edition" primary full-width button at the bottom of the list in thumb reach.
 - **Photo-upload failure:** when a captured photo fails to upload after the edition stub was created, a non-blocking warning is shown with a primary "Continue to edition" button in thumb reach instead of navigating immediately.
 - **Back behavior:** from the new-edition form on an existing flavour, back closes the form and returns to the known editions list (resetting name/photo); from the new-edition form after creating a new flavour, back returns to the flavour step. Creating a new flavour clears any previously loaded editions; choosing a different brand/flavour ignores stale in-flight responses.
-- **Duplicate outcome:** an exact normalized duplicate is not shown as a dead end — the app redirects to the existing edition so the outcome is clear.
-- **Strings:** every label, hint, warning, and error message comes from the i18n module (`createEdition` keys).
+- **Duplicate outcome:** an exact normalized duplicate is not shown as a dead end — the client-side check blocks creation at the same scope, and the server fallback redirects to the existing edition so the outcome is clear.
+- **Strings:** every label, hint, warning, and error message comes from the i18n module (`createEdition` and `similarity` keys).
+
+### Similar-name warning (E3-S1)
+
+```
+┌───────────────────────────────────────┐
+│ Similar existing editions             │  ← gold heading, no icon (step-specific:
+│                                       │     "Similar existing brands", etc.)
+│ Similar names may or may not be       │  ← muted explanation (generic)
+│ the same entry.                       │
+│                                       │
+│ ┌────┐ Call of Duty Black Ops 4 Ed.   │  ← name (white) + subtitle
+│ │ 🖼 │ Red Bull · Summer Edition       │     (muted, brand · flavour)
+│ └────┘ [Already exists]               │  ← gold pill / accent outline
+│                                       │
+│ ┌────┐ Call of Duty Edition           │
+│ │ ▒▒ │ Not discovered yet             │  ← grey placeholder, no photo or image error
+│ └────┘ [Very similar]                 │
+└───────────────────────────────────────┘
+```
+
+- **Card:** gold-accent card — border `border-accent/30`, background `--color-card`, radius 8px; heading in gold (`text-accent`), no warning icon, step-specific ("Similar existing editions", "Similar existing brands", "Similar existing flavours"); reuses the existing placeholder/card tokens.
+- **Thumbnail:** 48px edition preview (`/api/photos/{id}/preview`) or grey "Not discovered yet" placeholder when no photo exists or the image fails to load (e.g. offline); decorative — `alt=""`, `aria-hidden`. Thumbnails appear only on edition rows; brand and flavour rows show name and subtitle without a thumbnail.
+- **Rows:** name in white, muted subtitle (editions: `brand · flavour`); badges — gold-filled "Already exists" pill for exact normalized matches, accent-outline "Very similar" pill for strong non-exact ones.
+- **Advisory only:** no buttons or links; the card never occupies the primary thumb action and never blocks creation for near matches. For an exact duplicate at the same scope it shows the blocked message text (submit disabled). The blocking check on submit runs against the full scoped local catalogue, independent of the displayed top-8 list: if an exact match exists but is omitted from the displayed list (e.g. pushed out by higher-scoring non-photo matches), the card may not show the blocked message or disabled state until submit, where the check blocks creation and shows the message.
+- **Accessibility:** `role="status"` with `aria-live="polite"` so screen readers announce matches without stealing focus.
+- **Mobile-first:** full-width card below the name input; rows are non-interactive (advisory), edition thumbnails are 48px.
 
 ### Points chip
 

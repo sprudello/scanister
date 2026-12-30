@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import CreateEditionFlow from './CreateEditionFlow'
 import * as catalogApi from '../api/catalog'
 import * as photosApi from '../api/photos'
@@ -10,9 +10,19 @@ import { NetworkError } from '../lib/errors'
 import type { BrandDetail, BrandWithCounts, FlavourDetail, FlavourWithCounts } from '../api/catalog'
 import type { CompressedPhoto } from '../photos/compressImage'
 import { en } from '../i18n/en'
+import {
+  detectSimilarBrands,
+  detectSimilarFlavours,
+  detectSimilarEditions,
+  hasExactLocalDuplicate,
+} from './SimilarityDetector'
+import type { DetectedBrand, DetectedFlavour, DetectedEdition } from './SimilarityDetector'
 
 vi.mock('../api/catalog')
-vi.mock('../api/photos')
+vi.mock('../api/photos', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/photos')>()
+  return { ...actual, uploadPhoto: vi.fn() }
+})
 vi.mock('../api/collection')
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
@@ -24,6 +34,16 @@ vi.mock('../offline/Outbox', () => ({
 vi.mock('../offline/PendingScans', () => ({
   deletePendingScan: vi.fn(async () => {}),
 }))
+vi.mock('./SimilarityDetector', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./SimilarityDetector')>()
+  return {
+    ...actual,
+    detectSimilarBrands: vi.fn().mockResolvedValue([]),
+    detectSimilarFlavours: vi.fn().mockResolvedValue([]),
+    detectSimilarEditions: vi.fn().mockResolvedValue([]),
+    hasExactLocalDuplicate: vi.fn().mockResolvedValue(false),
+  }
+})
 vi.mock('../photos/CapturePhoto', () => ({
   default: ({ onConfirm }: { onConfirm: (photo: CompressedPhoto) => void }) => (
     <div data-testid="capture-photo">
@@ -124,7 +144,22 @@ describe('CreateEditionFlow', () => {
       isTitle: false,
       createdAt: '2026-01-01T00:00:00.000Z',
     })
+    vi.mocked(detectSimilarBrands).mockResolvedValue([])
+    vi.mocked(detectSimilarFlavours).mockResolvedValue([])
+    vi.mocked(detectSimilarEditions).mockResolvedValue([])
+    vi.mocked(hasExactLocalDuplicate).mockResolvedValue(false)
   })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Advance fake timers so pending debounce timers fire and effects settle. */
+  async function flushDebounce(): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+  }
 
   // -------------------------------------------------------------------------
   // Brand step
@@ -1155,8 +1190,11 @@ describe('CreateEditionFlow', () => {
       await screen.findByRole('heading', { name: 'Choose a flavour' })
       fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
 
-      // Wait a tick and verify createEan still called once.
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      // Wait for the edition step after reselect, then verify no retry happened.
+      await screen.findByRole('heading', { name: 'Known editions' })
+      await act(async () => {
+        await Promise.resolve()
+      })
       expect(catalogApi.createEan).toHaveBeenCalledTimes(1)
     })
   })
@@ -1375,6 +1413,732 @@ describe('CreateEditionFlow', () => {
       // Enqueue failed: brand form error shown, still on the brand step.
       expect(await screen.findByText(en.createEdition.brandsLoadFailed)).toBeInTheDocument()
       expect(screen.queryByRole('heading', { name: 'Choose a flavour' })).not.toBeInTheDocument()
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Similar-name warnings (E3-S1)
+  // -------------------------------------------------------------------------
+
+  describe('similar-name warnings', () => {
+    beforeEach(() => {
+      // Fake timers only for these tests so the 200 ms similarity debounce is
+      // deterministic (the outer afterEach restores real timers after each test).
+      // shouldAdvanceTime keeps real time advancing fake timers, so testing-library
+      // waitFor/findBy* still work while flushDebounce() advances deterministically.
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+    })
+
+    function makeSimilarity(overrides?: Partial<DetectedBrand['similarity']>) {
+      return {
+        normalizedA: 'test',
+        normalizedB: 'test',
+        exact: false,
+        score: 0.8,
+        tokenOverlap: 0.5,
+        trigram: 0.7,
+        levenshtein: 0.9,
+        strong: true,
+        ...overrides,
+      }
+    }
+
+    it('shows similar brand warning after debounce and does not block creation', async () => {
+      const matches: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: false }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValue(matches)
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'Red Bul' },
+      })
+
+      // Advance past the debounce to trigger detection.
+      await flushDebounce()
+
+      // Warning shows with heading and explanation.
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+      expect(screen.getByText(en.similarity.explanation)).toBeInTheDocument()
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+
+      // Button is NOT disabled for a near match; creation proceeds.
+      const button = screen.getByRole('button', { name: 'Create brand' })
+      expect(button).not.toBeDisabled()
+      fireEvent.click(button)
+
+      await waitFor(() => {
+        expect(catalogApi.createBrand).toHaveBeenCalledWith({
+          name: 'Red Bul',
+          source: 'OURS',
+        })
+      })
+    })
+
+    it('blocks brand creation on exact normalized duplicate', async () => {
+      const matches: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: true }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValue(matches)
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'red-bull!' },
+      })
+
+      await flushDebounce()
+
+      // Warning shows the exact-blocked message and the button is disabled.
+      expect(await screen.findByText(en.similarity.exactBrandBlocked)).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'Create brand' })
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+
+      // Defensive guard: no API call and the blocked message is shown.
+      expect(catalogApi.createBrand).not.toHaveBeenCalled()
+      expect(screen.getByText(en.similarity.exactBrandBlocked)).toBeInTheDocument()
+    })
+
+    it('shows similar flavour warning and does not block creation', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [],
+      })
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      await screen.findByLabelText('Flavour name')
+
+      const matches: DetectedFlavour[] = [
+        {
+          id: 'f1',
+          brandId: 'b1',
+          name: 'Original',
+          similarity: makeSimilarity({ exact: false }),
+        },
+      ]
+      vi.mocked(detectSimilarFlavours).mockResolvedValue(matches)
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Originl' },
+      })
+
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.flavoursHeading)).toBeInTheDocument()
+      expect(screen.getByText('Original')).toBeInTheDocument()
+
+      // Button NOT disabled; creation proceeds.
+      const button = screen.getByRole('button', { name: 'Create flavour' })
+      expect(button).not.toBeDisabled()
+      fireEvent.click(button)
+
+      await waitFor(() => {
+        expect(catalogApi.createFlavour).toHaveBeenCalledWith({
+          brandId: 'b1',
+          name: 'Originl',
+          source: 'OURS',
+        })
+      })
+    })
+
+    it('blocks flavour creation on exact duplicate under the same brand', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [],
+      })
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      await screen.findByLabelText('Flavour name')
+
+      const matches: DetectedFlavour[] = [
+        {
+          id: 'f1',
+          brandId: 'b1',
+          name: 'Original',
+          similarity: makeSimilarity({ exact: true }),
+        },
+      ]
+      vi.mocked(detectSimilarFlavours).mockResolvedValue(matches)
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'original' },
+      })
+
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.exactFlavourBlocked)).toBeInTheDocument()
+
+      const button = screen.getByRole('button', { name: 'Create flavour' })
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+
+      // Defensive guard: no API call and the blocked message is shown.
+      expect(catalogApi.createFlavour).not.toHaveBeenCalled()
+      expect(screen.getByText(en.similarity.exactFlavourBlocked)).toBeInTheDocument()
+    })
+
+    it('shows similar edition warning with brand · flavour subtitle and photo preview', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      await screen.findByRole('heading', { name: 'Known editions' })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add new edition' }))
+      const nameInput = await screen.findByLabelText('Edition name')
+
+      const matches: DetectedEdition[] = [
+        {
+          id: 'e1',
+          name: 'Summer Edition',
+          flavourId: 'f1',
+          brandName: 'Red Bull',
+          flavourName: 'Original',
+          titlePhotoId: 'p1',
+          similarity: makeSimilarity({ exact: false }),
+        },
+      ]
+      vi.mocked(detectSimilarEditions).mockResolvedValue(matches)
+
+      fireEvent.change(nameInput, { target: { value: 'Summer Editio' } })
+
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.editionsHeading)).toBeInTheDocument()
+      // Scope to the warning component: the edition step header also shows this text.
+      const warning = screen.getByTestId('similar-names-warning')
+      expect(within(warning).getByText('Red Bull · Original')).toBeInTheDocument()
+      // Photo preview shown for match with titlePhotoId (decorative alt="").
+      const img = within(warning).getByTestId('similar-photo-e1')
+      expect(img).toHaveAttribute('src', '/api/photos/p1/preview')
+      expect(img).toHaveAttribute('alt', '')
+
+      // Button NOT disabled; creation proceeds.
+      const button = screen.getByRole('button', { name: 'Create edition' })
+      expect(button).not.toBeDisabled()
+      fireEvent.click(button)
+
+      await waitFor(() => {
+        expect(catalogApi.createEdition).toHaveBeenCalledWith({
+          flavourId: 'f1',
+          name: 'Summer Editio',
+          source: 'OURS',
+        })
+      })
+    })
+
+    it('blocks edition creation on exact duplicate under the same flavour', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      await screen.findByRole('heading', { name: 'Known editions' })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add new edition' }))
+      const nameInput = await screen.findByLabelText('Edition name')
+
+      const matches: DetectedEdition[] = [
+        {
+          id: 'e1',
+          name: 'Summer Edition',
+          flavourId: 'f1',
+          brandName: 'Red Bull',
+          flavourName: 'Original',
+          titlePhotoId: null,
+          similarity: makeSimilarity({ exact: true }),
+        },
+      ]
+      vi.mocked(detectSimilarEditions).mockResolvedValue(matches)
+
+      fireEvent.change(nameInput, { target: { value: 'summer edition' } })
+
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
+
+      const button = screen.getByRole('button', { name: 'Create edition' })
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+
+      // Defensive guard: no API call and the blocked message is shown.
+      expect(catalogApi.createEdition).not.toHaveBeenCalled()
+      expect(screen.getByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
+    })
+
+    it('does not block edition creation on exact duplicate under a different flavour', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      await screen.findByRole('heading', { name: 'Known editions' })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add new edition' }))
+      const nameInput = await screen.findByLabelText('Edition name')
+
+      const matches: DetectedEdition[] = [
+        {
+          id: 'e1',
+          name: 'Summer Edition',
+          flavourId: 'f2', // Different flavour.
+          brandName: 'Red Bull',
+          flavourName: 'Tropical',
+          titlePhotoId: null,
+          similarity: makeSimilarity({ exact: true }),
+        },
+      ]
+      vi.mocked(detectSimilarEditions).mockResolvedValue(matches)
+
+      fireEvent.change(nameInput, { target: { value: 'summer edition' } })
+
+      await flushDebounce()
+
+      // Warning shows but does NOT block (exact under different flavour).
+      expect(await screen.findByText('Summer Edition')).toBeInTheDocument()
+
+      const button = screen.getByRole('button', { name: 'Create edition' })
+      expect(button).not.toBeDisabled()
+      fireEvent.click(button)
+
+      await waitFor(() => {
+        expect(catalogApi.createEdition).toHaveBeenCalledWith({
+          flavourId: 'f1',
+          name: 'summer edition',
+          source: 'OURS',
+        })
+      })
+    })
+
+    it('debounces detection and only shows the latest result', async () => {
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+
+      // Type quickly: multiple changes within the debounce window.
+      fireEvent.change(input, { target: { value: 'Red' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+
+      fireEvent.change(input, { target: { value: 'Red B' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+
+      // Final change; advance past the debounce.
+      fireEvent.change(input, { target: { value: 'Red Bull' } })
+      await flushDebounce()
+
+      // Only the last detection call should have fired (after 200 ms from the last change).
+      expect(detectSimilarBrands).toHaveBeenCalledTimes(1)
+      expect(detectSimilarBrands).toHaveBeenCalledWith('Red Bull')
+    })
+
+    it('hides warning when input is cleared', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+
+      const matches: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: false }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValue(matches)
+
+      fireEvent.change(input, { target: { value: 'Red' } })
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+
+      // Clear input: warning should hide immediately.
+      fireEvent.change(input, { target: { value: '' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10)
+      })
+
+      expect(screen.queryByText(en.similarity.brandsHeading)).not.toBeInTheDocument()
+    })
+
+    it('queues brand offline even when similar warning is shown', async () => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+
+      const matches: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: false }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValue(matches)
+
+      fireEvent.change(input, { target: { value: 'Red Bul' } })
+      await flushDebounce()
+
+      // Warning shown but button NOT disabled.
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'Create brand' })
+      expect(button).not.toBeDisabled()
+
+      fireEvent.click(button)
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_BRAND')
+      expect(call.name).toBe('Red Bul')
+    })
+
+    it('queues edition offline even when similar warning is shown', async () => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+      // Reach the edition step with an existing brand/flavour (online), then lose network.
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
+
+      const editionInput = await screen.findByLabelText('Edition name')
+
+      const matches: DetectedEdition[] = [
+        {
+          id: 'e1',
+          name: 'My Editio',
+          flavourId: 'f1',
+          brandName: 'Red Bull',
+          flavourName: 'Original',
+          titlePhotoId: null,
+          similarity: makeSimilarity({ exact: false }),
+        },
+      ]
+      vi.mocked(detectSimilarEditions).mockResolvedValue(matches)
+
+      fireEvent.change(editionInput, { target: { value: 'My Edition' } })
+      await flushDebounce()
+
+      // Warning shown but button NOT disabled.
+      expect(await screen.findByText(en.similarity.editionsHeading)).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'Create edition' })
+      expect(button).not.toBeDisabled()
+
+      fireEvent.click(button)
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_EDITION')
+      expect(call.name).toBe('My Edition')
+      expect(call.payload).toEqual({
+        localId: 'local-abc123',
+        flavourId: 'f1',
+        name: 'My Edition',
+        source: 'OURS',
+      })
+    })
+
+    it('immediate submit before debounce with exact local duplicate blocks and does not queue offline', async () => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(hasExactLocalDuplicate).mockResolvedValue(true)
+
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+      fireEvent.change(input, { target: { value: 'Red Bull' } })
+
+      // Click Create brand immediately WITHOUT advancing debounce.
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+
+      // Wait for the exact blocked message (helper check is awaited before API call).
+      expect(await screen.findByText(en.similarity.exactBrandBlocked)).toBeInTheDocument()
+
+      // createBrand not called and outbox.enqueueOutboxMutation not called.
+      expect(catalogApi.createBrand).not.toHaveBeenCalled()
+      expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+    })
+
+    it('immediate submit before debounce with exact local duplicate blocks edition offline', async () => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+
+      // Reach the edition step with an existing brand/flavour (online), then lose network.
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
+
+      const editionInput = await screen.findByLabelText('Edition name')
+      fireEvent.change(editionInput, { target: { value: 'Summer Edition' } })
+
+      // Mock hasExactLocalDuplicate to return true for edition scope.
+      vi.mocked(hasExactLocalDuplicate).mockResolvedValue(true)
+
+      // Click Create edition before debounce.
+      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+
+      // Wait for the exact blocked message.
+      expect(await screen.findByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
+
+      // createEdition not called and outbox.enqueueOutboxMutation not called.
+      expect(catalogApi.createEdition).not.toHaveBeenCalled()
+      expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+
+      // Assert helper called with the correct scope (submit-time check; the
+      // debounced detection effect may also call it, so no total-count assertion).
+      expect(hasExactLocalDuplicate).toHaveBeenCalledWith('Summer Edition', {
+        kind: 'edition',
+        flavourId: 'f1',
+      })
+    })
+
+    it('check helper rejection blocks creation and shows similarityCheckFailed', async () => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+      vi.mocked(hasExactLocalDuplicate).mockRejectedValue(new Error('store failed'))
+
+      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+      fireEvent.change(input, { target: { value: 'Red Bull' } })
+
+      // Click Create brand.
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+
+      // Wait for the similarity check failed message.
+      expect(await screen.findByText(en.similarity.similarityCheckFailed)).toBeInTheDocument()
+
+      // createBrand not called and outbox.enqueueOutboxMutation not called.
+      expect(catalogApi.createBrand).not.toHaveBeenCalled()
+      expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+
+      // The helper rejection is logged as a warning (never surfaced raw).
+      expect(consoleWarnSpy).toHaveBeenCalled()
+
+      consoleWarnSpy.mockRestore()
+    })
+
+    it('prefilled input detection shows warning and disables Create brand', async () => {
+      const matches: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: true }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValue(matches)
+
+      render(<CreateEditionFlow prefilledBrand="Red Bull" />)
+
+      // Advance past the debounce to trigger detection.
+      await flushDebounce()
+
+      // Warning shows with heading and explanation.
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+
+      // Button is disabled for an exact match.
+      const button = screen.getByRole('button', { name: 'Create brand' })
+      expect(button).toBeDisabled()
+    })
+
+    it('stale warning clears immediately when input changes to a different value', async () => {
+      const matches1: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: false }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValueOnce(matches1)
+
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+
+      // Type 'Red' and advance debounce to show warning.
+      fireEvent.change(input, { target: { value: 'Red' } })
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+
+      // Change input to 'Monster' WITHOUT advancing timers.
+      fireEvent.change(input, { target: { value: 'Monster' } })
+
+      // Warning heading should not be in document immediately (cleared on change).
+      expect(screen.queryByText(en.similarity.brandsHeading)).not.toBeInTheDocument()
+
+      // Now mock detect returns a new match and advance debounce.
+      const matches2: DetectedBrand[] = [
+        { id: 'b2', name: 'Monster Energy', similarity: makeSimilarity({ exact: false }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValueOnce(matches2)
+      await flushDebounce()
+
+      // New warning shown.
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+      expect(screen.getByText('Monster Energy')).toBeInTheDocument()
+    })
+
+    it('warning hides when leaving step', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [],
+      })
+
+      const matches: DetectedBrand[] = [
+        { id: 'b1', name: 'Red Bull', similarity: makeSimilarity({ exact: false }) },
+      ]
+      vi.mocked(detectSimilarBrands).mockResolvedValue(matches)
+
+      render(<CreateEditionFlow />)
+
+      const input = await screen.findByLabelText('Brand name')
+
+      // Type and advance debounce to show warning.
+      fireEvent.change(input, { target: { value: 'Red' } })
+      await flushDebounce()
+
+      expect(await screen.findByText(en.similarity.brandsHeading)).toBeInTheDocument()
+
+      // Click existing brand row -> step flavour.
+      fireEvent.click(screen.getByRole('button', { name: /Red Bull/ }))
+
+      // Warning heading should not be in document (cleared on step transition).
+      expect(screen.queryByText(en.similarity.brandsHeading)).not.toBeInTheDocument()
+    })
+
+    it('double submit while the exact check is pending creates the brand only once', async () => {
+      let resolveExact: (value: boolean) => void = () => {}
+      vi.mocked(hasExactLocalDuplicate).mockReturnValue(
+        new Promise<boolean>((resolve) => {
+          resolveExact = resolve
+        }),
+      )
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+
+      // Two rapid submits while the exact duplicate check is still pending.
+      const button = screen.getByRole('button', { name: 'Create brand' })
+      fireEvent.click(button)
+      fireEvent.click(button)
+
+      // Resolve the pending check; creation proceeds exactly once.
+      await act(async () => {
+        resolveExact(false)
+        await Promise.resolve()
+      })
+
+      await waitFor(() => {
+        expect(catalogApi.createBrand).toHaveBeenCalledTimes(1)
+      })
+      expect(hasExactLocalDuplicate).toHaveBeenCalledTimes(1)
+    })
+
+    it('blocks edition creation on a scoped exact duplicate beyond the display top-8', async () => {
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+
+      // Eight non-exact matches under other flavours fill the display list; the
+      // scoped exact duplicate is only found by hasExactLocalDuplicate.
+      const matches: DetectedEdition[] = Array.from({ length: 8 }, (_, i) => ({
+        id: `e${i + 1}`,
+        name: `Other Edition ${i + 1}`,
+        flavourId: `f-other-${i + 1}`,
+        brandName: 'Red Bull',
+        flavourName: 'Tropical',
+        titlePhotoId: null,
+        similarity: makeSimilarity({ exact: false }),
+      }))
+      vi.mocked(detectSimilarEditions).mockResolvedValue(matches)
+      vi.mocked(hasExactLocalDuplicate).mockResolvedValue(true)
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      await screen.findByRole('heading', { name: 'Known editions' })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add new edition' }))
+      const nameInput = await screen.findByLabelText('Edition name')
+
+      fireEvent.change(nameInput, { target: { value: 'summer edition' } })
+      await flushDebounce()
+
+      // The scoped exact flag blocks creation even though the display list has
+      // no exact same-flavour match.
+      expect(await screen.findByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
+
+      const button = screen.getByRole('button', { name: 'Create edition' })
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+
+      // Defensive guard: no API call and the blocked message is shown.
+      expect(catalogApi.createEdition).not.toHaveBeenCalled()
+      expect(screen.getByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
     })
   })
 })

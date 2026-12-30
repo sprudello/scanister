@@ -39,7 +39,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E2-S4 | Effective scan time and clock-skew protection | `[x]` done |
 | E2-S5 | Offline unknown scans and pending scan resolution | `[x]` done |
 | E2-S6 | Service worker offline assets and private-data hardening | `[x]` done |
-| E3-S1 | Duplicate warnings and similar-name detection | `[ ]` todo |
+| E3-S1 | Duplicate warnings and similar-name detection | `[x]` done |
 | E3-S2 | Typo corrections with visible revision history | `[ ]` todo |
 | E3-S3 | Reversible edition merge | `[ ]` todo |
 | E3-S4 | Undo merge and merge history | `[ ]` todo |
@@ -420,7 +420,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Goal:** Avoid duplicates, allow corrections with history and reversible merges, admin-only soft delete; any member may correct/merge/undo, admin-only delete.
 
-#### E3-S1 — Duplicate warnings and similar-name detection — `[ ]` todo
+#### E3-S1 — Duplicate warnings and similar-name detection — `[x]` done
 
 **Priority:** Should  
 **Size:** M  
@@ -447,6 +447,8 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 **Docs:** docs/features.md editions section, docs/design.md warning UI patterns.
 
 **Parallel notes:** Depends on E1-S6 known editions and E2-S2 catalogue store; can run after both complete.
+
+**Done notes:** Added `frontend/src/catalog/SimilarityDetector.ts` (pure normalization/metrics/detection and exact-duplicate helper) and `SimilarNamesWarning.tsx` (gold-accent advisory card), added `en.similarity` keys and integrated into `CreateEditionFlow` while typing brand/flavour/edition names. Client-side only against local `CatalogueStore` (works offline, includes pending overlays; no network for matching). Names normalized with `normalizeName` (clamped to 120 Unicode code points, prefilled inputs clamped), scored with unique-token overlap (intersection/min set size), char-trigram Dice (`<3` chars use string itself), normalized Levenshtein (`1 - distance/max`), weighted `0.4/0.35/0.25`; threshold 0.5, strong when trigram > 0.9, default max 8, exact first then score desc then normalized name (editions photo-present-first tie-break before limit); excludeId filtered before matching/limit; `detectSimilarFlavours` scoped to selected brand; `detectSimilarEditions` searches all local editions with brand·flavour context. 200ms debounce with timer cancellation/stale discard; similar state cleared on input change and step/brand transitions; detection failures warn and clear. Warning UI shows heading/explanation, preview (`/api/photos/{id}/preview`, decorative alt, with placeholder fallback on no-photo or image load error) or grey "Not discovered yet" placeholder, brand·flavour subtitle, "Already exists"/"Very similar" badges, `role=status`/`aria-live=polite`; non-blocking near matches never disable creation/offline queueing. Exact normalized duplicates block only at their scope (brand global, flavour same brand, edition same selected flavour; exact edition under another flavour allowed): submit handlers guard double-submit, await full-scope `hasExactLocalDuplicate` (independent of debounce/display top-8, includes pending/waiting-to-sync entries) before API/outbox so offline duplicates are not queued; check failure blocks with `similarityCheckFailed` and logs a warning; derived flags disable buttons/show blocked messages (edition scoped exact flag checks full scoped set); blocked messages mention outbox for pending items. Server fallbacks preserved (`DUPLICATE_BRAND` auto-select, `DUPLICATE_FLAVOUR` error, `DUPLICATE_EDITION` redirect). Existing editions with photos first in scan/create flow was already implemented by `EditionList` and remains covered. Docs updated: `docs/features.md` editions/similar-name warning sections and `docs/design.md` warning pattern/strings/i18n. Verified: frontend format:check, lint (0 errors, 3 pre-existing Scanner warnings), tests 64 files / 1319 tests (detector metrics/normalization/example Call of Duty/clamp/astral/tie/limit/exclude/error, `hasExactLocalDuplicate` scopes/pending/errors, real CatalogueStore fake-indexeddb integration, warning UI photo/placeholder/error fallback/badges/exact message, create flow debounce/stale/non-blocking/exact immediate+offline/double-submit/scoped top-8/prefilled/step hide/offline queueing, no fixed sleeps, fake timers scoped) and build; backend unchanged since E2-S6 (316 tests green); `python3 scripts/check-docs.py` passed. Two reviews (correctness/tests/docs + security/privacy/data) and re-review after fixes completed; real-browser phone-size check for Epic 3 deferred to end of Epic 3.
 
 #### E3-S2 — Typo corrections with visible revision history — `[ ]` todo
 

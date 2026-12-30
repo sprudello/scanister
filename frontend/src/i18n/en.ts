@@ -596,6 +596,23 @@ export const en = {
     creating: 'Creating…',
     createFailed: 'Could not queue your details.',
   },
+  similarity: {
+    brandsHeading: 'Similar existing brands',
+    flavoursHeading: 'Similar existing flavours',
+    editionsHeading: 'Similar existing editions',
+    explanation: 'Similar names may or may not be the same entry. Check before creating a new one.',
+    explanationEdition:
+      'Similar names may or may not be the same edition. Check brand and flavour before creating a new one.',
+    strongBadge: 'Very similar',
+    exactBadge: 'Already exists',
+    similarityCheckFailed: 'Could not check similar names. Please try again.',
+    exactBrandBlocked:
+      'A brand with this name already exists or is waiting to sync. Choose the existing brand or check the outbox for pending items.',
+    exactFlavourBlocked:
+      'A flavour with this name already exists under this brand or is waiting to sync. Check the outbox for pending items.',
+    exactEditionBlocked:
+      'An edition with this name already exists under this flavour or is waiting to sync. Check the outbox for pending items.',
+  },
   logout: 'Log out',
 } as const
 
