@@ -32,6 +32,8 @@ export default function ScanScreen({ onClose }: Props) {
   const [outcome, setOutcome] = useState<EanLookupOutcome | null>(null)
   const [lastAttemptedCode, setLastAttemptedCode] = useState('')
   const [pendingSaved, setPendingSaved] = useState(false)
+  /** Code detected by the camera awaiting confirmation; nothing is looked up until confirmed. */
+  const [confirmCode, setConfirmCode] = useState<string | null>(null)
 
   // Refs for tab buttons to support arrow key navigation
   const cameraTabRef = useRef<HTMLButtonElement>(null)
@@ -152,12 +154,30 @@ export default function ScanScreen({ onClose }: Props) {
     (code: string) => {
       // Ignore detections when not in camera mode or a lookup is in progress.
       if (mode !== 'camera' || lookupInFlightRef.current) return
-      // Validate before lookup; invalid codes are silently ignored.
+      // Validate before showing the confirmation panel; invalid codes are ignored.
       if (!isValidEanCode(code)) return
-      void performLookup(code)
+      // Pause the camera and show the confirmation panel. Nothing is looked up
+      // or saved until the user taps "Look up".
+      setConfirmCode(code)
+      setScannerActive(false)
     },
-    [mode, performLookup],
+    [mode],
   )
+
+  /** Confirm the detected code: run the lookup for it. */
+  const handleConfirmCode = () => {
+    if (!confirmCode) return
+    const code = confirmCode
+    setConfirmCode(null)
+    void performLookup(code)
+  }
+
+  /** Discard the detected code and go back to the live camera without saving. */
+  const handleScanAgainFromConfirm = () => {
+    setConfirmCode(null)
+    setScannerActive(true)
+    setMode('camera')
+  }
 
   const handleScanAnother = () => {
     // Cancel any in-flight lookup and ignore its outcome.
@@ -168,6 +188,7 @@ export default function ScanScreen({ onClose }: Props) {
     setLoading(false)
     setOutcome(null)
     setPendingSaved(false)
+    setConfirmCode(null)
     setScannerActive(true)
     setMode('camera')
   }
@@ -201,7 +222,13 @@ export default function ScanScreen({ onClose }: Props) {
   }
 
   const hasPanel = Boolean(
-    localResult || offProduct || notFoundCode || rateLimited || lookupError || offlineMessage,
+    confirmCode ||
+    localResult ||
+    offProduct ||
+    notFoundCode ||
+    rateLimited ||
+    lookupError ||
+    offlineMessage,
   )
 
   return (
@@ -445,6 +472,29 @@ export default function ScanScreen({ onClose }: Props) {
                 onClick={() => navigate(`/create?ean=${encodeURIComponent(lastAttemptedCode)}`)}
               >
                 {en.scanScreen.enterManually}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation panel: shown after a camera detection, before any lookup */}
+      {confirmCode && (
+        <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-[60] bg-card/95 p-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
+          <div className="flex flex-col gap-3">
+            <p className="m-0 text-lg font-bold">{en.scanScreen.confirmCodeTitle}</p>
+            <p
+              role="status"
+              data-testid="confirm-code"
+              className="m-0 break-all text-3xl font-bold tracking-wider"
+            >
+              {confirmCode}
+            </p>
+            {/* Action buttons: primary Look up, secondary Scan again (both ≥44px) */}
+            <div className="flex flex-col gap-2">
+              <Button onClick={handleConfirmCode}>{en.scanScreen.continueButton}</Button>
+              <Button variant="secondary" onClick={handleScanAgainFromConfirm}>
+                {en.scanner.scanAgain}
               </Button>
             </div>
           </div>

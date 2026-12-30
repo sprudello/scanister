@@ -156,8 +156,9 @@ All interactive elements must be accessible via tap. Hover states are optional e
 
 - **Primary actions at bottom:** most-used buttons (Scan, Add to collection) in thumb reach zone (bottom third of screen).
 - **Thumb reach:** avoid placing critical actions in the top corners (hard to reach on large phones).
-- **Camera scanner full screen:** scanner view takes the entire viewport with minimal chrome; close button top-left or top-right.
+- **Camera scanner full screen:** scanner view takes the entire viewport with minimal chrome; close button top-left or top-right. While scanning, a "Hold still…" prompt appears below the centre scan frame; after 3 s without a result a delayed hint suggests the torch (when supported) or manual entry.
 - **Scan screen layout:** full-screen camera with overlays; close/back button top-left ≥44px and kept reachable above the loading overlay (the overlay renders below the header); primary actions (manual entry submit, result panel actions, scan another) at bottom in thumb reach; camera/manual tabs large ≥44px tap targets; camera-only notice shown in the bottom panel while the camera/manual controls are visible (the camera is stopped whenever a result/error panel is shown or the Manual entry tab is selected); the camera stops as soon as a lookup starts to save battery; loading/error overlays with retry buttons.
+- **Scan confirmation panel:** after a barcode is accepted, the camera pauses and a bottom panel shows the detected code in large text (text-3xl font-bold tracking-wider break-all) with two ≥44px buttons at the bottom in thumb reach: primary gold "Look up" and secondary "Scan again". The mode tabs are hidden while the panel is shown; Close stays reachable above it.
 - **Big tap targets:** ≥44px for all interactive elements (buttons, list items, checkboxes).
 - **Swipe cards for Wrapped:** yearly Wrapped uses horizontal swipe gestures between cards (native-like transitions).
 

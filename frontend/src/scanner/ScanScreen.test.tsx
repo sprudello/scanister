@@ -16,6 +16,17 @@ vi.mock('./Scanner', () => ({
   ),
 }))
 
+/**
+ * Trigger a camera detection and confirm the code (click "Look up") so the
+ * lookup starts. Most tests care about the post-lookup flow, not the new
+ * confirmation step; dedicated confirmation tests exercise it directly.
+ */
+function detectAndConfirm() {
+  fireEvent.click(screen.getByText('Detect'))
+  const continueButton = screen.getByRole('button', { name: en.scanScreen.continueButton })
+  fireEvent.click(continueButton)
+}
+
 vi.mock('./EanLookup')
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
@@ -132,7 +143,7 @@ describe('ScanScreen', () => {
     })
   })
 
-  it('calls resolveEan when camera detects a barcode', async () => {
+  it('calls resolveEan when camera detects a barcode and Continue is clicked', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
       status: 'local',
       ean: localEditionResult,
@@ -140,7 +151,16 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
+    // Detection alone shows the confirmation panel; no lookup happens yet.
     fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-code')).toHaveTextContent('4006381333931')
+    })
+    expect(eanLookupModule.resolveEan).not.toHaveBeenCalled()
+
+    // Confirming performs the lookup.
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.continueButton }))
 
     await waitFor(() => {
       expect(eanLookupModule.resolveEan).toHaveBeenCalledWith(
@@ -162,7 +182,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText('Test Edition')).toBeInTheDocument()
@@ -180,7 +200,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
@@ -203,7 +223,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
@@ -222,7 +242,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText('Test Flavour')).toBeInTheDocument()
@@ -246,7 +266,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
@@ -269,7 +289,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
@@ -290,7 +310,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.sourceOurs)).toBeInTheDocument()
@@ -305,7 +325,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.sourceOff)).toBeInTheDocument()
@@ -317,7 +337,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.unknownEanTitle)).toBeInTheDocument()
@@ -332,7 +352,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.enterManually })).toBeInTheDocument()
@@ -348,7 +368,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(
@@ -366,7 +386,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
@@ -381,7 +401,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
@@ -403,7 +423,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.offlineMessage)).toBeInTheDocument()
@@ -417,7 +437,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(pendingScansModule.savePendingScan).toHaveBeenCalledWith({
@@ -446,7 +466,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(pendingScansModule.savePendingScan).toHaveBeenCalledWith({
@@ -476,7 +496,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.offlineMessage)).toBeInTheDocument()
@@ -497,7 +517,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(
@@ -517,7 +537,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
@@ -542,7 +562,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.enterManually })).toBeInTheDocument()
@@ -584,7 +604,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText('Off Product')).toBeInTheDocument()
@@ -616,7 +636,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText('Off Product')).toBeInTheDocument()
@@ -634,7 +654,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.addToCatalogue })).toBeInTheDocument()
@@ -659,7 +679,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.fromCache)).toBeInTheDocument()
@@ -675,7 +695,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.aboutLink })).toBeInTheDocument()
@@ -705,7 +725,7 @@ describe('ScanScreen', () => {
     // Camera should be active initially
     expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText('Test Edition')).toBeInTheDocument()
@@ -728,7 +748,7 @@ describe('ScanScreen', () => {
       vi.mocked(eanLookupModule.resolveEan).mockResolvedValue(outcome)
       const { unmount } = render(<ScanScreen onClose={onClose} />)
 
-      fireEvent.click(screen.getByText('Detect'))
+      detectAndConfirm()
 
       await waitFor(() => {
         expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
@@ -746,7 +766,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.scanAnother })).toBeInTheDocument()
@@ -768,7 +788,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: en.scanScreen.scanAnother })).toBeInTheDocument()
@@ -844,7 +864,8 @@ describe('ScanScreen', () => {
       expect(screen.getByLabelText(en.manualEntry.label)).toBeInTheDocument()
     })
 
-    // Try to trigger detection (should be ignored because mode !== 'camera')
+    // Try to trigger detection (should be ignored because mode !== 'camera').
+    // No confirmation panel appears, so click Detect directly.
     fireEvent.click(screen.getByText('Detect'))
 
     // Flush microtasks; handleDetected returns synchronously in manual mode
@@ -853,6 +874,7 @@ describe('ScanScreen', () => {
     })
 
     expect(eanLookupModule.resolveEan).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('confirm-code')).not.toBeInTheDocument()
   })
 
   it('tabs have aria-controls and selected state', () => {
@@ -909,7 +931,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     // Scanner stops as soon as the lookup starts (battery saving).
     await waitFor(() => {
@@ -931,7 +953,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(screen.getByText(en.scanScreen.loadingLookup)).toBeInTheDocument()
@@ -955,7 +977,7 @@ describe('ScanScreen', () => {
     render(<ScanScreen onClose={onClose} />)
 
     // First lookup via camera detection.
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
     await waitFor(() => {
       expect(resolveEanMock).toHaveBeenCalledTimes(1)
     })
@@ -996,7 +1018,11 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    // First detection: confirm and start the lookup (in flight, deferred).
+    detectAndConfirm()
+
+    // Second detection while the lookup is in flight: handleDetected ignores it
+    // (lookupInFlightRef guard), so no confirmation panel appears.
     fireEvent.click(screen.getByText('Detect'))
 
     await waitFor(() => {
@@ -1015,7 +1041,7 @@ describe('ScanScreen', () => {
 
     const { unmount } = render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
     await waitFor(() => {
       expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
     })
@@ -1036,7 +1062,7 @@ describe('ScanScreen', () => {
 
     const { unmount } = render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
     await waitFor(() => {
       expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
     })
@@ -1059,7 +1085,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
     await waitFor(() => {
       expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
     })
@@ -1082,7 +1108,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(mockLookupEan).toHaveBeenCalledWith('4006381333931')
@@ -1112,7 +1138,7 @@ describe('ScanScreen', () => {
 
     render(<ScanScreen onClose={onClose} />)
 
-    fireEvent.click(screen.getByText('Detect'))
+    detectAndConfirm()
 
     await waitFor(() => {
       expect(mockLookupEan).toHaveBeenCalledWith('4006381333931')
@@ -1125,6 +1151,114 @@ describe('ScanScreen', () => {
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       )
     })
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+  })
+
+  it('shows confirmation panel with large code, Continue and Scan again after camera detection', async () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    // Confirmation panel appears with the detected code shown large.
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-code')).toHaveTextContent('4006381333931')
+    })
+    expect(screen.getByText(en.scanScreen.confirmCodeTitle)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanScreen.continueButton })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanner.scanAgain })).toBeInTheDocument()
+
+    // Camera is paused while the confirmation panel is shown.
+    expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
+
+    // Nothing is looked up or saved before confirmation.
+    expect(eanLookupModule.resolveEan).not.toHaveBeenCalled()
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
+
+    // Mode tabs are hidden while the panel is shown.
+    expect(screen.queryByRole('tab', { name: en.scanScreen.cameraTab })).not.toBeInTheDocument()
+  })
+
+  it('Scan again hides the confirmation panel, restarts camera and does not look up', async () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-code')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanner.scanAgain }))
+
+    // Panel is gone and the camera is live again.
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-code')).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+
+    // No lookup or save happened.
+    expect(eanLookupModule.resolveEan).not.toHaveBeenCalled()
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
+
+    // Mode tabs are visible again.
+    expect(screen.getByRole('tab', { name: en.scanScreen.cameraTab })).toBeInTheDocument()
+  })
+
+  it('Continue performs the lookup for the confirmed code and clears the panel', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-code')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.continueButton }))
+
+    // Panel is cleared and the lookup runs for the confirmed code.
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledWith(
+        '4006381333931',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      )
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-code')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+  })
+
+  it('manual entry still performs a direct lookup without confirmation', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+
+    const input = await screen.findByLabelText(en.manualEntry.label)
+    fireEvent.change(input, { target: { value: '12345678' } })
+    fireEvent.click(screen.getByRole('button', { name: en.manualEntry.submitButton }))
+
+    // Direct lookup: no confirmation panel appears.
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledWith(
+        '12345678',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      )
+    })
+    expect(screen.queryByTestId('confirm-code')).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(screen.getByText('Test Edition')).toBeInTheDocument()

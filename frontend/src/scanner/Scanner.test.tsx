@@ -210,16 +210,27 @@ describe('Scanner', () => {
 
     // Mock detector to return a barcode so detection can be verified.
     vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mockResolvedValue({
-      detect: vi.fn().mockResolvedValue([{ rawValue: '4001234567890', format: 'ean_13' }]),
+      detect: vi.fn().mockResolvedValue([{ rawValue: '4001234567891', format: 'ean_13' }]),
       source: 'wasm',
     })
 
-    // Mock video element to have readyState >= 2 so the detection loop runs.
+    // Mock video element to have readyState >= 2 and non-zero dimensions so the
+    // detection loop runs (the ROI crop needs videoWidth/videoHeight > 0).
     const mockVideo = document.createElement('video')
     Object.defineProperty(mockVideo, 'readyState', {
       writable: true,
       configurable: true,
       value: 4,
+    })
+    Object.defineProperty(mockVideo, 'videoWidth', {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    })
+    Object.defineProperty(mockVideo, 'videoHeight', {
+      writable: true,
+      configurable: true,
+      value: 720,
     })
     const originalCreateElement = document.createElement.bind(document)
     vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
@@ -245,12 +256,13 @@ describe('Scanner', () => {
     expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1)
     expect(mockTrack.stop).not.toHaveBeenCalled()
 
-    // Detection still calls the latest callback (interval is 300ms).
+    // Detection still calls the latest callback (interval is 200ms; consensus
+    // needs 3 matching frames within the window before accepting).
     await waitFor(
       () => {
-        expect(secondCallback).toHaveBeenCalledWith('4001234567890')
+        expect(secondCallback).toHaveBeenCalledWith('4001234567891')
       },
-      { timeout: 1000 },
+      { timeout: 2000 },
     )
     // The old callback must not be called anymore.
     expect(firstCallback).not.toHaveBeenCalled()
@@ -321,15 +333,27 @@ describe('Scanner', () => {
 
     // Mock detector to return a barcode
     vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mockResolvedValue({
-      detect: vi.fn().mockResolvedValue([{ rawValue: '4001234567890', format: 'ean_13' }]),
+      detect: vi.fn().mockResolvedValue([{ rawValue: '4001234567891', format: 'ean_13' }]),
       source: 'wasm',
     })
 
-    // Mock video element to have readyState >= 2
+    // Mock video element to have readyState >= 2 and non-zero dimensions so the
+    // detection loop runs (the ROI crop needs videoWidth/videoHeight > 0).
     const mockVideo = document.createElement('video')
     Object.defineProperty(mockVideo, 'readyState', {
       writable: true,
+      configurable: true,
       value: 4,
+    })
+    Object.defineProperty(mockVideo, 'videoWidth', {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    })
+    Object.defineProperty(mockVideo, 'videoHeight', {
+      writable: true,
+      configurable: true,
+      value: 720,
     })
 
     // Spy on createElement to return our mock video
@@ -343,12 +367,13 @@ describe('Scanner', () => {
 
     render(<Scanner active={true} onDetected={onDetected} />)
 
-    // Wait for detection to occur (interval is 300ms)
+    // Wait for detection to occur (interval is 200ms; consensus needs 3 matching
+    // frames within the window before accepting).
     await waitFor(
       () => {
-        expect(onDetected).toHaveBeenCalledWith('4001234567890')
+        expect(onDetected).toHaveBeenCalledWith('4001234567891')
       },
-      { timeout: 1000 },
+      { timeout: 2000 },
     )
 
     // Restore createElement
@@ -397,15 +422,252 @@ describe('Scanner', () => {
     expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1)
   })
 
-  it('calls getUserMedia with video facingMode ideal environment and audio false', async () => {
+  it('calls getUserMedia with high-resolution video, continuous autofocus and audio false', async () => {
     render(<Scanner active={true} />)
 
     await waitFor(() => {
       expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
-        video: { facingMode: { ideal: 'environment' } },
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          advanced: [{ focusMode: 'continuous' }],
+        },
         audio: false,
       })
     })
+  })
+
+  it('detects the centre ROI square crop and passes a canvas to the detector', async () => {
+    // Mock video element with known dimensions so the ROI side is predictable.
+    const mockVideo = document.createElement('video')
+    Object.defineProperty(mockVideo, 'readyState', { writable: true, configurable: true, value: 4 })
+    Object.defineProperty(mockVideo, 'videoWidth', {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    })
+    Object.defineProperty(mockVideo, 'videoHeight', {
+      writable: true,
+      configurable: true,
+      value: 720,
+    })
+
+    const originalCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      if (tagName === 'video') return mockVideo
+      return originalCreateElement(tagName)
+    })
+
+    // Spy on drawImage to verify the centre crop source rect. jsdom's
+    // getContext('2d') returns null, so provide a minimal fake context whose
+    // drawImage is the spy (the component only calls drawImage on the ctx).
+    const drawImageSpy = vi.fn()
+    const fakeCtx = {
+      drawImage: drawImageSpy,
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(fakeCtx)
+
+    render(<Scanner active={true} />)
+
+    await waitFor(() => {
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalled()
+    })
+
+    // Wait for the detection loop to run at least once. loadBarcodeDetector is
+    // mocked with mockResolvedValue, so its result may still be a pending
+    // promise; await it before reading the detector handle.
+    const detector = await vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mock.results[0]
+      ?.value
+    const detectMock = detector as { detect: ReturnType<typeof vi.fn> } | undefined
+    await waitFor(() => {
+      expect(detectMock?.detect).toHaveBeenCalled()
+    })
+
+    // The detector must receive an HTMLCanvasElement (the ROI crop), not the video.
+    const arg = detectMock!.detect.mock.calls[0][0]
+    expect(arg).toBeInstanceOf(HTMLCanvasElement)
+    const canvas = arg as HTMLCanvasElement
+    // Side = floor(720 * 0.95) = 684.
+    expect(canvas.width).toBe(684)
+    expect(canvas.height).toBe(684)
+
+    // Centre crop source rect: sx = floor((1280-684)/2) = 298, sy = floor((720-684)/2) = 18.
+    expect(drawImageSpy).toHaveBeenCalledWith(mockVideo, 298, 18, 684, 684, 0, 0, 684, 684)
+
+    vi.restoreAllMocks()
+  })
+
+  it('shows "Hold still…" while scanning', async () => {
+    render(<Scanner active={true} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanner.torchToggle })).toBeInTheDocument()
+    })
+
+    expect(screen.getByText(en.scanner.holdStill)).toBeInTheDocument()
+  })
+
+  it('shows the torch hint after 3000ms without a result when torch is available', async () => {
+    vi.useFakeTimers()
+
+    const mockVideo = document.createElement('video')
+    Object.defineProperty(mockVideo, 'readyState', { writable: true, configurable: true, value: 4 })
+    Object.defineProperty(mockVideo, 'videoWidth', {
+      writable: true,
+      configurable: true,
+      value: 640,
+    })
+    Object.defineProperty(mockVideo, 'videoHeight', {
+      writable: true,
+      configurable: true,
+      value: 480,
+    })
+
+    const originalCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      if (tagName === 'video') return mockVideo
+      return originalCreateElement(tagName)
+    })
+
+    try {
+      render(<Scanner active={true} />)
+
+      // Flush microtasks so startCamera runs and getUserMedia resolves.
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // No hint before the delay elapses.
+      expect(screen.queryByText(en.scanner.afterDelayHint)).not.toBeInTheDocument()
+
+      // Advance past the hint delay.
+      await act(async () => {
+        vi.advanceTimersByTime(3000)
+      })
+
+      // Torch is available in this test, so the torch variant of the hint shows.
+      expect(screen.getByText(en.scanner.afterDelayHint)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('shows the manual-entry-only hint after 3000ms when torch is not available', async () => {
+    mockTrack.getCapabilities.mockReturnValue({})
+    vi.useFakeTimers()
+
+    const mockVideo = document.createElement('video')
+    Object.defineProperty(mockVideo, 'readyState', { writable: true, configurable: true, value: 4 })
+    Object.defineProperty(mockVideo, 'videoWidth', {
+      writable: true,
+      configurable: true,
+      value: 640,
+    })
+    Object.defineProperty(mockVideo, 'videoHeight', {
+      writable: true,
+      configurable: true,
+      value: 480,
+    })
+
+    const originalCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      if (tagName === 'video') return mockVideo
+      return originalCreateElement(tagName)
+    })
+
+    try {
+      render(<Scanner active={true} />)
+
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      await act(async () => {
+        vi.advanceTimersByTime(3000)
+      })
+
+      // No torch capability: only the manual-entry hint shows.
+      expect(screen.getByText(en.scanner.afterDelayHintNoTorch)).toBeInTheDocument()
+      expect(screen.queryByText(en.scanner.afterDelayHint)).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('does not show the hint after a code is accepted', async () => {
+    vi.useFakeTimers()
+
+    const onDetected = vi.fn()
+
+    // Detector returns a barcode so consensus can accept it.
+    vi.mocked(useBarcodeDetectorModule.loadBarcodeDetector).mockResolvedValue({
+      detect: vi.fn().mockResolvedValue([{ rawValue: '4001234567891', format: 'ean_13' }]),
+      source: 'wasm',
+    })
+
+    const mockVideo = document.createElement('video')
+    Object.defineProperty(mockVideo, 'readyState', { writable: true, configurable: true, value: 4 })
+    Object.defineProperty(mockVideo, 'videoWidth', {
+      writable: true,
+      configurable: true,
+      value: 640,
+    })
+    Object.defineProperty(mockVideo, 'videoHeight', {
+      writable: true,
+      configurable: true,
+      value: 480,
+    })
+
+    const originalCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      if (tagName === 'video') return mockVideo
+      return originalCreateElement(tagName)
+    })
+
+    try {
+      render(<Scanner active={true} onDetected={onDetected} />)
+
+      // Flush microtasks so startCamera runs and getUserMedia resolves.
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // Advance in repeated 200ms steps with microtask flushes until the code is
+      // accepted (consensus needs 3 matching frames at 200ms intervals). The loop
+      // proves acceptance actually happened before we advance past the hint delay.
+      for (let i = 0; i < 10 && !onDetected.mock.calls.length; i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(200)
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+      }
+
+      // Assert that onDetected was called with the valid barcode to prove acceptance.
+      expect(onDetected).toHaveBeenCalledWith('4001234567891')
+
+      // Advance past the hint delay: the hint must not appear after acceptance.
+      await act(async () => {
+        vi.advanceTimersByTime(3000)
+      })
+
+      expect(screen.queryByText(en.scanner.afterDelayHint)).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
   })
 
   it('shows frame timeout error after 3000ms and allows retry', async () => {

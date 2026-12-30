@@ -6,6 +6,8 @@ import LoadingState from '../components/ui/LoadingState'
 import Button from '../components/ui/Button'
 import { loadBarcodeDetector } from './useBarcodeDetector'
 import type { DetectorHandle } from './useBarcodeDetector'
+import { createScanConsensus } from './scanConsensus'
+import type { ScanConsensus } from './scanConsensus'
 import { isStandalone } from '../lib/deviceDetect'
 
 type Props = {
@@ -25,6 +27,13 @@ export type ScannerDebug = {
   lastError: string | null
   mode: 'installed' | 'browser'
 }
+
+/** Detection loop interval in ms. */
+const DETECT_INTERVAL_MS = 200
+/** How long (ms) the scanner waits without an accepted result before showing the hint. */
+const HINT_DELAY_MS = 3000
+/** Fraction of min(videoWidth, videoHeight) used as the ROI square side (centre crop). */
+const ROI_SIDE_FRACTION = 0.95
 
 /** Module-level set of all currently open camera streams. */
 const openCameraStreams = new Set<MediaStream>()
@@ -64,6 +73,12 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
   const framesDecodedRef = useRef(0)
   const lastErrorRef = useRef<string | null>(null)
   const pendingGetUserMediaRef = useRef<Promise<MediaStream> | null>(null)
+  /** Multi-frame consensus for the current camera run. */
+  const consensusRef = useRef<ScanConsensus | null>(null)
+  /** True once a code was accepted; further detections are paused until restart. */
+  const detectedRef = useRef(false)
+  /** Timer that shows the torch/manual hint after HINT_DELAY_MS without a result. */
+  const hintTimerRef = useRef<number | null>(null)
 
   // Keep the latest detection/debug callbacks in refs so parent re-renders with a new
   // callback do not restart the camera (the effect must depend only on active/visible/startCamera).
@@ -75,6 +90,7 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
   const [visible, setVisible] = useState(true)
+  const [showHint, setShowHint] = useState(false)
 
   useEffect(() => {
     onDetectedRef.current = onDetected
@@ -136,12 +152,43 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
       clearInterval(intervalRef.current)
       intervalRef.current = null
     }
+    // Clear the delayed hint timer so it cannot fire after the camera stopped.
+    if (hintTimerRef.current !== null) {
+      clearTimeout(hintTimerRef.current)
+      hintTimerRef.current = null
+    }
     detectorRef.current = null
     stopCameraStream(streamRef.current)
     streamRef.current = null
+    consensusRef.current = null
     if (video) {
       video.srcObject = null
     }
+  }, [])
+
+  /** Crop the centre ROI (square, side = ROI_SIDE_FRACTION * min(video dims)) into a fresh canvas. */
+  const cropRoi = useCallback((vid: HTMLVideoElement): HTMLCanvasElement => {
+    // Create a fresh offscreen canvas per call so no hook-owned value is mutated.
+    const canvas = document.createElement('canvas')
+    // Square side covers the on-screen scan frame plus a small margin.
+    const side = Math.max(
+      1,
+      Math.floor(Math.min(vid.videoWidth, vid.videoHeight) * ROI_SIDE_FRACTION),
+    )
+    canvas.width = side
+    canvas.height = side
+    const ctx = canvas.getContext('2d')
+    if (ctx) {
+      // Centre crop: source rect centred on the video frame.
+      const sx = Math.floor((vid.videoWidth - side) / 2)
+      const sy = Math.floor((vid.videoHeight - side) / 2)
+      try {
+        ctx.drawImage(vid, sx, sy, side, side, 0, 0, side, side)
+      } catch {
+        // Ignore draw failures (e.g. video not ready); detection continues on next frame.
+      }
+    }
+    return canvas
   }, [])
 
   /** Single stable start function used for first open, return from background, and Try again. */
@@ -156,11 +203,24 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
     // Reset state for new start.
     framesDecodedRef.current = 0
     lastErrorRef.current = null
+    detectedRef.current = false
+    consensusRef.current = createScanConsensus()
     setStatus('loading')
     setErrorMessage('')
     setTorchOn(false)
     setTorchAvailable(false)
+    setShowHint(false)
     emitDebug()
+
+    // Arm the delayed hint: after HINT_DELAY_MS without an accepted result, show
+    // the torch/manual-entry suggestion. Cleared on stopMedia and when detected.
+    if (hintTimerRef.current !== null) {
+      clearTimeout(hintTimerRef.current)
+    }
+    hintTimerRef.current = window.setTimeout(() => {
+      if (runIdRef.current !== runId) return
+      if (!detectedRef.current) setShowHint(true)
+    }, HINT_DELAY_MS)
 
     try {
       // Check if getUserMedia is available
@@ -186,9 +246,15 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
         if (runIdRef.current !== runId) return
       }
 
-      // Request camera access (video only, no audio)
+      // Request camera access (video only, no audio). Higher resolution and
+      // continuous autofocus where supported improve barcode readability.
       const request = navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          advanced: [{ focusMode: 'continuous' }],
+        } as unknown as MediaTrackConstraints,
         audio: false,
       })
       pendingGetUserMediaRef.current = request
@@ -307,26 +373,41 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
           if (runIdRef.current !== runId) return
           detectorRef.current = detector
 
-          // Start detection loop (300ms interval, reads ONLY videoRef.current)
+          // Start detection loop (~200ms interval, reads ONLY videoRef.current).
+          // Each frame is cropped to the centre ROI and fed through the multi-frame
+          // consensus; only an accepted result reaches onDetected.
           intervalRef.current = window.setInterval(() => {
             if (runIdRef.current !== runId || !videoRef.current || !detectorRef.current) return
+            // Pause further detections once a code was accepted (until restart).
+            if (detectedRef.current) return
 
             const vid = videoRef.current
-            if (vid.readyState >= 2) {
+            if (vid.readyState >= 2 && vid.videoWidth > 0) {
+              const source = cropRoi(vid)
               detectorRef.current
-                .detect(vid)
+                .detect(source)
                 .then((results) => {
-                  if (runIdRef.current !== runId || results.length === 0) return
+                  if (runIdRef.current !== runId || detectedRef.current) return
+                  const consensus = consensusRef.current
+                  if (!consensus) return
                   const first = results[0]
-                  if (first?.rawValue && onDetectedRef.current) {
-                    onDetectedRef.current(first.rawValue)
+                  const outcome = consensus.addFrame(first?.rawValue ?? null, first?.format ?? null)
+                  if (outcome.accepted && outcome.code && onDetectedRef.current) {
+                    detectedRef.current = true
+                    // Stop the hint timer: a result was accepted.
+                    if (hintTimerRef.current !== null) {
+                      clearTimeout(hintTimerRef.current)
+                      hintTimerRef.current = null
+                    }
+                    setShowHint(false)
+                    onDetectedRef.current(outcome.code)
                   }
                 })
                 .catch(() => {
                   // Ignore detection errors, continue scanning
                 })
             }
-          }, 300)
+          }, DETECT_INTERVAL_MS)
         })
         .catch(() => {
           if (runIdRef.current !== runId) return
@@ -363,7 +444,7 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
       }
       emitDebug()
     }
-  }, [stopMedia, emitDebug, invalidateRun])
+  }, [stopMedia, emitDebug, invalidateRun, cropRoi])
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -498,7 +579,19 @@ export default function Scanner({ onDetected, active = true, onDebug }: Props) {
       {/* Overlay scanning frame */}
       {status === 'scanning' && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="h-64 w-64 rounded-lg border-2 border-accent/50" />
+          <div className="flex flex-col items-center gap-3">
+            <div className="h-64 w-64 rounded-lg border-2 border-accent/50" />
+            <p className="m-0 text-sm font-bold text-white drop-shadow">{en.scanner.holdStill}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Delayed hint: suggests torch/manual entry after HINT_DELAY_MS without a result */}
+      {status === 'scanning' && showHint && (
+        <div className="pointer-events-none absolute inset-x-4 bottom-[calc(96px+env(safe-area-inset-bottom))] z-50 flex justify-center">
+          <p className="m-0 rounded-lg bg-black/70 px-3 py-2 text-center text-sm text-white">
+            {torchAvailable ? en.scanner.afterDelayHint : en.scanner.afterDelayHintNoTorch}
+          </p>
         </div>
       )}
 

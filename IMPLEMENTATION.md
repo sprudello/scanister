@@ -52,7 +52,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E5-S2 | Search screen with filters and sort | `[x]` done |
 | E5-S3 | Wish list | `[ ]` todo |
 | E5-S4 | Member collections and comparison | `[ ]` todo |
-| E11-S1 | Robust multi-frame barcode scanner and scan confirmation | `[ ]` todo (before Epic 6) |
+| E11-S1 | Robust multi-frame barcode scanner and scan confirmation | `[x]` done (before Epic 6) |
 | E11-S2 | Create edition with photo saves find atomically | `[ ]` todo (before Epic 6) |
 | E11-S3 | Standard edition type, flavour-scoped duplicates and migration | `[ ]` todo (before Epic 6) |
 | E11-S4 | Searchable one-hand country picker | `[ ]` todo (before Epic 6) |
@@ -1000,7 +1000,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Goal:** Fix issues found on the first real iPhone test: unreliable barcode reads, create-with-photo not counting as found, noisy duplicate warnings and country picker usability. These stories must be completed after E2-S7 and before starting Epic 6; existing Epic 5 stories remain in the plan.
 
-#### E11-S1 — Robust multi-frame barcode scanner and scan confirmation — `[ ]` todo
+#### E11-S1 — Robust multi-frame barcode scanner and scan confirmation — `[x]` done
 
 **Priority:** Must (before Epic 6)  
 **Size:** L  
@@ -1018,6 +1018,8 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 - Scanner logic pure/testable with fake video frames and fake clock/timers (no real sleeps except bounded harness); unit/component tests for frame consensus, reset on different value, check digit/symbology thresholds (EAN-13/EAN-8/UPC-A/UPC-E), ROI, hints, confirmation/Scan again; docs updated; browser real camera fake-device check at phone size.
 
 **Areas and files:** `frontend/src/scanner/` scanner modules/Screen/ManualEntry, `frontend/src/api/catalog.ts` maybe lookup code constants, tests incl fake video assets/scripts, docs/features.md scanning, docs/design.md scanner pattern.
+
+**Done notes:** `eanCode.ts` adds `validateScanCode(rawValue, format)` with `ScanSymbology` EAN_13/EAN_8/UPC_A/UPC_E, strict format/length checks, GS1 mod-10 check digit validation for all four, and UPC-E expansion to canonical 12-digit UPC-A returned as code (prevents EAN-8 collision); legacy `isValidEanCode` manual-entry validation unchanged. `scanConsensus.ts` `createScanConsensus(config?, now?)`: consecutive matching-read consensus with injected clock, default thresholds EAN-13/UPC-A 3, EAN-8 4, UPC-E 5, 1200 ms window, different valid code/symbology/invalid frame resets streak, null frames ignored, reset/accept-once; configurable for tests. `Scanner.tsx`: requests 1280×720 + continuous autofocus advanced constraint, crops centre square ROI (`ROI_SIDE_FRACTION = 0.95` of min video dimension, fresh canvas passed to detector), 200 ms detection loop, consensus gate, "Hold still…" overlay, delayed (3 s) torch/manual hint when supported, resets per camera run, cleanup. `ScanScreen.tsx`: camera detection opens confirmation panel with large code + "Look up" (primary) + "Scan again" (secondary), camera paused until confirm; Scan again returns to live scanner without lookup/save; manual entry still direct lookup. i18n strings added; docs/features/design updated. Tests: `eanCode.test.ts` (EAN-13/EAN-8/UPC-A/UPC-E valid/invalid check digits, UPC-E expansion, unsupported symbology/lengths), `scanConsensus.test.ts` (thresholds/reset/window/null frames/injected clock, deterministic fake-frame dark/noisy/blurred/tilted metrics: old single-frame baseline old_wrong_accepts 47/63/66/39 vs consensus 0 and detection frames 79/49/23/12 across 200-frame sequences), Scanner/ScanScreen component tests (ROI crop, hints, consensus, confirmation/Scan again/manual), 84 files / 1850 tests; backend unchanged (423 tests previously green); docs check passed; fake-camera real Chromium scanner E2E (`e2e` service, generated EAN-13 video) passed all cases after widening ROI to 0.95; two quick knobler reviews (correctness + security/UX): applied UPC-E canonicalisation and ROI sizing; residual: ROI is a centred source fraction (~0.95 of min dimension) rather than exact projected CSS frame rect, torch button accessible label is "Toggle torch" while visible text is Torch on/off, robustness metrics use deterministic synthetic frame sequences rather than real Y4M videos (real fake-camera E2E covers generated EAN-13).
 
 #### E11-S2 — Create edition with photo saves find atomically — `[ ]` todo
 
