@@ -23,6 +23,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -847,6 +848,225 @@ class MutationIntegrationTest {
     }
   }
 
+  // --- 14. Outbox CREATE_FIND uses effective-time clamp and discoverer logic ---
+
+  @Test
+  void outboxFindClampsClientFoundAtAndCanTakeOverDiscovery() throws Exception {
+    // Create an edition via HTTP for this test.
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    // Alice creates a direct find with clientFoundAt 1 hour before START (within clamp).
+    String alicePhoto = uploadPhotoViaHttp(aliceCookie, editionId);
+    Instant aliceClientTime = START.minus(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/finds")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"editionId\":\""
+                        + editionId
+                        + "\",\"photoId\":\""
+                        + alicePhoto
+                        + "\",\"clientFoundAt\":\""
+                        + Timestamps.format(aliceClientTime)
+                        + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.isDiscoverer").value(true));
+
+    // Bob creates a find via outbox mutation with clientFoundAt 2 hours before START (earlier than
+    // Alice's, within clamp). Advance clock so receivedAt differs.
+    clock.advance(Duration.ofMinutes(30));
+    Instant bobClientTime = START.minus(Duration.ofHours(2));
+
+    String bobMutationBody =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_FIND",
+            "{\"editionId\":\""
+                + editionId
+                + "\",\"clientFoundAt\":\""
+                + Timestamps.format(bobClientTime)
+                + "\"}",
+            photoJson(800, 600, 200, 150));
+
+    String bobResponse = postMutation(bobCookie, bobMutationBody, "applied");
+    String bobFindId = (String) JsonPath.read(bobResponse, "$.result.id");
+    String bobPhotoId = (String) JsonPath.read(bobResponse, "$.result.photoId");
+
+    // Verify the response has the raw clientFoundAt and effectiveFoundAt within clamp.
+    assertThat((String) JsonPath.read(bobResponse, "$.result.clientFoundAt"))
+        .isEqualTo(Timestamps.format(bobClientTime));
+    assertThat((String) JsonPath.read(bobResponse, "$.result.effectiveFoundAt"))
+        .isEqualTo(Timestamps.format(bobClientTime));
+    assertThat((Boolean) JsonPath.read(bobResponse, "$.result.isDiscoverer")).isEqualTo(true);
+
+    // Bob's effective time is earlier than Alice's, so he becomes the discoverer.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.discovererId").value(bobId))
+        .andExpect(jsonPath("$.titlePhotoId").value(bobPhotoId))
+        .andExpect(jsonPath("$.ownerCount").value(2));
+
+    // Verify bonuses in DB: Bob gets 10, Alice gets 0.
+    Integer bobBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, bobId);
+    Integer aliceBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, aliceId);
+    assertThat(bobBonus).isEqualTo(10);
+    assertThat(aliceBonus).isEqualTo(0);
+
+    // Create a second edition for the future-clamp test.
+    String secondEditionId = createEditionViaHttp(aliceCookie, "2");
+
+    // Alice creates a find via outbox with clientFoundAt 3 days in the future (beyond receivedAt).
+    Instant futureClientTime = START.plus(Duration.ofDays(3));
+    String futureMutationBody =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_FIND",
+            "{\"editionId\":\""
+                + secondEditionId
+                + "\",\"clientFoundAt\":\""
+                + Timestamps.format(futureClientTime)
+                + "\"}",
+            photoJson(800, 600, 200, 150));
+
+    String futureResponse = postMutation(aliceCookie, futureMutationBody, "applied");
+
+    // The response should have the raw future clientFoundAt but effectiveFoundAt clamped to
+    // receivedAt (which is now START + 30 minutes due to the clock advance above).
+    Instant expectedReceivedAt = START.plus(Duration.ofMinutes(30));
+    assertThat((String) JsonPath.read(futureResponse, "$.result.clientFoundAt"))
+        .isEqualTo(Timestamps.format(futureClientTime));
+    assertThat((String) JsonPath.read(futureResponse, "$.result.effectiveFoundAt"))
+        .isEqualTo(Timestamps.format(expectedReceivedAt));
+
+    // Create a third edition for the past-beyond-max test.
+    String thirdEditionId = createEditionViaHttp(aliceCookie, "3");
+
+    // Bob creates a find via outbox with clientFoundAt 45 days before START (beyond 30-day max).
+    Instant tooOldClientTime = START.minus(Duration.ofDays(45));
+    String oldMutationBody =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_FIND",
+            "{\"editionId\":\""
+                + thirdEditionId
+                + "\",\"clientFoundAt\":\""
+                + Timestamps.format(tooOldClientTime)
+                + "\"}",
+            photoJson(800, 600, 200, 150));
+
+    String oldResponse = postMutation(bobCookie, oldMutationBody, "applied");
+
+    // The effectiveFoundAt should be clamped to receivedAt - 30 days.
+    Instant expectedLowerBound = expectedReceivedAt.minus(Duration.ofDays(30));
+    assertThat((String) JsonPath.read(oldResponse, "$.result.clientFoundAt"))
+        .isEqualTo(Timestamps.format(tooOldClientTime));
+    assertThat((String) JsonPath.read(oldResponse, "$.result.effectiveFoundAt"))
+        .isEqualTo(Timestamps.format(expectedLowerBound));
+  }
+
+  @Test
+  void outboxFindWithMissingClientFoundAtDefaultsToReceivedAt() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    // Bob creates a find via outbox without clientFoundAt (should default to receivedAt).
+    clock.advance(Duration.ofHours(2));
+    Instant expectedReceivedAt = START.plus(Duration.ofHours(2));
+
+    String mutationBody =
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "CREATE_FIND",
+            "{\"editionId\":\"" + editionId + "\"}",
+            photoJson(800, 600, 200, 150));
+
+    String response = postMutation(bobCookie, mutationBody, "applied");
+
+    // Both clientFoundAt and effectiveFoundAt should equal receivedAt.
+    assertThat((String) JsonPath.read(response, "$.result.clientFoundAt"))
+        .isEqualTo(Timestamps.format(expectedReceivedAt));
+    assertThat((String) JsonPath.read(response, "$.result.effectiveFoundAt"))
+        .isEqualTo(Timestamps.format(expectedReceivedAt));
+    assertThat((Boolean) JsonPath.read(response, "$.result.isDiscoverer")).isEqualTo(true);
+  }
+
+  // --- Outbox newer scan does not take over discoverer from an earlier direct find ---
+
+  @Test
+  void outboxNewerScanDoesNotTakeOverDiscoverer() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    // Alice creates a direct find with clientFoundAt 1 hour before START (within clamp).
+    String alicePhoto = uploadPhotoViaHttp(aliceCookie, editionId);
+    Instant aliceClientTime = START.minus(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/finds")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"editionId\":\""
+                        + editionId
+                        + "\",\"photoId\":\""
+                        + alicePhoto
+                        + "\",\"clientFoundAt\":\""
+                        + Timestamps.format(aliceClientTime)
+                        + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.isDiscoverer").value(true));
+
+    // Advance the clock so receivedAt differs from Alice's find time.
+    clock.advance(Duration.ofMinutes(30));
+
+    // Bob creates a find via outbox with clientFoundAt START: newer than Alice's earlier find,
+    // still before receivedAt (START + 30 min), so within clamp and returned unchanged.
+    Instant bobClientTime = START;
+    String bobResponse =
+        postMutation(
+            bobCookie,
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "CREATE_FIND",
+                "{\"editionId\":\""
+                    + editionId
+                    + "\",\"clientFoundAt\":\""
+                    + Timestamps.format(bobClientTime)
+                    + "\"}",
+                photoJson(800, 600, 200, 150)),
+            "applied");
+
+    assertThat((String) JsonPath.read(bobResponse, "$.result.clientFoundAt"))
+        .isEqualTo(Timestamps.format(bobClientTime));
+    assertThat((String) JsonPath.read(bobResponse, "$.result.effectiveFoundAt"))
+        .isEqualTo(Timestamps.format(bobClientTime));
+    // Bob's find is newer than Alice's earlier effective time, so he does not become discoverer.
+    assertThat((Boolean) JsonPath.read(bobResponse, "$.result.isDiscoverer")).isEqualTo(false);
+
+    // The edition keeps Alice as discoverer and title photo owner; both are owners.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.discovererId").value(aliceId))
+        .andExpect(jsonPath("$.titlePhotoId").value(alicePhoto))
+        .andExpect(jsonPath("$.ownerCount").value(2));
+
+    // Bonuses in DB: Alice keeps the +10, Bob gets 0.
+    Integer aliceBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, aliceId);
+    Integer bobBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, bobId);
+    assertThat(aliceBonus).isEqualTo(10);
+    assertThat(bobBonus).isEqualTo(0);
+  }
+
   // --- Helpers ---
 
   private Cookie sessionCookie(String userId) {
@@ -915,13 +1135,22 @@ class MutationIntegrationTest {
    * Creates brand/flavour/edition through the existing HTTP endpoints and returns the edition id.
    */
   private String createEditionViaHttp(Cookie cookie) throws Exception {
+    return createEditionViaHttp(cookie, "");
+  }
+
+  /**
+   * Creates brand/flavour/edition with unique names (base name plus {@code suffix}) through the
+   * existing HTTP endpoints and returns the edition id. The suffix avoids duplicate-name conflicts
+   * when a test creates multiple editions.
+   */
+  private String createEditionViaHttp(Cookie cookie, String suffix) throws Exception {
     String brandBody =
         mockMvc
             .perform(
                 post("/api/catalog/brands")
                     .cookie(cookie)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content("{\"name\":\"Find Brand\"}"))
+                    .content("{\"name\":\"Find Brand" + suffix + "\"}"))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse()
@@ -934,7 +1163,12 @@ class MutationIntegrationTest {
                 post("/api/catalog/flavours")
                     .cookie(cookie)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content("{\"brandId\":\"" + brandId + "\",\"name\":\"Find Flavour\"}"))
+                    .content(
+                        "{\"brandId\":\""
+                            + brandId
+                            + "\",\"name\":\"Find Flavour"
+                            + suffix
+                            + "\"}"))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse()
@@ -947,7 +1181,12 @@ class MutationIntegrationTest {
                 post("/api/catalog/editions")
                     .cookie(cookie)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content("{\"flavourId\":\"" + flavourId + "\",\"name\":\"Find Edition\"}"))
+                    .content(
+                        "{\"flavourId\":\""
+                            + flavourId
+                            + "\",\"name\":\"Find Edition"
+                            + suffix
+                            + "\"}"))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse()

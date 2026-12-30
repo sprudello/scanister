@@ -13,6 +13,9 @@ public class ScanProperties {
   }
 
   public void setMaxBackdateDays(int maxBackdateDays) {
+    if (maxBackdateDays < 0) {
+      throw new IllegalArgumentException("scanister.scan.max-backdate-days must be >= 0");
+    }
     this.maxBackdateDays = maxBackdateDays;
   }
 }
