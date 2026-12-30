@@ -4,6 +4,8 @@ import * as catalogApi from '../api/catalog'
 import * as photosApi from '../api/photos'
 import * as collectionApi from '../api/collection'
 import * as router from '../app/router'
+import * as outbox from '../offline/Outbox'
+import { NetworkError } from '../lib/errors'
 import type { BrandDetail, BrandWithCounts, FlavourDetail, FlavourWithCounts } from '../api/catalog'
 import type { CompressedPhoto } from '../photos/compressImage'
 import { en } from '../i18n/en'
@@ -13,6 +15,10 @@ vi.mock('../api/photos')
 vi.mock('../api/collection')
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
+}))
+vi.mock('../offline/Outbox', () => ({
+  enqueueOutboxMutation: vi.fn(),
+  createClientMutationId: vi.fn(() => 'abc123'),
 }))
 vi.mock('../photos/CapturePhoto', () => ({
   default: ({ onConfirm }: { onConfirm: (photo: CompressedPhoto) => void }) => (
@@ -1091,6 +1097,218 @@ describe('CreateEditionFlow', () => {
       // Wait a tick and verify createEan still called once.
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(catalogApi.createEan).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Offline enqueue (E2-S3)
+  // -------------------------------------------------------------------------
+
+  describe('offline enqueue', () => {
+    beforeEach(() => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+    })
+
+    it('queues a new brand on network error and advances to the flavour step', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_BRAND')
+      expect(call.name).toBe('New Brand')
+      expect(call.payload).toEqual({ localId: 'local-abc123', name: 'New Brand', source: 'OURS' })
+
+      // Flavour step shown with the brand name; no error.
+      expect(await screen.findByRole('heading', { name: 'Choose a flavour' })).toBeInTheDocument()
+      expect(screen.getByText('New Brand')).toBeInTheDocument()
+      expect(screen.queryByText(en.createEdition.brandsLoadFailed)).not.toBeInTheDocument()
+      // No extra brand lookup attempted offline.
+      expect(catalogApi.getBrand).not.toHaveBeenCalled()
+    })
+
+    it('queues a new flavour on network error after an offline brand', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      // Offline brand -> local-abc123.
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      // Offline flavour under the local brand id.
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(2)
+      })
+      const flavourCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[1][0]
+      expect(flavourCall.type).toBe('CREATE_FLAVOUR')
+      expect(flavourCall.name).toBe('Original')
+      expect(flavourCall.payload).toEqual({
+        localId: 'local-abc123',
+        brandId: 'local-abc123',
+        name: 'Original',
+        source: 'OURS',
+      })
+
+      // Edition step with the new-edition form shown.
+      expect(await screen.findByLabelText('Edition name')).toBeInTheDocument()
+    })
+
+    it('queues a new edition on network error and offers the outbox button', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
+      })
+      const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[2][0]
+      expect(editionCall.type).toBe('CREATE_EDITION')
+      expect(editionCall.name).toBe('My Edition')
+      expect(editionCall.payload).toEqual({
+        localId: 'local-abc123',
+        flavourId: 'local-abc123',
+        name: 'My Edition',
+        source: 'OURS',
+      })
+
+      // Saved-offline status and outbox button shown; no navigation to /editions.
+      expect(
+        await screen.findByText('Saved offline. It will sync when you are back online.'),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Waiting to sync' }))
+      expect(router.navigate).toHaveBeenCalledWith('/outbox')
+      expect(router.navigate).not.toHaveBeenCalledWith(expect.stringContaining('/editions/'))
+    })
+
+    it('shows saved-offline notice when edition is queued after reaching the edition step online', async () => {
+      // Reach the edition step with an existing brand/flavour (online), then lose network.
+      vi.mocked(catalogApi.listBrands).mockResolvedValue([
+        makeBrand({ id: 'b1', name: 'Red Bull' }),
+      ])
+      vi.mocked(catalogApi.getBrand).mockResolvedValue({
+        ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+      })
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+      fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add new edition' }))
+
+      fireEvent.change(await screen.findByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_EDITION')
+      expect(call.name).toBe('My Edition')
+      expect(call.payload).toEqual({
+        localId: 'local-abc123',
+        flavourId: 'f1',
+        name: 'My Edition',
+        source: 'OURS',
+      })
+
+      // Saved-offline notice shown once; no navigation to /editions.
+      const notices = screen.getAllByText(en.createEdition.savedOffline)
+      expect(notices).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'Waiting to sync' })).toBeInTheDocument()
+      expect(router.navigate).not.toHaveBeenCalledWith(expect.stringContaining('/editions/'))
+    })
+
+    it('queues the EAN attach on network error without a warning', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createEan).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow ean="4006381333931" />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+      // Brand, flavour and EAN all queued.
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
+      })
+      const eanCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[2][0]
+      expect(eanCall.type).toBe('ATTACH_EAN')
+      expect(eanCall.name).toBe('4006381333931')
+      expect(eanCall.payload).toEqual({
+        code: '4006381333931',
+        flavourId: 'local-abc123',
+        source: 'OURS',
+      })
+
+      // createEan attempted once; no warning error shown.
+      expect(catalogApi.createEan).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText(/Could not attach the barcode/)).not.toBeInTheDocument()
+    })
+
+    it('shows the form error and does not advance when enqueueing fails', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(outbox.enqueueOutboxMutation).mockRejectedValue(new Error('db write failed'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+
+      // Enqueue failed: brand form error shown, still on the brand step.
+      expect(await screen.findByText(en.createEdition.brandsLoadFailed)).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Choose a flavour' })).not.toBeInTheDocument()
     })
   })
 })

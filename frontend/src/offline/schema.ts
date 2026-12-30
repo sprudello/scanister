@@ -190,6 +190,11 @@ export type OutboxRecord = {
   name?: string
   scanTime?: string
   createdAt?: string
+  fullBlob?: Blob
+  previewBlob?: Blob
+  sequence?: number
+  attempts?: number
+  nextRetryAt?: string | null
 }
 
 /** The single `meta` record tracking sync state. */

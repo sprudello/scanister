@@ -5,7 +5,8 @@
  *   - App open (`start(userId)`)
  *   - Browser `online` event
  *   - Document `visibilitychange` → visible
- *   - Local mutation (`notifyMutation()`)
+ *   - Local mutation (`notifyMutation()`) or the `scanister:outbox-changed`
+ *     window event emitted when a mutation is enqueued
  *   - Manual pull (`syncNow()`)
  *
  * Deduplication: if a sync is already in flight and another trigger fires, the
@@ -19,6 +20,8 @@ import type { CatalogueMeta, SyncCatalogResponse } from './schema'
 import type { CatalogueStore } from './CatalogueStore'
 import { fetchSyncCatalog } from '../api/sync'
 import { getCatalogueStore } from './CatalogueStore'
+import { OUTBOX_CHANGED_EVENT, flushOutbox } from './Outbox'
+import type { FlushOptions, FlushSummary } from './Outbox'
 import { NetworkError } from '../lib/errors'
 
 // ---------------------------------------------------------------------------
@@ -36,6 +39,7 @@ export type SyncState = {
 export type SyncManagerDeps = {
   store?: CatalogueStore
   fetchCatalog?: (cursor?: string, signal?: AbortSignal) => Promise<SyncCatalogResponse>
+  flushOutbox?: (options?: FlushOptions) => Promise<FlushSummary>
   now?: () => Date
   windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
   documentTarget?: Pick<
@@ -74,6 +78,9 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
   const fetchCatalog =
     deps?.fetchCatalog ??
     ((cursor?: string, signal?: AbortSignal) => fetchSyncCatalog(cursor, signal))
+
+  const flushOutboxDep: (options?: FlushOptions) => Promise<FlushSummary> =
+    deps?.flushOutbox ?? ((options?: FlushOptions) => flushOutbox(options))
 
   const windowTarget: Pick<Window, 'addEventListener' | 'removeEventListener'> | null =
     deps?.windowTarget !== undefined
@@ -141,6 +148,11 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
     }
   }
 
+  /** A local mutation was enqueued: flush the outbox and pull resulting changes. */
+  function handleOutboxChanged(): void {
+    requestSync()
+  }
+
   // --- sync logic -------------------------------------------------------------
 
   async function runSync(gen: number): Promise<void> {
@@ -163,6 +175,24 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
       const meta: CatalogueMeta = await store.getMeta()
 
       if (gen !== generation) return
+
+      // The outbox belongs to the user recorded in meta. When it belongs to a
+      // DIFFERENT user (a user switch happened), do not flush it in this run:
+      // submitting another user's mutations under this session would leak their
+      // data. `applySyncResponse` below detects the user switch and clears the
+      // outbox, so nothing needs flushing after that either. When meta has no
+      // user yet (null) or matches this user, flush as usual.
+      const foreignOutbox = meta.userId !== null && meta.userId !== userId
+
+      if (!foreignOutbox) {
+        // Flush queued mutations first so the server records them; the delta sync
+        // below then pulls any changes those mutations caused. `flushOutbox`
+        // handles per-item submit errors internally and returns a summary; store
+        // errors propagate here and map to the error phase like sync errors.
+        await flushOutboxDep({ store, signal: controller.signal })
+
+        if (gen !== generation) return
+      }
 
       let cursor: string | undefined
       if (meta.userId === userId && meta.cursor !== null) {
@@ -264,6 +294,7 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
     // Attach listeners.
     if (windowTarget) {
       windowTarget.addEventListener('online', handleOnline)
+      windowTarget.addEventListener(OUTBOX_CHANGED_EVENT, handleOutboxChanged)
     }
     if (documentTarget) {
       documentTarget.addEventListener('visibilitychange', handleVisibilityChange)
@@ -296,6 +327,7 @@ export function createSyncManager(deps?: SyncManagerDeps): SyncManager {
     // Remove listeners.
     if (windowTarget) {
       windowTarget.removeEventListener('online', handleOnline)
+      windowTarget.removeEventListener(OUTBOX_CHANGED_EVENT, handleOutboxChanged)
     }
     if (documentTarget) {
       documentTarget.removeEventListener('visibilitychange', handleVisibilityChange)

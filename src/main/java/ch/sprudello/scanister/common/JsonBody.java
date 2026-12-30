@@ -12,18 +12,29 @@ public final class JsonBody {
   private static final ObjectConverter OBJECT_CONVERTER = new ObjectConverter();
   private static final int MAX_BODY_LENGTH = 100_000;
 
+  /**
+   * Larger cap for mutation sync bodies that embed base64 photos (full photo up to 300 KiB plus a
+   * preview: ~750k characters covers both with JSON overhead).
+   */
+  public static final int MAX_MUTATION_BODY_LENGTH = 750_000;
+
   private JsonBody() {}
 
   /**
    * Parses a raw JSON body string. Blank/null input yields an empty map; malformed, non-object, or
    * oversized JSON throws {@link ApiException} with status 400 and code {@code INVALID_REQUEST}.
    */
-  @SuppressWarnings("unchecked")
   public static Map<String, Object> parse(String raw) {
+    return parse(raw, MAX_BODY_LENGTH);
+  }
+
+  /** Same as {@link #parse(String)} but with an explicit maximum body length in characters. */
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> parse(String raw, int maxLength) {
     if (raw == null || raw.isBlank()) {
       return Map.of();
     }
-    if (raw.length() > MAX_BODY_LENGTH) {
+    if (raw.length() > maxLength) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body too large");
     }
     try (tools.jackson.core.JsonParser parser =

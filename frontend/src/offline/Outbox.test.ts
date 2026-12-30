@@ -1,0 +1,935 @@
+import 'fake-indexeddb/auto'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { openCatalogueStore } from './CatalogueStore'
+import type { CatalogueStore } from './CatalogueStore'
+import {
+  createClientMutationId,
+  blobToBase64,
+  backoffDelayMs,
+  enqueueOutboxMutation,
+  listOutboxItems,
+  retryOutboxItem,
+  flushOutbox,
+  removeOutboxItem,
+  OUTBOX_CHANGED_EVENT,
+} from './Outbox'
+import type { MutationRequest, MutationResponse } from '../api/sync'
+import { ApiError } from '../api/client'
+import { NetworkError } from '../lib/errors'
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+let dbCounter = 0
+function uniqueDbName(prefix: string): string {
+  dbCounter += 1
+  return `${prefix}-${Date.now()}-${dbCounter}`
+}
+
+async function deleteDatabase(name: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error ?? new Error('deleteDatabase failed'))
+    request.onblocked = () => reject(new Error('deleteDatabase blocked'))
+  })
+}
+
+/** Small test blob. */
+function testBlob(content: string): Blob {
+  return new Blob([content], { type: 'image/jpeg' })
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('Outbox', () => {
+  let store: CatalogueStore
+  let dbName: string
+
+  beforeEach(async () => {
+    dbName = uniqueDbName('outbox-test')
+    store = await openCatalogueStore({ name: dbName })
+  })
+
+  afterEach(async () => {
+    store.close()
+    await deleteDatabase(dbName)
+  })
+
+  describe('createClientMutationId', () => {
+    it('creates a unique ID', () => {
+      const id1 = createClientMutationId()
+      const id2 = createClientMutationId()
+      expect(id1).not.toBe(id2)
+      expect(typeof id1).toBe('string')
+      expect(id1.length).toBeGreaterThan(0)
+    })
+  })
+
+  describe('blobToBase64', () => {
+    it('converts a blob to base64', async () => {
+      const blob = testBlob('Hello, World!')
+      const base64 = await blobToBase64(blob)
+      expect(typeof base64).toBe('string')
+      expect(base64.length).toBeGreaterThan(0)
+    })
+
+    it('throws on unsupported blob', async () => {
+      const fakeBlob = {} as Blob
+      await expect(blobToBase64(fakeBlob)).rejects.toThrow('Unsupported blob encoding')
+    })
+  })
+
+  describe('backoffDelayMs', () => {
+    it('backoffDelayMs jitter bounds and 60s cap', () => {
+      // Jitter = floor(capped * 0.5 * random()).
+      const zeroRandom = () => 0
+      expect(backoffDelayMs(1, zeroRandom)).toBe(1000) // 1000 + 0
+      expect(backoffDelayMs(2, zeroRandom)).toBe(2000) // 2000 + 0
+      expect(backoffDelayMs(3, zeroRandom)).toBe(4000) // 4000 + 0
+
+      const oneRandom = () => 1
+      expect(backoffDelayMs(1, oneRandom)).toBe(1500) // 1000 + 500
+      expect(backoffDelayMs(2, oneRandom)).toBe(3000) // 2000 + 1000
+      expect(backoffDelayMs(3, oneRandom)).toBe(6000) // 4000 + 2000
+
+      // Cap at 60 seconds (attempt 10 with zero jitter).
+      expect(backoffDelayMs(10, zeroRandom)).toBe(60000)
+    })
+
+    it('handles attempt < 1', () => {
+      const random = () => 0
+      expect(backoffDelayMs(0, random)).toBe(1000)
+    })
+  })
+
+  describe('enqueueOutboxMutation', () => {
+    it('creates a pending record with sequence and blobs', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      const record = await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1' },
+          name: 'Test find',
+          scanTime: '2026-12-30T12:00:00Z',
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      expect(record.clientMutationId).toBeTruthy()
+      expect(record.type).toBe('CREATE_FIND')
+      expect(record.status).toBe('pending')
+      expect(record.sequence).toBe(1)
+      expect(record.attempts).toBe(0)
+      expect(record.nextRetryAt).toBeNull()
+      expect(record.fullBlob).toBeDefined()
+      expect(record.previewBlob).toBeDefined()
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(1)
+      expect(items[0].clientMutationId).toBe(record.clientMutationId)
+    })
+
+    it('assigns incrementing sequence numbers', async () => {
+      const r1 = await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+      const r2 = await enqueueOutboxMutation({ type: 'CREATE_FLAVOUR' }, store)
+      const r3 = await enqueueOutboxMutation({ type: 'CREATE_EDITION' }, store)
+
+      expect(r1.sequence).toBe(1)
+      expect(r2.sequence).toBe(2)
+      expect(r3.sequence).toBe(3)
+    })
+  })
+
+  describe('listOutboxItems', () => {
+    it('returns items sorted by sequence', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+      await enqueueOutboxMutation({ type: 'CREATE_FLAVOUR' }, store)
+      await enqueueOutboxMutation({ type: 'CREATE_EDITION' }, store)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(3)
+      expect(items[0].sequence).toBe(1)
+      expect(items[1].sequence).toBe(2)
+      expect(items[2].sequence).toBe(3)
+    })
+  })
+
+  describe('retryOutboxItem', () => {
+    it('resets a failed item to pending', async () => {
+      const record = await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+      await store.putOutboxItem({
+        ...record,
+        status: 'failed',
+        error: 'VALIDATION_ERROR',
+        attempts: 2,
+        nextRetryAt: null,
+      })
+
+      await retryOutboxItem(record.clientMutationId, store)
+
+      const items = await listOutboxItems(store)
+      const updated = items.find((i) => i.clientMutationId === record.clientMutationId)
+      expect(updated?.status).toBe('pending')
+      expect(updated?.error).toBeNull()
+      expect(updated?.attempts).toBe(0)
+      expect(updated?.nextRetryAt).toBeNull()
+    })
+  })
+
+  describe('flushOutbox', () => {
+    it('flushes a CREATE_FIND with blobs and deletes the item', async () => {
+      const fullBlob = testBlob('full image data')
+      const previewBlob = testBlob('preview image data')
+
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1' },
+          name: 'Test find',
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        expect(body.type).toBe('CREATE_FIND')
+        expect(body.photo).toBeDefined()
+        expect(body.photo?.fullBase64).toBeTruthy()
+        expect(body.photo?.previewBase64).toBeTruthy()
+
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'find-1', photoId: 'p1', editionId: 'e1' },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(1)
+      expect(summary.replayed).toBe(0)
+      expect(summary.pending).toBe(0)
+      expect(summary.failed).toBe(0)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
+
+    it('reconciles temp IDs after server ID arrives', async () => {
+      // Enqueue a chain: brand -> flavour -> edition.
+      await enqueueOutboxMutation(
+        { type: 'CREATE_BRAND', payload: { localId: 'local-b', name: 'B' } },
+        store,
+      )
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FLAVOUR', payload: { localId: 'local-f', brandId: 'local-b', name: 'F' } },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION',
+          payload: { localId: 'local-e', flavourId: 'local-f', name: 'E' },
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        // Simulate server assigning real IDs.
+        if (body.type === 'CREATE_BRAND') {
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'brand-server' },
+          }
+        }
+        if (body.type === 'CREATE_FLAVOUR') {
+          // The flavour payload should have been reconciled to use brand-server.
+          expect(body.payload.brandId).toBe('brand-server')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'flavour-server' },
+          }
+        }
+        if (body.type === 'CREATE_EDITION') {
+          // The edition payload should have been reconciled to use flavour-server.
+          expect(body.payload.flavourId).toBe('flavour-server')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'edition-server' },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(3)
+      expect(submitMock).toHaveBeenCalledTimes(3)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
+
+    it('counts replayed mutations', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        return {
+          status: 'replayed',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'brand-1' },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(0)
+      expect(summary.replayed).toBe(1)
+      expect(summary.pending).toBe(0)
+      expect(summary.failed).toBe(0)
+    })
+
+    it('marks CREATE_FIND as failed when blobs are missing', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_FIND', payload: { editionId: 'e1' } }, store)
+
+      const submitMock = vi.fn()
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.failed).toBe(1)
+      expect(submitMock).not.toHaveBeenCalled()
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('VALIDATION_ERROR')
+    })
+
+    it('retries on network error with exponential backoff', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          throw new NetworkError('offline')
+        }
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'find-1' },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+      expect(items[0].nextRetryAt).toBeTruthy()
+      // Blob retained for retry.
+      expect(items[0].fullBlob).toBeDefined()
+
+      // Flush again after nextRetryAt.
+      const later = now + 10000
+      const summary2 = await flushOutbox({ store, submit: submitMock, now: () => later })
+
+      expect(summary2.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+
+      const remaining = await listOutboxItems(store)
+      expect(remaining).toHaveLength(0)
+    })
+
+    it('retries on TypeError (fetch failure)', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          throw new TypeError('Failed to fetch')
+        }
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'find-1' },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+      expect(items[0].nextRetryAt).toBeTruthy()
+      expect(items[0].fullBlob).toBeDefined()
+
+      // Flush again after nextRetryAt.
+      const later = now + 10000
+      const summary2 = await flushOutbox({ store, submit: submitMock, now: () => later })
+
+      expect(summary2.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('retries on 500, 429, 408 ApiError', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          throw new ApiError(500, 'SERVER_ERROR', 'Internal server error')
+        }
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'find-1' },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+      expect(items[0].nextRetryAt).toBeTruthy()
+      expect(items[0].fullBlob).toBeDefined()
+
+      // Flush again after nextRetryAt.
+      const later = now + 10000
+      const summary2 = await flushOutbox({ store, submit: submitMock, now: () => later })
+
+      expect(summary2.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('marks failed on non-retryable error', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Bad request')
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.failed).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('VALIDATION_ERROR')
+      // Blob retained on failure.
+      expect(items[0].fullBlob).toBeDefined()
+    })
+
+    it('marks failed on 404 and 409 ApiError', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      const submitMock404 = vi.fn(async (): Promise<MutationResponse> => {
+        throw new ApiError(404, 'NOT_FOUND', 'Not found')
+      })
+
+      const summary404 = await flushOutbox({ store, submit: submitMock404 })
+      expect(summary404.failed).toBe(1)
+
+      let items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('NOT_FOUND')
+      expect(items[0].fullBlob).toBeDefined()
+
+      // Automatic flush skips failed items without submit.
+      const submitMock2 = vi.fn(async (): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: 'x',
+        type: 'CREATE_FIND',
+        result: { id: 'find-1' },
+      }))
+
+      const summarySkip = await flushOutbox({ store, submit: submitMock2 })
+      expect(summarySkip.failed).toBe(1)
+      expect(submitMock2).not.toHaveBeenCalled()
+
+      // retryOutboxItem resets to pending and force flush succeeds.
+      await retryOutboxItem(items[0].clientMutationId, store)
+
+      items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(items[0].error).toBeNull()
+      expect(items[0].attempts).toBe(0)
+
+      const submitMockRetry = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: body.clientMutationId,
+        type: body.type,
+        result: { id: 'find-1' },
+      }))
+
+      const summaryRetry = await flushOutbox({ store, submit: submitMockRetry, force: true })
+      expect(summaryRetry.applied).toBe(1)
+      expect(submitMockRetry).toHaveBeenCalledTimes(1)
+
+      const remaining = await listOutboxItems(store)
+      expect(remaining).toHaveLength(0)
+    })
+
+    it('skips items with future nextRetryAt unless forced', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      const now = Date.now()
+      const submitMock = vi.fn<
+        (body: MutationRequest, signal?: AbortSignal) => Promise<MutationResponse>
+      >(async () => {
+        throw new NetworkError('offline')
+      })
+
+      // First flush: sets nextRetryAt.
+      await flushOutbox({ store, submit: submitMock, now: () => now })
+      expect(submitMock).toHaveBeenCalledTimes(1)
+
+      // Second flush before nextRetryAt: skips.
+      const summary = await flushOutbox({ store, submit: submitMock, now: () => now + 100 })
+      expect(summary.pending).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(1) // No additional call.
+
+      // Third flush with force: retries.
+      submitMock.mockImplementation(async (body: MutationRequest): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: body.clientMutationId,
+        type: body.type,
+        result: { id: 'find-1' },
+      }))
+
+      const summary2 = await flushOutbox({ store, submit: submitMock, force: true })
+      expect(summary2.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves items pending on abort', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      const controller = new AbortController()
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => {
+        controller.abort()
+        throw new DOMException('Aborted', 'AbortError')
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock, signal: controller.signal })
+
+      expect(summary.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+    })
+
+    it('does not use setTimeout or setInterval during flush', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FIND', payload: { editionId: 'e1' }, fullBlob, previewBlob },
+        store,
+      )
+
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+
+      try {
+        const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => ({
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'find-1' },
+        }))
+
+        await flushOutbox({ store, submit: submitMock })
+
+        expect(setTimeoutSpy).not.toHaveBeenCalled()
+        expect(setIntervalSpy).not.toHaveBeenCalled()
+      } finally {
+        setTimeoutSpy.mockRestore()
+        setIntervalSpy.mockRestore()
+      }
+    })
+
+    // -------------------------------------------------------------------------
+    // Epoch / serialization review fixes (E2-S3)
+    // -------------------------------------------------------------------------
+
+    it('leaves item pending on 401 UNAUTHENTICATED without marking failed', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => {
+        throw new ApiError(401, 'UNAUTHENTICATED', 'Auth')
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      // Not failed; the item stays pending so a later session can retry.
+      expect(summary.failed).toBe(0)
+      expect(summary.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+    })
+
+    it('clearAll during in-flight flush: applied response does not re-add (IDB)', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1' },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+
+      let resolveSubmit!: (value: MutationResponse) => void
+      const submitMock = vi.fn(
+        () =>
+          new Promise<MutationResponse>((resolve) => {
+            resolveSubmit = resolve
+          }),
+      )
+
+      const flushPromise = flushOutbox({ store, submit: submitMock })
+
+      // Wait until the submit is actually in flight (bounded, no sleeps).
+      await vi.waitFor(() => {
+        expect(submitMock).toHaveBeenCalledTimes(1)
+      })
+
+      // Logout/clearAll while the submit is in flight.
+      await store.clearAll()
+
+      resolveSubmit({
+        status: 'applied',
+        clientMutationId: 'ignored',
+        type: 'CREATE_FIND',
+        result: { id: 'find-1' },
+      })
+
+      const summary = await flushPromise
+
+      // Outbox stays empty; the acked item is not re-added and no extra submit.
+      expect(await listOutboxItems(store)).toHaveLength(0)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+      expect(summary.pending).toBe(0)
+    })
+
+    it('clearAll during in-flight flush: network error does not re-add (IDB)', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1' },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+
+      let rejectSubmit!: (err: unknown) => void
+      const submitMock = vi.fn(
+        () =>
+          new Promise<MutationResponse>((_resolve, reject) => {
+            rejectSubmit = reject
+          }),
+      )
+
+      const flushPromise = flushOutbox({ store, submit: submitMock })
+
+      await vi.waitFor(() => {
+        expect(submitMock).toHaveBeenCalledTimes(1)
+      })
+
+      await store.clearAll()
+
+      rejectSubmit(new NetworkError('offline'))
+
+      await flushPromise
+
+      // The old-epoch put that would restore the item is ignored by the store.
+      expect(await listOutboxItems(store)).toHaveLength(0)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('clearAll during in-flight enqueue: epoch captured before list read (IDB)', async () => {
+      // Gate the listOutboxItems call so clearAll can run while the enqueue is
+      // between the read and the write. The enqueue captures the epoch BEFORE
+      // reading, so a clearAll that runs after the read still invalidates the
+      // write (the epoch has changed by the time putOutboxItem checks it).
+      const originalList = store.listOutboxItems.bind(store)
+      let resolveGate!: () => void
+      const gatePromise = new Promise<void>((resolve) => {
+        resolveGate = resolve
+      })
+
+      const listSpy = vi.spyOn(store, 'listOutboxItems').mockImplementationOnce(async () => {
+        const items = await originalList()
+        // Hold the read result so clearAll can run before the write.
+        await gatePromise
+        return items
+      })
+
+      const enqueuePromise = enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      // Wait until listOutboxItems is called (bounded, no sleeps).
+      await vi.waitFor(() => {
+        expect(listSpy).toHaveBeenCalledTimes(1)
+      })
+
+      // clearAll runs while the enqueue is between read and write.
+      await store.clearAll()
+
+      // Release the gate; the enqueue resumes with its stale epoch.
+      resolveGate()
+      await enqueuePromise
+
+      // The old-epoch put is ignored: outbox stays empty.
+      expect(await listOutboxItems(store)).toHaveLength(0)
+
+      listSpy.mockRestore()
+    })
+
+    it('clearAll during in-flight retry: epoch captured before list read (IDB)', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      // Gate the listOutboxItems call so clearAll can run while the retry is
+      // between the read and the write. The retry captures the epoch BEFORE
+      // reading, so a clearAll that runs after the read still invalidates the
+      // write (the epoch has changed by the time putOutboxItem checks it).
+      const originalList = store.listOutboxItems.bind(store)
+      let resolveGate!: () => void
+      const gatePromise = new Promise<void>((resolve) => {
+        resolveGate = resolve
+      })
+
+      const listSpy = vi.spyOn(store, 'listOutboxItems').mockImplementationOnce(async () => {
+        const items = await originalList()
+        // Hold the read result so clearAll can run before the write.
+        await gatePromise
+        return items
+      })
+
+      const retryPromise = retryOutboxItem('mut-1', store)
+
+      // Wait until listOutboxItems is called (bounded, no sleeps).
+      await vi.waitFor(() => {
+        expect(listSpy).toHaveBeenCalledTimes(1)
+      })
+
+      // clearAll runs while the retry is between read and write.
+      await store.clearAll()
+
+      // Release the gate; the retry resumes with its stale epoch.
+      resolveGate()
+      await retryPromise
+
+      // The old-epoch put is ignored: outbox stays empty.
+      expect(await listOutboxItems(store)).toHaveLength(0)
+
+      listSpy.mockRestore()
+    })
+
+    it('concurrent flushes on the same store submit each item once', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      let resolveSubmit!: (value: MutationResponse) => void
+      const submitMock = vi.fn(
+        () =>
+          new Promise<MutationResponse>((resolve) => {
+            resolveSubmit = resolve
+          }),
+      )
+
+      const first = flushOutbox({ store, submit: submitMock })
+
+      await vi.waitFor(() => {
+        expect(submitMock).toHaveBeenCalledTimes(1)
+      })
+
+      // Second flush queues behind the first (per-store serialization).
+      const second = flushOutbox({ store, submit: submitMock })
+
+      resolveSubmit({
+        status: 'applied',
+        clientMutationId: 'brand-1',
+        type: 'CREATE_BRAND',
+        result: { id: 'brand-server' },
+      })
+
+      await first
+      await second
+
+      // No double submit; the second flush sees an empty outbox.
+      expect(submitMock).toHaveBeenCalledTimes(1)
+      expect(await listOutboxItems(store)).toHaveLength(0)
+    })
+
+    it('concurrent enqueues produce distinct incrementing sequences', async () => {
+      const records = await Promise.all([
+        enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store),
+        enqueueOutboxMutation({ type: 'CREATE_FLAVOUR' }, store),
+        enqueueOutboxMutation({ type: 'CREATE_EDITION' }, store),
+        enqueueOutboxMutation({ type: 'ATTACH_EAN' }, store),
+      ])
+
+      const sequences = records.map((r) => r.sequence ?? -1).sort((a, b) => a - b)
+      expect(sequences).toEqual([1, 2, 3, 4])
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(4)
+    })
+
+    it('removeOutboxItem deletes the item and its blobs', async () => {
+      const record = await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1' },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+
+      await removeOutboxItem(record.clientMutationId, store)
+
+      expect(await listOutboxItems(store)).toHaveLength(0)
+    })
+
+    it('removeOutboxItem resolves for a missing id', async () => {
+      await expect(removeOutboxItem('does-not-exist', store)).resolves.toBeUndefined()
+      expect(await listOutboxItems(store)).toHaveLength(0)
+    })
+
+    it('deleting a failed item unblocks later items on the next flush', async () => {
+      const recordA = await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+      const recordB = await enqueueOutboxMutation({ type: 'CREATE_FLAVOUR' }, store)
+
+      // First flush: A fails with a non-retryable error and blocks B.
+      const failMock = vi.fn(async (): Promise<MutationResponse> => {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Bad request')
+      })
+      const summary1 = await flushOutbox({ store, submit: failMock })
+      expect(summary1.failed).toBe(1)
+
+      // Remove the failed item; B is now first in line.
+      await removeOutboxItem(recordA.clientMutationId, store)
+
+      const okMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => ({
+        status: 'applied',
+        clientMutationId: body.clientMutationId,
+        type: body.type,
+        result: { id: 'flavour-server' },
+      }))
+      const summary2 = await flushOutbox({ store, submit: okMock })
+
+      expect(summary2.applied).toBe(1)
+      expect(okMock).toHaveBeenCalledTimes(1)
+      expect(okMock.mock.calls[0][0].clientMutationId).toBe(recordB.clientMutationId)
+      expect(await listOutboxItems(store)).toHaveLength(0)
+    })
+  })
+
+  describe('OUTBOX_CHANGED_EVENT', () => {
+    it('is dispatched on window after an enqueue while online', async () => {
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('is not dispatched while the browser reports offline', async () => {
+      const onLineDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+        expect(listener).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+        if (onLineDescriptor) {
+          Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+        } else {
+          delete (navigator as { onLine?: boolean }).onLine
+        }
+      }
+    })
+  })
+})

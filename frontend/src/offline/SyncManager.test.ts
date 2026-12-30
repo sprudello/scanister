@@ -4,6 +4,8 @@ import 'fake-indexeddb/auto'
 import type { CatalogueMeta, SyncCatalogResponse } from './schema'
 import type { CatalogueStore } from './CatalogueStore'
 import { createSyncManager } from './SyncManager'
+import { OUTBOX_CHANGED_EVENT } from './Outbox'
+import type { FlushOptions, FlushSummary } from './Outbox'
 import { NetworkError } from '../lib/errors'
 
 // ---------------------------------------------------------------------------
@@ -31,7 +33,15 @@ function createMockStore(options?: { memoryOnly?: boolean }): CatalogueStore {
       meta.userId = 'test-user'
       return { ...meta }
     }),
+    // Outbox surface used by the real default flushOutbox (empty outbox path).
+    getDataEpoch: vi.fn(() => 0),
+    listOutboxItems: vi.fn(async () => []),
   } as unknown as CatalogueStore
+}
+
+/** A resolved empty flush summary for injected flushOutbox stubs. */
+function emptyFlushSummary(): FlushSummary {
+  return { applied: 0, replayed: 0, pending: 0, failed: 0 }
 }
 
 /** Create a full valid SyncCatalogResponse for testing. */
@@ -152,6 +162,358 @@ describe('SyncManager', () => {
     expect(state.phase).toBe('synced')
     expect(state.lastSyncedAt).toBe('2026-12-30T12:00:00Z')
     expect(state.memoryOnly).toBe(false)
+  })
+
+  it('flushOutbox runs before fetchCatalog on start', async () => {
+    const callOrder: string[] = []
+
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () => {
+      callOrder.push('flush')
+      return emptyFlushSummary()
+    })
+
+    const mockFetchWithTracking = vi.fn<
+      (cursor?: string, signal?: AbortSignal) => Promise<SyncCatalogResponse>
+    >(async () => {
+      callOrder.push('fetch')
+      return createMockResponse(100, false)
+    })
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchWithTracking,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    // Flush should have been called before fetch
+    expect(callOrder[0]).toBe('flush')
+    expect(callOrder[1]).toBe('fetch')
+    expect(mockFlushOutbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('user-switch flush guard: foreign outbox not flushed, snapshot still fetched and applied', async () => {
+    // Simulate a user switch: meta already has userId 'user-a' (the previous
+    // user), but the active session is 'user-b'. The outbox belongs to user-a
+    // and must NOT be flushed under user-b's session. However, the snapshot
+    // fetch should still run so applySyncResponse can clear the old data.
+    const meta: CatalogueMeta = {
+      key: 'sync',
+      cursor: 50,
+      serverTime: '2026-12-30T11:00:00Z',
+      lastSyncedAt: '2026-12-30T11:00:00Z',
+      userId: 'user-a', // Foreign user from previous session
+      schemaVersion: 1,
+    }
+
+    const mockStoreWithMeta = {
+      memoryOnly: false,
+      getMeta: vi.fn(async () => ({ ...meta })),
+      applySyncResponse: vi.fn(async (response: SyncCatalogResponse) => {
+        meta.cursor = response.cursor
+        meta.lastSyncedAt = response.serverTime
+        meta.userId = 'user-b' // Switch to new user
+        return { ...meta }
+      }),
+      getDataEpoch: vi.fn(() => 0),
+      listOutboxItems: vi.fn(async () => []),
+    } as unknown as CatalogueStore
+
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    // Fetch returns a response for user-b (the active session).
+    const mockFetchCatalog = vi.fn(async () => ({
+      ...createMockResponse(100, false),
+      currentUser: { id: 'user-b', role: 'MEMBER' },
+    }))
+
+    const manager = createSyncManager({
+      store: mockStoreWithMeta,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    // Start with user-b (the new session).
+    manager.start('user-b')
+
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    // The foreign outbox should NOT have been flushed.
+    expect(mockFlushOutbox).not.toHaveBeenCalled()
+
+    // But the snapshot fetch should still have run (no cursor reuse since
+    // meta.userId !== userId), and applySyncResponse should clear the old data.
+    expect(mockFetchCatalog).toHaveBeenCalledWith(undefined, expect.any(AbortSignal))
+    expect(mockStoreWithMeta.applySyncResponse).toHaveBeenCalled()
+  })
+
+  it('online event triggers flush and sync', async () => {
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+    // Simulate online event via the recorded listener map
+    mockFetchCatalog.mockResolvedValue(createMockResponse(150, false))
+    windowEvents.dispatch('online')
+
+    await vi.waitFor(() => {
+      expect(mockFetchCatalog).toHaveBeenCalledTimes(2)
+    })
+
+    // Flush should have been called again for the second sync
+    expect(mockFlushOutbox.mock.calls.length).toBe(flushCountBefore + 1)
+  })
+
+  it('visibilitychange visible triggers flush and sync', async () => {
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+    // Dispatch visibilitychange through the recorded listener map (visible -> sync)
+    mockFetchCatalog.mockResolvedValue(createMockResponse(300, false))
+    documentEvents.dispatch('visibilitychange')
+
+    await vi.waitFor(() => {
+      expect(mockFetchCatalog).toHaveBeenCalledTimes(2)
+    })
+
+    // Flush should have been called again for the second sync
+    expect(mockFlushOutbox.mock.calls.length).toBe(flushCountBefore + 1)
+  })
+
+  it('notifyMutation triggers flush and sync', async () => {
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+    mockFetchCatalog.mockResolvedValue(createMockResponse(200, false))
+    manager.notifyMutation()
+
+    await vi.waitFor(() => {
+      expect(mockFetchCatalog).toHaveBeenCalledTimes(2)
+    })
+
+    // Flush should have been called again for the second sync
+    expect(mockFlushOutbox.mock.calls.length).toBe(flushCountBefore + 1)
+  })
+
+  it('manual syncNow triggers flush and sync', async () => {
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+    mockFetchCatalog.mockResolvedValue(createMockResponse(250, false))
+    await manager.syncNow()
+
+    // Flush should have been called again for the second sync
+    expect(mockFlushOutbox.mock.calls.length).toBe(flushCountBefore + 1)
+    expect(mockFetchCatalog).toHaveBeenCalledTimes(2)
+  })
+
+  it('OUTBOX_CHANGED_EVENT triggers flush and sync', async () => {
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () =>
+      emptyFlushSummary(),
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    const flushCountBefore = mockFlushOutbox.mock.calls.length
+
+    // Dispatch the outbox-changed event through the recorded listener map
+    mockFetchCatalog.mockResolvedValue(createMockResponse(400, false))
+    windowEvents.dispatch(OUTBOX_CHANGED_EVENT)
+
+    await vi.waitFor(() => {
+      expect(mockFetchCatalog).toHaveBeenCalledTimes(2)
+    })
+
+    // Flush should have been called again for the second sync
+    expect(mockFlushOutbox.mock.calls.length).toBe(flushCountBefore + 1)
+  })
+
+  it('stop removes all listeners including outbox-changed', async () => {
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('synced')
+    })
+
+    // Stop should remove all listeners
+    manager.stop()
+
+    const fetchCountAfterStop = mockFetchCatalog.mock.calls.length
+
+    // Dispatch events after stop; they should not trigger sync
+    windowEvents.dispatch('online')
+    windowEvents.dispatch(OUTBOX_CHANGED_EVENT)
+    documentEvents.dispatch('visibilitychange')
+
+    // Let all pending microtasks settle
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve()
+    }
+
+    // No additional fetch should have been called
+    expect(mockFetchCatalog.mock.calls.length).toBe(fetchCountAfterStop)
+  })
+
+  it('abort during in-flight flush: phase reset by stop and stale response not applied', async () => {
+    let capturedSignal: AbortSignal | undefined
+    const deferred = createDeferred<FlushSummary>()
+
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(
+      async (options) => {
+        capturedSignal = options?.signal
+        return deferred.promise
+      },
+    )
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+
+    // Wait for flush to start
+    await vi.waitFor(() => {
+      expect(mockFlushOutbox).toHaveBeenCalledTimes(1)
+    })
+
+    // Stop the manager (should abort the controller)
+    manager.stop()
+
+    // The signal should have been aborted
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // Resolve the in-flight flush after stop
+    deferred.resolve(emptyFlushSummary())
+
+    // Let all pending microtasks settle; no timers are involved.
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve()
+    }
+
+    // Store should NOT have applied the response (generation check failed)
+    expect(mockStore.applySyncResponse).not.toHaveBeenCalled()
+    // Phase should be idle after stop
+    expect(manager.getState().phase).toBe('idle')
+  })
+
+  it('flush rejected store error maps to error phase', async () => {
+    const mockFlushOutbox = vi.fn<(options?: FlushOptions) => Promise<FlushSummary>>(async () => {
+      throw new Error('Store write failed')
+    })
+
+    const manager = createSyncManager({
+      store: mockStore,
+      fetchCatalog: mockFetchCatalog,
+      flushOutbox: mockFlushOutbox,
+      windowTarget,
+      documentTarget,
+    })
+
+    manager.start('test-user')
+
+    await vi.waitFor(() => {
+      expect(manager.getState().phase).toBe('error')
+    })
+
+    // Fetch should NOT have been called (flush failed before pagination)
+    expect(mockFetchCatalog).not.toHaveBeenCalled()
   })
 
   it('subsequent sync uses stored cursor', async () => {

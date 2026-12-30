@@ -6,8 +6,8 @@
  * - `applySyncResponse` validates the response shape and applies a full reset
  *   or delta atomically in one readwrite transaction; any failure leaves the
  *   previous data and cursor untouched. Writes are serialized through an
- *   internal queue, so `applySyncResponse` and `clearAll` run one after another
- *   in call order.
+ *   internal queue, so `applySyncResponse`, `clearAll` and outbox writes run
+ *   one after another in call order.
  * - When the stored meta belongs to a different user than the response's
  *   `currentUser`, the apply behaves like a full reset INCLUDING the outbox:
  *   the previous user's catalogue, personal state and pending mutations never
@@ -72,6 +72,37 @@ function defaultMeta(): CatalogueMeta {
 
 /** Maximum merge-chain hops followed by `resolveCanonicalEditionId`. */
 const MAX_MERGE_HOPS = 50
+
+/** localStorage key prefix for the persisted data epoch of an IDB-backed store. */
+const EPOCH_STORAGE_PREFIX = 'scanister.dataEpoch:'
+
+/**
+ * Read the persisted data epoch for a database name from localStorage. Returns
+ * null when unavailable (no localStorage, privacy mode, corrupt value) so the
+ * in-memory fallback keeps working.
+ */
+function readPersistedEpoch(storageKey: string): number | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(storageKey)
+    if (raw === null) return null
+    const parsed = Number(raw)
+    if (!Number.isInteger(parsed) || parsed < 0) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+/** Persist the data epoch for a database name; failures are ignored. */
+function writePersistedEpoch(storageKey: string, value: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(storageKey, String(value))
+  } catch {
+    // localStorage unavailable or full: the in-memory epoch still guards writes.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -453,6 +484,107 @@ function isPendingRecord(record: OutboxRecord): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Outbox Blob serialization (E2-S3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Marker for a Blob serialized into structured-clone-safe form before writing
+ * to IndexedDB. Some IDB implementations (fake-indexeddb, older Safari) turn a
+ * Blob into a plain object without `arrayBuffer()`, so photos are stored as
+ * `{ __scanisterBlob: true, type, data }` and rehydrated on read.
+ */
+type SerializedBlob = {
+  __scanisterBlob: true
+  type: string
+  data: ArrayBuffer | ArrayBufferView
+}
+
+/**
+ * Return `value` when it is an ArrayBuffer or typed-array view, else null.
+ * Cross-realm safe: under vitest/jsdom, ArrayBuffers created by fake-indexeddb's
+ * structuredClone can fail `instanceof ArrayBuffer`, so the check uses
+ * `ArrayBuffer.isView` and `Object.prototype.toString` instead.
+ */
+function asBlobBytes(value: unknown): ArrayBuffer | ArrayBufferView | null {
+  if (ArrayBuffer.isView(value)) return value
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    Object.prototype.toString.call(value) === '[object ArrayBuffer]'
+  ) {
+    return value as ArrayBuffer
+  }
+  return null
+}
+
+/** True when the value is a Blob serialized by {@link serializeOutboxRecord}. */
+function isSerializedBlob(value: unknown): value is SerializedBlob {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<string, unknown>).__scanisterBlob === true &&
+    typeof (value as Record<string, unknown>).type === 'string' &&
+    asBlobBytes((value as Record<string, unknown>).data) !== null
+  )
+}
+
+/** Serialize one Blob field; non-Blob values pass through unchanged. */
+async function serializeBlobField(value: unknown): Promise<unknown> {
+  // Duck-typed Blob detection (cross-realm safe: `instanceof Blob` can fail for
+  // Blobs created in another realm, e.g. fake-indexeddb's structuredClone).
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { arrayBuffer?: unknown }).arrayBuffer === 'function' &&
+    typeof (value as { type?: unknown }).type === 'string'
+  ) {
+    const data = await (value as Blob).arrayBuffer()
+    const serialized: SerializedBlob = { __scanisterBlob: true, type: (value as Blob).type, data }
+    return serialized
+  }
+  // Defensive: a plain object already in serialized form round-trips as-is.
+  if (isSerializedBlob(value)) return value
+  return value
+}
+
+/** Rehydrate one Blob field; anything not in serialized form passes through. */
+function rehydrateBlobField(value: unknown): unknown {
+  if (isSerializedBlob(value)) {
+    const bytes = asBlobBytes(value.data)
+    return new Blob([bytes as unknown as BlobPart], { type: value.type })
+  }
+  return value
+}
+
+/**
+ * Convert an outbox record's `fullBlob`/`previewBlob` into a form safe for
+ * structured clone before writing to IndexedDB. Awaiting the blob data happens
+ * here, outside any transaction.
+ */
+async function serializeOutboxRecord(record: OutboxRecord): Promise<OutboxRecord> {
+  const serialized: OutboxRecord = { ...record }
+  if (record.fullBlob !== undefined) {
+    serialized.fullBlob = (await serializeBlobField(record.fullBlob)) as Blob
+  }
+  if (record.previewBlob !== undefined) {
+    serialized.previewBlob = (await serializeBlobField(record.previewBlob)) as Blob
+  }
+  return serialized
+}
+
+/** Rehydrate an outbox record read from IndexedDB, restoring real Blobs. */
+function rehydrateOutboxRecord(record: OutboxRecord): OutboxRecord {
+  const restored: OutboxRecord = { ...record }
+  if (record.fullBlob !== undefined) {
+    restored.fullBlob = rehydrateBlobField(record.fullBlob) as Blob
+  }
+  if (record.previewBlob !== undefined) {
+    restored.previewBlob = rehydrateBlobField(record.previewBlob) as Blob
+  }
+  return restored
+}
+
+// ---------------------------------------------------------------------------
 // CatalogueStore
 // ---------------------------------------------------------------------------
 
@@ -480,6 +612,22 @@ export class CatalogueStore {
   private memOutbox = new Map<string, OutboxRecord>()
 
   /**
+   * Monotonic epoch guarding outbox writes. Bumped by `clearAll` and by a
+   * user-switch apply (which clears the outbox); callers that captured an
+   * epoch before starting work pass it as `expectedEpoch` so their write is
+   * silently skipped once a logout/clear/user-switch invalidated them.
+   *
+   * For IDB-backed stores the epoch is ALSO persisted in localStorage under
+   * `epochStorageKey`, so a `clearAll` (or user switch) in one tab invalidates
+   * stale writes captured by another tab's store instance. Memory-only stores
+   * keep it purely in-memory (not shared across tabs anyway).
+   */
+  private dataEpoch = 0
+
+  /** localStorage key persisting the epoch; null for memory-only stores. */
+  private readonly epochStorageKey: string | null
+
+  /**
    * Serializes write operations (`applySyncResponse`, `clearAll`) so they run
    * one after another in call order; a logout `clearAll` queued behind an
    * in-flight apply therefore wins. Rejections reach the caller but never break
@@ -487,13 +635,44 @@ export class CatalogueStore {
    */
   private writeQueue: Promise<void> = Promise.resolve()
 
-  constructor(memoryOnly: boolean) {
+  constructor(memoryOnly: boolean, epochStorageKey?: string | null) {
     this.memoryOnly = memoryOnly
+    this.epochStorageKey = memoryOnly ? null : (epochStorageKey ?? null)
   }
 
   /** Attach an open IDBDatabase (called internally by `openCatalogueStore`). */
   setDb(db: IDBDatabase): void {
     this.db = db
+  }
+
+  /**
+   * Current data epoch, read fresh on every call so bumps made through another
+   * store instance on the same database (e.g. another tab's `clearAll`) are
+   * seen immediately. Memory-only stores return the in-memory value.
+   */
+  getDataEpoch(): number {
+    if (this.memoryOnly || this.epochStorageKey === null) return this.dataEpoch
+
+    const persisted = readPersistedEpoch(this.epochStorageKey)
+    if (persisted !== null && persisted > this.dataEpoch) {
+      // Adopt another instance's bump so later bumps build on it.
+      this.dataEpoch = persisted
+    }
+    return this.dataEpoch
+  }
+
+  /**
+   * Bump the epoch by one and persist it (IDB-backed stores). Returns the new
+   * value. Called inside queued write ops so any writer that captured an
+   * earlier epoch is invalidated once the bump lands.
+   */
+  private bumpEpoch(): number {
+    const next = this.getDataEpoch() + 1
+    this.dataEpoch = next
+    if (this.epochStorageKey !== null) {
+      writePersistedEpoch(this.epochStorageKey, next)
+    }
+    return next
   }
 
   // -------------------------------------------------------------------------
@@ -598,6 +777,13 @@ export class CatalogueStore {
         ? existingMeta.userId !== response.currentUser.id
         : false
     const fullReset = response.fullReset || userSwitch
+
+    // A user switch clears the outbox, so bump the epoch in this queued op to
+    // invalidate any flush that captured an earlier one. Same-user resets keep
+    // the outbox and must NOT bump it.
+    if (userSwitch) {
+      this.bumpEpoch()
+    }
 
     // Single readwrite transaction: all clears/puts/meta in one atomic unit. On
     // a user switch the outbox is cleared too; on a same-user full reset it is
@@ -776,8 +962,12 @@ export class CatalogueStore {
     }
 
     // A user switch clears the previous user's pending mutations; a same-user
-    // full reset preserves them.
+    // full reset preserves them. The epoch bump invalidates any flush that
+    // captured an earlier one (same queued op, both paths).
     const nextOutbox = userSwitch ? new Map<string, OutboxRecord>() : new Map(this.memOutbox)
+    if (userSwitch) {
+      this.bumpEpoch()
+    }
 
     const meta: CatalogueMeta = {
       key: 'sync',
@@ -808,13 +998,17 @@ export class CatalogueStore {
   /**
    * Atomically clear every store (catalogue, personal state, meta and outbox).
    * Used on logout or a 401 so no data of the previous session survives. Runs
-   * through the serialized write queue like `applySyncResponse`.
+   * through the serialized write queue like `applySyncResponse` and bumps the
+   * data epoch in the same queued op so stale outbox writes are ignored.
    */
   async clearAll(): Promise<void> {
     return this.enqueueWrite(() => this.doClearAll())
   }
 
   private async doClearAll(): Promise<void> {
+    // Bump BEFORE clearing so any queued put/delete that captured an earlier
+    // epoch is skipped once this op runs.
+    this.bumpEpoch()
     if (this.memoryOnly) {
       this.clearMemory()
       return
@@ -1521,31 +1715,57 @@ export class CatalogueStore {
     const tx = db.transaction('outbox', 'readonly')
     const records = await getAll<OutboxRecord>(tx, 'outbox')
     await txDone(tx)
-    return records.map((record) => ({ ...record }))
+    return records.map((record) => rehydrateOutboxRecord(record))
   }
 
-  async putOutboxItem(record: OutboxRecord): Promise<void> {
-    if (this.memoryOnly) {
-      this.memOutbox.set(record.clientMutationId, { ...record })
-      return
-    }
+  /**
+   * Write one outbox record through the serialized write queue. When
+   * `expectedEpoch` is given and no longer matches the current data epoch (a
+   * logout/clearAll/user-switch happened), the write is silently skipped so a
+   * stale flush cannot resurrect cleared items. Blob serialization happens
+   * inside the queued op but before opening the IDB transaction, keeping queue
+   * order while still awaiting blob data outside any transaction.
+   */
+  async putOutboxItem(record: OutboxRecord, expectedEpoch?: number): Promise<void> {
+    return this.enqueueWrite(async () => {
+      if (expectedEpoch !== undefined && expectedEpoch !== this.getDataEpoch()) return
 
-    const db = this.requireDb()
-    const tx = db.transaction('outbox', 'readwrite')
-    tx.objectStore('outbox').put(record)
-    await txDone(tx)
+      if (this.memoryOnly) {
+        this.memOutbox.set(record.clientMutationId, { ...record })
+        return
+      }
+
+      // Serialize any Blobs BEFORE opening the transaction: structured clone in
+      // some IndexedDB implementations turns a Blob into a plain object without
+      // `arrayBuffer()`, so photos must be stored as ArrayBuffer-backed data.
+      const stored = await serializeOutboxRecord(record)
+
+      const db = this.requireDb()
+      const tx = db.transaction('outbox', 'readwrite')
+      tx.objectStore('outbox').put(stored)
+      await txDone(tx)
+    })
   }
 
-  async deleteOutboxItem(clientMutationId: string): Promise<void> {
-    if (this.memoryOnly) {
-      this.memOutbox.delete(clientMutationId)
-      return
-    }
+  /**
+   * Delete one outbox record through the serialized write queue, with the same
+   * epoch guard as {@link CatalogueStore.putOutboxItem}. Deleting a missing id
+   * is a no-op.
+   */
+  async deleteOutboxItem(clientMutationId: string, expectedEpoch?: number): Promise<void> {
+    return this.enqueueWrite(async () => {
+      if (expectedEpoch !== undefined && expectedEpoch !== this.getDataEpoch()) return
 
-    const db = this.requireDb()
-    const tx = db.transaction('outbox', 'readwrite')
-    tx.objectStore('outbox').delete(clientMutationId)
-    await txDone(tx)
+      if (this.memoryOnly) {
+        this.memOutbox.delete(clientMutationId)
+        return
+      }
+
+      const db = this.requireDb()
+      const tx = db.transaction('outbox', 'readwrite')
+      tx.objectStore('outbox').delete(clientMutationId)
+      await txDone(tx)
+    })
   }
 }
 
@@ -1640,7 +1860,7 @@ export async function openCatalogueStore(options?: CatalogueStoreOptions): Promi
     return new CatalogueStore(true)
   }
 
-  const store = new CatalogueStore(false)
+  const store = new CatalogueStore(false, `${EPOCH_STORAGE_PREFIX}${name}`)
   store.setDb(db)
   return store
 }

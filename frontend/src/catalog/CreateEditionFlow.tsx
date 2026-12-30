@@ -37,6 +37,8 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
+import { enqueueOutboxMutation, createClientMutationId } from '../offline/Outbox'
+import { isNetworkError } from '../lib/errors'
 import { en } from '../i18n/en'
 import { normalizeName } from '../lib/normalizeName'
 import EditionList from './EditionList'
@@ -188,6 +190,21 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         await createEan({ code: ean, flavourId, source: effectiveSource })
         setWarning(null)
       } catch (err: unknown) {
+        // Network unavailable: queue the EAN attach so it syncs later. Keep the
+        // eanAttachedFor entry so it is not queued twice for this flavour.
+        if (isNetworkError(err)) {
+          try {
+            await enqueueOutboxMutation({
+              type: 'ATTACH_EAN',
+              payload: { code: ean, ...(flavourId ? { flavourId } : {}), source: effectiveSource },
+              name: ean,
+            })
+            setWarning(null)
+            return
+          } catch {
+            // Enqueue failed: fall through to the normal warning below.
+          }
+        }
         // Remove from set so a later retry for the same flavour is allowed.
         eanAttachedFor.delete(flavourId)
         setWarning(
@@ -243,6 +260,27 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           handleSelectExistingBrand(match)
           setNotice(en.createEdition.duplicateBrandFallback)
           return
+        }
+      }
+      // Network unavailable: queue the brand with a local id and advance to the
+      // flavour step. The outbox reconciliation rewrites the local id when the
+      // server result arrives. No API brand lookup is attempted offline.
+      if (isNetworkError(err)) {
+        try {
+          const localId = `local-${createClientMutationId()}`
+          await enqueueOutboxMutation({
+            type: 'CREATE_BRAND',
+            payload: { localId, name, source: effectiveSource },
+            name,
+          })
+          setBrandSelection({ kind: 'new', id: localId, name })
+          setTargetBrandName(name)
+          setBrandDetail(null)
+          setStep('flavour')
+          setNotice(en.createEdition.savedOffline)
+          return
+        } catch {
+          // Enqueue failed: fall through to the normal error below.
         }
       }
       setBrandFormError(errorMessageFor(err, en.createEdition.brandsLoadFailed))
@@ -316,6 +354,39 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         setBrandFormError(en.createEdition.duplicateBrandFallback)
         setStep('brand')
         reloadBrands()
+      } else if (isNetworkError(err)) {
+        // Network unavailable: queue the flavour with a local id under the
+        // selected brand (which may itself be a local id). The outbox
+        // reconciliation rewrites the local brandId when the brand result arrives.
+        try {
+          const localId = `local-${createClientMutationId()}`
+          await enqueueOutboxMutation({
+            type: 'CREATE_FLAVOUR',
+            payload: { localId, brandId: brandSelection.id, name, source: effectiveSource },
+            name,
+          })
+          // Clear stale editions state before entering the edition step.
+          setFlavourDetail(null)
+          setEditionsError(null)
+          setEditionsLoading(false)
+          editionsGuard.invalidate()
+          // Reset edition form state for the new flavour.
+          setEditionNameInput('')
+          setPhoto(null)
+          setEditionFormError(null)
+          setCreatedEditionId(null)
+          setTargetFlavourId(localId)
+          setTargetFlavourName(name)
+          setShowNewEditionForm(true)
+          setStep('edition')
+          setNotice(en.createEdition.savedOffline)
+          // Attach the scanned EAN to the new flavour (non-blocking; queues offline).
+          void attachEan(localId)
+          return
+        } catch {
+          // Enqueue failed: fall through to the normal error below.
+        }
+        setFlavourFormError(errorMessageFor(err, en.createEdition.flavoursLoadFailed))
       } else {
         setFlavourFormError(errorMessageFor(err, en.createEdition.flavoursLoadFailed))
       }
@@ -387,6 +458,29 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         // Exact duplicate: redirect to the existing edition instead.
         navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
         return
+      }
+      // Network unavailable: queue the edition with a local id. Do not attempt a
+      // photo upload offline (the outbox has no standalone photo type); if a photo
+      // was provided, surface the non-blocking photo warning alongside the queued
+      // status. Navigating to /editions/local-... would fail offline, so the saved
+      // status offers a button to the outbox instead.
+      if (isNetworkError(err)) {
+        try {
+          const localId = `local-${createClientMutationId()}`
+          await enqueueOutboxMutation({
+            type: 'CREATE_EDITION',
+            payload: { localId, flavourId: targetFlavourId, name, source: effectiveSource },
+            name,
+          })
+          setCreatedEditionId(localId)
+          setNotice(en.createEdition.savedOffline)
+          if (photo) {
+            setWarning(en.createEdition.photoUploadWarning)
+          }
+          return
+        } catch {
+          // Enqueue failed: fall through to the normal error below.
+        }
       }
       setEditionFormError(errorMessageFor(err, en.createEdition.editionsLoadFailed))
     } finally {
@@ -664,11 +758,18 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           <p role="status" className="m-0 rounded-lg bg-card p-3 text-sm text-accent">
             {warning}
           </p>
-          {createdEditionId && (
+          {createdEditionId && !createdEditionId.startsWith('local-') && (
             <Button onClick={() => navigate(`/editions/${encodeURIComponent(createdEditionId)}`)}>
               {en.createEdition.continueToEdition}
             </Button>
           )}
+        </div>
+      )}
+
+      {/* Offline-queued edition: show the saved status and a button to the outbox. */}
+      {createdEditionId && createdEditionId.startsWith('local-') && (
+        <div className="flex flex-col gap-2">
+          <Button onClick={() => navigate('/outbox')}>{en.outbox.title}</Button>
         </div>
       )}
 

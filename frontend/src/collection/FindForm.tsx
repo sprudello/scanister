@@ -9,14 +9,19 @@ import type { CompressedPhoto } from '../photos/compressImage'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
+import { enqueueOutboxMutation } from '../offline/Outbox'
+import { navigate } from '../app/router'
 import { en } from '../i18n/en'
 import { COUNTRIES, countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
+import { isNetworkError } from '../lib/errors'
 
 type Props = {
   editionId: string
   onCreated: (find: FindDto) => void
   onCancel: () => void
+  /** Optional edition name for the queued outbox entry label. */
+  editionName?: string
 }
 
 /** Map known find/photo error codes to friendly messages. */
@@ -43,13 +48,15 @@ function errorMessageFor(error: unknown): string {
  * Step 1: capture photo with CapturePhoto component.
  * Step 2: optional place text + country select, then upload and create find.
  */
-export default function FindForm({ editionId, onCreated, onCancel }: Props) {
+export default function FindForm({ editionId, onCreated, onCancel, editionName }: Props) {
   const [photo, setPhoto] = useState<CompressedPhoto | null>(null)
   const [placeText, setPlaceText] = useState('')
   const [countryCode, setCountryCode] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  // True once the find was queued in the outbox because the network was down.
+  const [queued, setQueued] = useState(false)
   // Holds the id of the photo already uploaded for the current photo selection.
   // Cleared when the user retakes or selects a new photo so the next submit uploads again.
   const [uploadedPhotoId, setUploadedPhotoId] = useState<string | null>(null)
@@ -100,35 +107,96 @@ export default function FindForm({ editionId, onCreated, onCancel }: Props) {
     setSaving(true)
     setError(null)
 
+    // Build the outbox payload once; shared by both offline enqueue paths.
+    const trimmedPlace = placeText.trim()
+    const outboxPayload: Record<string, unknown> = {
+      editionId,
+      clientFoundAt: scanTime,
+      ...(trimmedPlace ? { placeText: trimmedPlace } : {}),
+      ...(countryCode ? { placeCountry: countryCode } : {}),
+    }
+
+    /** Queue the find in the outbox so it syncs when back online. */
+    const enqueueFind = async (): Promise<void> => {
+      await enqueueOutboxMutation({
+        type: 'CREATE_FIND',
+        payload: outboxPayload,
+        name: editionName?.trim() || en.outbox.types.CREATE_FIND,
+        scanTime,
+        fullBlob: photo.full,
+        previewBlob: photo.preview,
+      })
+      setQueued(true)
+    }
+
     try {
       // Upload the photo first, unless we already uploaded it for this selection.
       let photoId = uploadedPhotoId
       if (!photoId) {
-        const uploadedPhoto = await uploadPhoto({
-          editionId,
-          file: photo.full,
-          preview: photo.preview,
-        })
-        photoId = uploadedPhoto.id
-        setUploadedPhotoId(photoId)
+        try {
+          const uploadedPhoto = await uploadPhoto({
+            editionId,
+            file: photo.full,
+            preview: photo.preview,
+          })
+          photoId = uploadedPhoto.id
+          setUploadedPhotoId(photoId)
+        } catch (err: unknown) {
+          // Network unavailable: queue the find (the server mutation creates its
+          // own photo atomically). Non-network errors keep the normal path.
+          if (isNetworkError(err)) {
+            await enqueueFind()
+            return
+          }
+          throw err
+        }
       }
 
       // Create the find with optional place and country.
-      const trimmedPlace = placeText.trim()
-      const find = await createFind({
-        editionId,
-        photoId,
-        clientFoundAt: scanTime,
-        placeText: trimmedPlace || undefined,
-        placeCountry: countryCode || undefined,
-      })
+      try {
+        const find = await createFind({
+          editionId,
+          photoId,
+          clientFoundAt: scanTime,
+          placeText: trimmedPlace || undefined,
+          placeCountry: countryCode || undefined,
+        })
 
-      onCreated(find)
+        onCreated(find)
+      } catch (err: unknown) {
+        // Network unavailable after a successful upload: queue the find. The
+        // server mutation creates its own photo; the earlier uploaded photo row
+        // may remain, which is acceptable.
+        if (isNetworkError(err)) {
+          await enqueueFind()
+          return
+        }
+        throw err
+      }
     } catch (err: unknown) {
+      // Enqueue failure or a non-network error: show a friendly message rather
+      // than pretending the find was saved.
       setError(errorMessageFor(err))
     } finally {
       setSaving(false)
     }
+  }
+
+  // Queued offline: show a success status instead of the form.
+  if (queued) {
+    return (
+      <Card className="flex flex-col gap-3">
+        <p role="status" className="m-0 text-sm text-text-muted">
+          {en.findForm.savedOffline}
+        </p>
+        <Button type="button" onClick={() => navigate('/outbox')}>
+          {en.outbox.title}
+        </Button>
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          {en.findForm.close}
+        </Button>
+      </Card>
+    )
   }
 
   // Step 1: capture photo.

@@ -2,10 +2,12 @@
  * Sync API client (E2-S2): fetches the catalogue snapshot/delta from
  * `GET /api/sync/catalog`. A blank/absent cursor requests a full snapshot;
  * a numeric cursor returns only changes recorded after it.
+ *
+ * E2-S3 adds `POST /api/sync/mutations` for idempotent outbox flush.
  */
 
 import { apiFetch } from './client'
-import type { SyncCatalogResponse } from '../offline/schema'
+import type { PendingMutationType, SyncCatalogResponse } from '../offline/schema'
 
 /**
  * Fetch the catalogue sync response. When `cursor` is a non-empty number or
@@ -26,4 +28,35 @@ export function fetchSyncCatalog(
   }
 
   return apiFetch<SyncCatalogResponse>(path, { signal })
+}
+
+// ---------------------------------------------------------------------------
+// Outbox mutation submission (E2-S3)
+// ---------------------------------------------------------------------------
+
+/** Request body for `POST /api/sync/mutations`. */
+export type MutationRequest = {
+  clientMutationId: string
+  type: PendingMutationType
+  payload: Record<string, unknown>
+  photo?: { fullBase64: string; previewBase64: string }
+}
+
+/** Response from `POST /api/sync/mutations`. */
+export type MutationResponse = {
+  status: 'applied' | 'replayed'
+  clientMutationId: string
+  type: string
+  result: Record<string, unknown>
+}
+
+/**
+ * Submit one queued mutation to the server. The request is idempotent: replaying
+ * the same `clientMutationId` returns the original result with `status: 'replayed'`.
+ */
+export function submitSyncMutation(
+  body: MutationRequest,
+  signal?: AbortSignal,
+): Promise<MutationResponse> {
+  return apiFetch<MutationResponse>('/api/sync/mutations', { method: 'POST', body, signal })
 }

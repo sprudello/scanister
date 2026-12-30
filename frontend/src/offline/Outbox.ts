@@ -1,0 +1,492 @@
+/**
+ * Client outbox (E2-S3): queue mutations offline, flush them idempotently when
+ * online. Each mutation carries a `clientMutationId` so the server can replay
+ * without duplicates. Failed items retry with exponential backoff; validation
+ * errors mark items failed until manual retry.
+ */
+
+import type { CatalogueStore } from './CatalogueStore'
+import { getCatalogueStore } from './CatalogueStore'
+import type { MutationRequest, MutationResponse } from '../api/sync'
+import { submitSyncMutation } from '../api/sync'
+import { ApiError } from '../api/client'
+import { isNetworkError } from '../lib/errors'
+import type { OutboxRecord, PendingMutationType } from './schema'
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+export type OutboxInput = {
+  type: PendingMutationType
+  payload?: Record<string, unknown>
+  fullBlob?: Blob
+  previewBlob?: Blob
+  name?: string
+  scanTime?: string
+  createdAt?: string
+}
+
+export type FlushSummary = {
+  applied: number
+  replayed: number
+  pending: number
+  failed: number
+}
+
+export type FlushOptions = {
+  store?: CatalogueStore
+  submit?: (body: MutationRequest, signal?: AbortSignal) => Promise<MutationResponse>
+  now?: () => number
+  random?: () => number
+  force?: boolean
+  signal?: AbortSignal
+}
+
+/** Event dispatched on `window` whenever an outbox item is written or removed. */
+export const OUTBOX_CHANGED_EVENT = 'scanister:outbox-changed'
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Resolve the catalogue store lazily; injected store wins. */
+async function resolveStore(store?: CatalogueStore): Promise<CatalogueStore> {
+  return store ?? (await getCatalogueStore())
+}
+
+/** Create a unique client mutation ID (UUID when available, else random hex). */
+export function createClientMutationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  // Fallback: random hex string (no insecure secret use; just uniqueness).
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Convert a Blob to base64 using chunked String.fromCharCode + btoa. */
+export async function blobToBase64(blob: Blob): Promise<string> {
+  if (typeof blob.arrayBuffer !== 'function') {
+    throw new Error('Unsupported blob encoding')
+  }
+  const buffer = await blob.arrayBuffer()
+  const bytes = new Uint8Array(buffer)
+
+  // Chunk to avoid stack overflow on large arrays.
+  const CHUNK_SIZE = 0x8000 // 32 KiB
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const chunk = bytes.subarray(i, i + CHUNK_SIZE)
+    binary += String.fromCharCode(...chunk)
+  }
+
+  if (typeof btoa !== 'function') {
+    throw new Error('Unsupported blob encoding')
+  }
+  return btoa(binary)
+}
+
+/** Exponential backoff delay with jitter (capped at 60s). */
+export function backoffDelayMs(attempt: number, random?: () => number): number {
+  const rand = random ?? Math.random
+  if (attempt < 1) attempt = 1
+  const base = 1000 * Math.pow(2, attempt - 1)
+  const capped = Math.min(base, 60000)
+  const jitter = Math.floor(capped * 0.5 * rand())
+  return capped + jitter
+}
+
+/** Sort comparator for deterministic outbox order. */
+function bySequenceThenCreatedAt(a: OutboxRecord, b: OutboxRecord): number {
+  const seqA = a.sequence ?? Number.MAX_SAFE_INTEGER
+  const seqB = b.sequence ?? Number.MAX_SAFE_INTEGER
+  if (seqA !== seqB) return seqA - seqB
+
+  const createdA = a.createdAt ?? ''
+  const createdB = b.createdAt ?? ''
+  if (createdA !== createdB) return createdA.localeCompare(createdB)
+
+  return a.clientMutationId.localeCompare(b.clientMutationId)
+}
+
+/** True when an error is retryable (network, 408/429/5xx). */
+function isRetryableError(err: unknown): boolean {
+  if (isNetworkError(err)) return true
+  if (err instanceof ApiError) {
+    return err.status === 408 || err.status === 429 || err.status >= 500
+  }
+  return false
+}
+
+/** True when an error is an abort. */
+function isAbortError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError'
+}
+
+/** True when the session was invalidated (401/UNAUTHENTICATED). */
+function isUnauthorizedError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.code === 'UNAUTHENTICATED')
+}
+
+// ---------------------------------------------------------------------------
+// Per-store serialization
+// ---------------------------------------------------------------------------
+
+/**
+ * Serialize outbox operations per store object so concurrent calls on the same
+ * store run sequentially in call order (distinct monotonic sequences, no
+ * overlapping flushes double-submitting an item). A rejection reaches its
+ * caller but never breaks the chain for later calls. Different stores run
+ * independently.
+ */
+const storeChains = new WeakMap<CatalogueStore, Promise<void>>()
+
+function serializeOnStore<T>(store: CatalogueStore, operation: () => Promise<T>): Promise<T> {
+  const previous = storeChains.get(store) ?? Promise.resolve()
+  const run = previous.then(operation, operation)
+  // Swallow rejections on the chain tail so later operations still run; the
+  // caller still sees the rejection through `run`.
+  storeChains.set(
+    store,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  )
+  return run
+}
+
+/** Dispatch the outbox-changed event when a window is available and online. */
+function dispatchOutboxChanged(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  // Skip while offline: no flush will consume the change anyway.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  try {
+    window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
+  } catch {
+    // A failing listener must not break the enqueue.
+  }
+}
+
+/**
+ * Rewrite temp IDs (`brandId`/`flavourId`/`editionId`) that still reference a
+ * local temp ID, persist the updated records, and update the caller's snapshot
+ * entries so later iterations submit the reconciled payloads. The item with
+ * `currentId` is skipped (it was just acked and is about to be deleted). All
+ * writes pass `epoch` as `expectedEpoch` so a logout/clearAll mid-flush skips
+ * them instead of resurrecting cleared items.
+ */
+async function reconcileTempIds(
+  store: CatalogueStore,
+  items: OutboxRecord[],
+  currentId: string,
+  localId: string,
+  serverId: string,
+  epoch: number,
+): Promise<void> {
+  for (const item of items) {
+    if (item.clientMutationId === currentId) continue
+
+    const payload = item.payload ?? {}
+    let changed = false
+    const updatedPayload = { ...payload }
+
+    // Rewrite brandId/flavourId/editionId when they match the temp local ID.
+    for (const field of ['brandId', 'flavourId', 'editionId'] as const) {
+      if (updatedPayload[field] === localId) {
+        updatedPayload[field] = serverId
+        changed = true
+      }
+    }
+
+    if (changed) {
+      await store.putOutboxItem({ ...item, payload: updatedPayload }, epoch)
+      // Keep the flush snapshot in sync so later iterations submit the
+      // reconciled payload instead of the stale one.
+      item.payload = updatedPayload
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/** Enqueue a new mutation in the outbox. */
+export async function enqueueOutboxMutation(
+  input: OutboxInput,
+  store?: CatalogueStore,
+): Promise<OutboxRecord> {
+  const resolved = await resolveStore(store)
+  return serializeOnStore(resolved, async () => {
+    // Capture the epoch BEFORE reading the list so a clearAll that runs while
+    // this op is between the read and the write cannot be undone by re-adding
+    // the record under a stale epoch.
+    const epoch = resolved.getDataEpoch()
+    const existing = await resolved.listOutboxItems()
+
+    // Compute next sequence number.
+    let maxSeq = 0
+    for (const item of existing) {
+      if (item.sequence !== undefined && item.sequence > maxSeq) {
+        maxSeq = item.sequence
+      }
+    }
+    const sequence = maxSeq + 1
+
+    const createdAt = input.createdAt ?? new Date().toISOString()
+    const clientMutationId = createClientMutationId()
+
+    const record: OutboxRecord = {
+      clientMutationId,
+      type: input.type,
+      payload: input.payload ?? {},
+      status: 'pending',
+      error: null,
+      name: input.name,
+      scanTime: input.scanTime,
+      createdAt,
+      sequence,
+      attempts: 0,
+      nextRetryAt: null,
+      ...(input.fullBlob !== undefined ? { fullBlob: input.fullBlob } : {}),
+      ...(input.previewBlob !== undefined ? { previewBlob: input.previewBlob } : {}),
+    }
+
+    await resolved.putOutboxItem(record, epoch)
+    dispatchOutboxChanged()
+    return record
+  })
+}
+
+/** List all outbox items sorted deterministically. */
+export async function listOutboxItems(store?: CatalogueStore): Promise<OutboxRecord[]> {
+  const resolved = await resolveStore(store)
+  const items = await resolved.listOutboxItems()
+  return items.sort(bySequenceThenCreatedAt)
+}
+
+/** Remove an outbox item and its blobs. */
+export async function removeOutboxItem(
+  clientMutationId: string,
+  store?: CatalogueStore,
+): Promise<void> {
+  const resolved = await resolveStore(store)
+  return serializeOnStore(resolved, async () => {
+    const epoch = resolved.getDataEpoch()
+    await resolved.deleteOutboxItem(clientMutationId, epoch)
+  })
+}
+
+/** Reset a failed item to pending for manual retry. */
+export async function retryOutboxItem(
+  clientMutationId: string,
+  store?: CatalogueStore,
+): Promise<void> {
+  const resolved = await resolveStore(store)
+  return serializeOnStore(resolved, async () => {
+    // Capture the epoch BEFORE reading the list so a clearAll that runs while
+    // this op is between the read and the write cannot resurrect the record.
+    const epoch = resolved.getDataEpoch()
+    const items = await resolved.listOutboxItems()
+    const record = items.find((item) => item.clientMutationId === clientMutationId)
+
+    if (record) {
+      await resolved.putOutboxItem(
+        {
+          ...record,
+          status: 'pending',
+          error: null,
+          attempts: 0,
+          nextRetryAt: null,
+        },
+        epoch,
+      )
+    }
+  })
+}
+
+/** Flush pending mutations to the server. */
+export async function flushOutbox(options?: FlushOptions): Promise<FlushSummary> {
+  const store = await resolveStore(options?.store)
+  return serializeOnStore(store, () => runFlush(store, options))
+}
+
+async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<FlushSummary> {
+  const submit = options?.submit ?? submitSyncMutation
+  const now = options?.now ?? (() => Date.now())
+  const random = options?.random ?? Math.random
+  const force = options?.force ?? false
+  const signal = options?.signal
+
+  let applied = 0
+  let replayed = 0
+
+  // Capture the epoch once; a logout/clearAll/user-switch during this flush
+  // bumps it and every subsequent write is skipped by the store guard.
+  const epoch = store.getDataEpoch()
+
+  // Snapshot items sorted.
+  const items = await listOutboxItems(store)
+
+  for (let i = 0; i < items.length; i++) {
+    if (signal?.aborted || store.getDataEpoch() !== epoch) break
+
+    const item = items[i]
+
+    // Failed items are not auto-retried; they stay failed until manual retry.
+    if (item.status === 'failed') {
+      break
+    }
+
+    // Only process pending or sending items.
+    if (item.status !== 'pending' && item.status !== 'sending') {
+      continue
+    }
+
+    // Skip items with a future nextRetryAt unless forced.
+    if (!force && item.nextRetryAt) {
+      const retryTime = Date.parse(item.nextRetryAt)
+      if (retryTime > now()) {
+        break
+      }
+    }
+
+    // Mark as sending.
+    await store.putOutboxItem({ ...item, status: 'sending', error: null }, epoch)
+
+    try {
+      // Build request payload.
+      const payload = item.payload ?? {}
+      const body: MutationRequest = {
+        clientMutationId: item.clientMutationId,
+        type: item.type,
+        payload,
+      }
+
+      // CREATE_FIND requires both blobs; mark failed if missing.
+      if (item.type === 'CREATE_FIND') {
+        if (!item.fullBlob || !item.previewBlob) {
+          await store.putOutboxItem(
+            {
+              ...item,
+              status: 'failed',
+              error: 'VALIDATION_ERROR',
+              attempts: item.attempts ?? 0,
+            },
+            epoch,
+          )
+          break
+        }
+
+        // Convert blobs to base64.
+        const fullBase64 = await blobToBase64(item.fullBlob)
+        const previewBase64 = await blobToBase64(item.previewBlob)
+        body.photo = { fullBase64, previewBase64 }
+      }
+
+      // Submit to server.
+      const response = await submit(body, signal)
+
+      // If the epoch changed while submit was in flight (logout/clearAll), do
+      // not delete/reconcile/re-add anything; break so no extra submits run.
+      if (store.getDataEpoch() !== epoch) {
+        break
+      }
+
+      // Success: count and delete the item.
+      if (response.status === 'replayed') {
+        replayed++
+      } else {
+        applied++
+      }
+
+      // Reconcile temp IDs for created entities.
+      const resultId = response.result.id
+      if (typeof resultId === 'string') {
+        const localId =
+          typeof payload.localId === 'string' ? payload.localId : item.clientMutationId
+
+        if (resultId !== localId) {
+          // Only reconcile for CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION.
+          if (
+            item.type === 'CREATE_BRAND' ||
+            item.type === 'CREATE_FLAVOUR' ||
+            item.type === 'CREATE_EDITION'
+          ) {
+            await reconcileTempIds(store, items, item.clientMutationId, localId, resultId, epoch)
+          }
+        }
+      }
+
+      // Delete the outbox item after successful ack.
+      await store.deleteOutboxItem(item.clientMutationId, epoch)
+    } catch (err: unknown) {
+      // Abort or 401/UNAUTHENTICATED: leave item pending and break without
+      // failing it; the session is gone or was aborted on purpose.
+      if (signal?.aborted || isAbortError(err) || isUnauthorizedError(err)) {
+        await store.putOutboxItem({ ...item, status: 'pending', error: item.error ?? null }, epoch)
+        break
+      }
+
+      const attempts = (item.attempts ?? 0) + 1
+
+      // Retryable error: exponential backoff.
+      if (isRetryableError(err)) {
+        const delay = backoffDelayMs(attempts, random)
+        const nextRetryAt = new Date(now() + delay).toISOString()
+        const error = err instanceof ApiError ? err.code || 'ERROR' : 'NETWORK_ERROR'
+
+        await store.putOutboxItem(
+          {
+            ...item,
+            status: 'pending',
+            error,
+            attempts,
+            nextRetryAt,
+          },
+          epoch,
+        )
+        break
+      }
+
+      // Non-retryable error: mark failed.
+      const error = err instanceof ApiError ? err.code || 'ERROR' : 'VALIDATION_ERROR'
+
+      await store.putOutboxItem(
+        {
+          ...item,
+          status: 'failed',
+          error,
+          attempts,
+          nextRetryAt: null,
+        },
+        epoch,
+      )
+      break
+    }
+  }
+
+  // Count remaining items by status.
+  const remaining = await listOutboxItems(store)
+  let pending = 0
+  let failed = 0
+
+  for (const item of remaining) {
+    if (item.status === 'failed') {
+      failed++
+    } else if (item.status === 'pending' || item.status === 'sending') {
+      pending++
+    }
+  }
+
+  return { applied, replayed, pending, failed }
+}

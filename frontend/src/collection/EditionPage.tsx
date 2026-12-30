@@ -248,6 +248,7 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
             editionId={editionId}
             onCreated={handleFindCreated}
             onCancel={() => setShowFindForm(false)}
+            editionName={edition.name}
           />
         </Card>
       )}

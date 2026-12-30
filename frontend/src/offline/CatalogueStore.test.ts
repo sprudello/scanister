@@ -135,12 +135,16 @@ describe('CatalogueStore', () => {
 
   beforeEach(async () => {
     dbName = uniqueDbName('test-catalogue')
+    // Clear any epoch persisted by earlier tests for this database name so
+    // each test starts from a fresh epoch of 0.
+    localStorage.removeItem(`scanister.dataEpoch:${dbName}`)
     store = await openCatalogueStore({ name: dbName })
   })
 
   afterEach(async () => {
     store.close()
     await deleteDatabase(dbName)
+    localStorage.removeItem(`scanister.dataEpoch:${dbName}`)
   })
 
   it('creates all 9 object stores', async () => {
@@ -1102,5 +1106,426 @@ describe('CatalogueStore', () => {
     const brands = await store.listBrands()
     expect(brands).toHaveLength(1)
     expect(brands[0].source).toBe('OURS')
+  })
+
+  // -------------------------------------------------------------------------
+  // Outbox Blob serialization (E2-S3 fix)
+  // -------------------------------------------------------------------------
+
+  it('round-trips Blobs through IDB serialization', async () => {
+    const fullBlob = new Blob(['full photo data'], { type: 'image/jpeg' })
+    const previewBlob = new Blob(['preview data'], { type: 'image/webp' })
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-blob',
+      type: 'CREATE_FIND',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      fullBlob,
+      previewBlob,
+      createdAt: '2026-12-30T22:00:00Z',
+    })
+
+    const items = await store.listOutboxItems()
+    expect(items).toHaveLength(1)
+    expect(items[0].fullBlob).toBeDefined()
+    expect(items[0].previewBlob).toBeDefined()
+
+    // Verify the blobs are real Blob instances with correct data.
+    expect(items[0].fullBlob instanceof Blob).toBe(true)
+    expect(items[0].previewBlob instanceof Blob).toBe(true)
+    expect(items[0].fullBlob?.type).toBe('image/jpeg')
+    expect(items[0].previewBlob?.type).toBe('image/webp')
+
+    const fullText = await items[0].fullBlob?.text()
+    const previewText = await items[0].previewBlob?.text()
+    expect(fullText).toBe('full photo data')
+    expect(previewText).toBe('preview data')
+  })
+
+  it('round-trips Blobs through memory-only mode', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+
+    const fullBlob = new Blob(['memory full'], { type: 'image/jpeg' })
+    const previewBlob = new Blob(['memory preview'], { type: 'image/webp' })
+
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-blob',
+      type: 'CREATE_FIND',
+      payload: { editionId: 'e1' },
+      status: 'pending',
+      fullBlob,
+      previewBlob,
+      createdAt: '2026-12-30T22:10:00Z',
+    })
+
+    const items = await memStore.listOutboxItems()
+    expect(items).toHaveLength(1)
+    expect(items[0].fullBlob instanceof Blob).toBe(true)
+    expect(items[0].previewBlob instanceof Blob).toBe(true)
+
+    const fullText = await items[0].fullBlob?.text()
+    expect(fullText).toBe('memory full')
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // Data epoch / outbox write guard (E2-S3 review fixes)
+  // -------------------------------------------------------------------------
+
+  it('clearAll increments the data epoch and stale puts are ignored', async () => {
+    const before = store.getDataEpoch()
+    await store.clearAll()
+    expect(store.getDataEpoch()).toBe(before + 1)
+
+    const staleEpoch = before
+    const currentEpoch = store.getDataEpoch()
+
+    // Stale put after clearAll is silently skipped.
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-stale',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Stale' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:00:00Z',
+      },
+      staleEpoch,
+    )
+    expect(await store.listOutboxItems()).toHaveLength(0)
+
+    // Current-epoch put works.
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-current',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Current' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:01:00Z',
+      },
+      currentEpoch,
+    )
+    const items = await store.listOutboxItems()
+    expect(items).toHaveLength(1)
+    expect(items[0].clientMutationId).toBe('mut-current')
+  })
+
+  it('clearAll increments the data epoch and stale puts are ignored (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    const before = memStore.getDataEpoch()
+    await memStore.clearAll()
+    expect(memStore.getDataEpoch()).toBe(before + 1)
+
+    await memStore.putOutboxItem(
+      {
+        clientMutationId: 'mut-mem-stale',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Stale' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:02:00Z',
+      },
+      before,
+    )
+    expect(await memStore.listOutboxItems()).toHaveLength(0)
+
+    await memStore.putOutboxItem(
+      {
+        clientMutationId: 'mut-mem-current',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Current' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:03:00Z',
+      },
+      memStore.getDataEpoch(),
+    )
+    expect(await memStore.listOutboxItems()).toHaveLength(1)
+
+    memStore.close()
+  })
+
+  it('stale delete after clearAll is ignored (IDB and memory)', async () => {
+    // IDB path.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-del-idb',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Del' },
+      status: 'pending',
+      createdAt: '2026-12-30T23:10:00Z',
+    })
+    const staleEpoch = store.getDataEpoch()
+    await store.clearAll()
+    // Re-add under the new epoch, then try a stale delete of the old id.
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-del-idb',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Del again' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:11:00Z',
+      },
+      store.getDataEpoch(),
+    )
+    await store.deleteOutboxItem('mut-del-idb', staleEpoch)
+    expect(await store.listOutboxItems()).toHaveLength(1)
+
+    // Memory path.
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-del-mem',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Del' },
+      status: 'pending',
+      createdAt: '2026-12-30T23:12:00Z',
+    })
+    const memStaleEpoch = memStore.getDataEpoch()
+    await memStore.clearAll()
+    await memStore.deleteOutboxItem('mut-del-mem', memStaleEpoch)
+    // Nothing was re-added, so the outbox is empty; a current-epoch delete of
+    // a missing id resolves without error.
+    await memStore.deleteOutboxItem('mut-del-mem')
+    expect(await memStore.listOutboxItems()).toHaveLength(0)
+
+    memStore.close()
+  })
+
+  it('old-epoch put queued before clearAll ends with an empty outbox (IDB)', async () => {
+    // The put is queued first, clearAll second; the put runs under the old
+    // epoch and clearAll then clears it. Final state: empty.
+    const staleEpoch = store.getDataEpoch()
+    const putPromise = store.putOutboxItem(
+      {
+        clientMutationId: 'mut-order-1',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Ordered' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:20:00Z',
+      },
+      staleEpoch,
+    )
+    const clearPromise = store.clearAll()
+    await Promise.all([putPromise, clearPromise])
+
+    expect(await store.listOutboxItems()).toHaveLength(0)
+  })
+
+  it('old-epoch put queued after clearAll is ignored (IDB)', async () => {
+    // clearAll queued first; the put captured the pre-clear epoch and must be
+    // skipped when it runs behind the clear.
+    const staleEpoch = store.getDataEpoch()
+    const clearPromise = store.clearAll()
+    await clearPromise
+
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-order-2',
+        type: 'CREATE_BRAND',
+        payload: { name: 'After clear' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:21:00Z',
+      },
+      staleEpoch,
+    )
+
+    expect(await store.listOutboxItems()).toHaveLength(0)
+  })
+
+  it('old-epoch put queued before clearAll ends with an empty outbox (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    const staleEpoch = memStore.getDataEpoch()
+    const putPromise = memStore.putOutboxItem(
+      {
+        clientMutationId: 'mut-mem-order',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Ordered' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:22:00Z',
+      },
+      staleEpoch,
+    )
+    const clearPromise = memStore.clearAll()
+    await Promise.all([putPromise, clearPromise])
+
+    expect(await memStore.listOutboxItems()).toHaveLength(0)
+
+    memStore.close()
+  })
+
+  it('user switch applySyncResponse clears the outbox and increments the epoch', async () => {
+    await store.applySyncResponse(baseResponse({ cursor: 140, brands: [brand('b1', 'Old')] }))
+    const epochBefore = store.getDataEpoch()
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-switch',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Switch pending' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:30:00Z',
+      },
+      epochBefore,
+    )
+
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 141,
+        fullReset: false,
+        currentUser: { id: 'u2', role: 'MEMBER' },
+        brands: [brand('b-new', 'New')],
+      }),
+    )
+
+    expect(store.getDataEpoch()).toBe(epochBefore + 1)
+    expect(await store.listOutboxItems()).toHaveLength(0)
+  })
+
+  it('same-user fullReset preserves the outbox and keeps the epoch (IDB)', async () => {
+    await store.applySyncResponse(baseResponse({ cursor: 142, brands: [brand('b1', 'Old')] }))
+    const epochBefore = store.getDataEpoch()
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-keep-epoch',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Keeps' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:31:00Z',
+      },
+      epochBefore,
+    )
+
+    await store.applySyncResponse(baseResponse({ cursor: 143, brands: [] }))
+
+    expect(store.getDataEpoch()).toBe(epochBefore)
+    const items = await store.listOutboxItems()
+    expect(items).toHaveLength(1)
+    expect(items[0].clientMutationId).toBe('mut-keep-epoch')
+  })
+
+  it('same-user fullReset preserves the outbox and keeps the epoch (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(baseResponse({ cursor: 144, brands: [brand('b1', 'Old')] }))
+    const epochBefore = memStore.getDataEpoch()
+    await memStore.putOutboxItem(
+      {
+        clientMutationId: 'mut-mem-keep-epoch',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Keeps' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:32:00Z',
+      },
+      epochBefore,
+    )
+
+    await memStore.applySyncResponse(baseResponse({ cursor: 145, brands: [] }))
+
+    expect(memStore.getDataEpoch()).toBe(epochBefore)
+    const items = await memStore.listOutboxItems()
+    expect(items).toHaveLength(1)
+    expect(items[0].clientMutationId).toBe('mut-mem-keep-epoch')
+
+    memStore.close()
+  })
+
+  it('user switch applySyncResponse clears the outbox and increments the epoch (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(baseResponse({ cursor: 146, brands: [brand('b1', 'Old')] }))
+    const epochBefore = memStore.getDataEpoch()
+    await memStore.putOutboxItem(
+      {
+        clientMutationId: 'mut-mem-switch',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Switch pending' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:33:00Z',
+      },
+      epochBefore,
+    )
+
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 147,
+        fullReset: false,
+        currentUser: { id: 'u2', role: 'MEMBER' },
+        brands: [brand('b-new', 'New')],
+      }),
+    )
+
+    expect(memStore.getDataEpoch()).toBe(epochBefore + 1)
+    expect(await memStore.listOutboxItems()).toHaveLength(0)
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // Cross-tab persistent epoch (E2-S3 review fix)
+  // -------------------------------------------------------------------------
+
+  it('clearAll in one store instance invalidates stale writes from another instance on the same DB', async () => {
+    // Two store instances on the SAME database name simulate two tabs. The
+    // epoch is persisted in localStorage under a per-database key, so a
+    // clearAll in one instance is seen by the other immediately.
+    const storeB = await openCatalogueStore({ name: dbName })
+
+    const oldEpoch = store.getDataEpoch()
+    // A pending write captured by "tab A" before tab B clears.
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-cross-tab',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Cross tab' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:40:00Z',
+      },
+      oldEpoch,
+    )
+
+    // Tab B clears everything (logout in the other tab).
+    await storeB.clearAll()
+
+    // Tab A sees the bumped epoch.
+    expect(store.getDataEpoch()).toBe(oldEpoch + 1)
+
+    // The stale-epoch write is ignored: outbox stays empty.
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-cross-tab-stale',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Stale cross tab' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:41:00Z',
+      },
+      oldEpoch,
+    )
+    expect(await store.listOutboxItems()).toHaveLength(0)
+
+    // A write under the new epoch works.
+    await store.putOutboxItem(
+      {
+        clientMutationId: 'mut-cross-tab-current',
+        type: 'CREATE_BRAND',
+        payload: { name: 'Current cross tab' },
+        status: 'pending',
+        createdAt: '2026-12-30T23:42:00Z',
+      },
+      store.getDataEpoch(),
+    )
+    expect(await store.listOutboxItems()).toHaveLength(1)
+
+    storeB.close()
+  })
+
+  it('epoch persists across close/reopen of the same database', async () => {
+    const before = store.getDataEpoch()
+    await store.clearAll()
+    const afterClear = store.getDataEpoch()
+    expect(afterClear).toBe(before + 1)
+    store.close()
+
+    // The reopened instance reads the persisted epoch, not a fresh 0.
+    const reopened = await openCatalogueStore({ name: dbName })
+    try {
+      expect(reopened.getDataEpoch()).toBe(afterClear)
+    } finally {
+      reopened.close()
+    }
   })
 })

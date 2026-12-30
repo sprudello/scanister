@@ -79,6 +79,46 @@ public class PhotoService {
           HttpStatus.BAD_REQUEST, "PHOTO_INVALID_IMAGE", "Photo could not be read");
     }
 
+    return uploadBytes(editionId, fullBytes, previewBytes, userId);
+  }
+
+  /**
+   * Stores already-decoded photo bytes: validates edition and sizes, validates the images, writes
+   * both files to disk, then inserts the DB row. Not transactional on purpose (see {@link
+   * #upload}); callers that run inside a transaction must clean up written files themselves if the
+   * mutation fails afterwards ({@link #discardUploadedFiles(String)}).
+   */
+  public PhotoRepository.PhotoRecord uploadBytes(
+      String editionId, byte[] fullBytes, byte[] previewBytes, String userId) {
+    PhotoRepository.PhotoRecord record =
+        prepareUploadBytes(editionId, fullBytes, previewBytes, userId);
+    try {
+      savePreparedPhoto(record);
+    } catch (RuntimeException e) {
+      discardUploadedFiles(record);
+      throw e;
+    }
+    return record;
+  }
+
+  /**
+   * Validates and writes photo files to disk without inserting the DB row. Returns a {@link
+   * PhotoRepository.PhotoRecord} with UUID id/clock that can be passed to {@link
+   * #savePreparedPhoto}. Callers must clean up files via {@link #discardUploadedFiles} if the
+   * mutation fails afterwards.
+   */
+  public PhotoRepository.PhotoRecord prepareUploadBytes(
+      String editionId, byte[] fullBytes, byte[] previewBytes, String userId) {
+    if (editionId == null || editionId.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "editionId is required");
+    }
+
+    EditionRepository.EditionRecord edition =
+        editionRepository.findById(editionId).orElseThrow(() -> notFoundEdition());
+    if (edition.deletedAt() != null || edition.mergedIntoId() != null) {
+      throw notFoundEdition();
+    }
+
     // Size limits are checked on the raw bytes before any parsing.
     checkSize(fullBytes, false);
     checkSize(previewBytes, true);
@@ -109,33 +149,66 @@ public class PhotoService {
     }
 
     String id = UUID.randomUUID().toString();
-    PhotoRepository.PhotoRecord record =
-        new PhotoRepository.PhotoRecord(
-            id,
-            editionId,
-            userId,
-            fileKey,
-            previewKey,
-            fullBytes.length,
-            previewBytes.length,
-            full.width(),
-            full.height(),
-            false,
-            clock.instant(),
-            null);
+    return new PhotoRepository.PhotoRecord(
+        id,
+        editionId,
+        userId,
+        fileKey,
+        previewKey,
+        fullBytes.length,
+        previewBytes.length,
+        full.width(),
+        full.height(),
+        false,
+        clock.instant(),
+        null);
+  }
 
-    try {
-      photoRepository.insert(record);
-    } catch (RuntimeException e) {
-      // DB insert failed: remove the files we just wrote so no orphans remain.
-      deleteQuietly(dir.resolve(fileKey));
-      if (previewWritten) {
-        deleteQuietly(dir.resolve(previewKey));
-      }
-      throw e;
+  /** Inserts the DB row for a prepared photo. Caller handles cleanup if this fails. */
+  public void savePreparedPhoto(PhotoRepository.PhotoRecord record) {
+    photoRepository.insert(record);
+  }
+
+  /**
+   * Best-effort deletion of files belonging to a photo record (used when a mutation that uploaded
+   * the photo fails and its transaction rolls back). Never touches the DB row: rollback removes it.
+   * Null keys or missing files are ignored.
+   */
+  public void discardUploadedFiles(PhotoRepository.PhotoRecord record) {
+    if (record == null) {
+      return;
     }
+    deleteQuietly(resolveSafeOrNull(record.fileKey()));
+    deleteQuietly(resolveSafeOrNull(record.previewKey()));
+  }
 
-    return record;
+  /**
+   * Best-effort deletion of the files belonging to a photo row (used when a mutation that uploaded
+   * the photo fails and its transaction rolls back). Never touches the DB row: rollback removes it.
+   * Unknown ids or missing files are ignored.
+   */
+  public void discardUploadedFiles(String photoId) {
+    if (photoId == null || photoId.isBlank()) {
+      return;
+    }
+    photoRepository
+        .findById(photoId)
+        .ifPresent(record -> {
+          deleteQuietly(resolveSafeOrNull(record.fileKey()));
+          deleteQuietly(resolveSafeOrNull(record.previewKey()));
+        });
+  }
+
+  /** Like {@link #resolveSafe(String)} but returns null instead of throwing for unsafe keys. */
+  private Path resolveSafeOrNull(String key) {
+    if (key == null) {
+      return null;
+    }
+    try {
+      return resolveSafe(key);
+    } catch (ApiException e) {
+      return null;
+    }
   }
 
   /** Loads and returns the stored bytes for a photo variant ("full" or "preview"). */
@@ -200,6 +273,9 @@ public class PhotoService {
   }
 
   private void deleteQuietly(Path path) {
+    if (path == null) {
+      return;
+    }
     try {
       Files.deleteIfExists(path);
     } catch (IOException e) {

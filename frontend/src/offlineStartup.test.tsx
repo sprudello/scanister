@@ -68,6 +68,14 @@ vi.mock('./scanner/ScanScreen', () => ({
     </div>
   ),
 }))
+vi.mock('./app/OutboxScreen', () => ({
+  default: ({ onBack }: { onBack?: () => void }) => (
+    <div data-testid="outbox-screen">
+      outbox-screen{onBack ? ' with-back' : ''}
+      {onBack && <button onClick={onBack}>back</button>}
+    </div>
+  ),
+}))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
   onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {

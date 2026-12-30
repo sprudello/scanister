@@ -18,6 +18,7 @@ import type { NavTab } from './app/BottomNav'
 import DeviceCheck from './app/DeviceCheck'
 import InstallGuide from './app/InstallGuide'
 import Onboarding from './app/Onboarding'
+import OutboxScreen from './app/OutboxScreen'
 import RecoveryComplete from './app/RecoveryComplete'
 import ScannerTestPage from './app/ScannerTestPage'
 import ScanScreen from './scanner/ScanScreen'
@@ -143,6 +144,17 @@ export default function App() {
   // Use the router hook to track current path for routing
   const path = usePath()
 
+  const applyAuthenticatedUser = useCallback((authUser: AuthUser) => {
+    const cached = loadCachedUser()
+    if (cached && cached.id !== authUser.id) {
+      clearLocalCatalogueData()
+    }
+    saveCachedUser(authUser)
+    setUser(authUser)
+    setOffline(false)
+    setStatusError(null)
+  }, [])
+
   useEffect(() => {
     applyTheme(theme)
   }, [theme])
@@ -177,10 +189,7 @@ export default function App() {
     try {
       const status = await getAuthStatus()
       if (status.authenticated && status.user) {
-        saveCachedUser(status.user)
-        setUser(status.user)
-        setOffline(false)
-        setStatusError(null)
+        applyAuthenticatedUser(status.user)
       } else {
         clearCachedUser()
         clearLocalCatalogueData()
@@ -202,7 +211,7 @@ export default function App() {
         setStatusError(userFacingError(err, en.auth.errors.statusFailed))
       }
     }
-  }, [])
+  }, [applyAuthenticatedUser])
 
   useEffect(() => {
     const handleOnline = () => {
@@ -237,10 +246,7 @@ export default function App() {
     return getAuthStatus()
       .then((status) => {
         if (status.authenticated && status.user) {
-          saveCachedUser(status.user)
-          setUser(status.user)
-          setOffline(false)
-          setStatusError(null)
+          applyAuthenticatedUser(status.user)
         } else {
           clearCachedUser()
           clearLocalCatalogueData()
@@ -271,10 +277,7 @@ export default function App() {
       .then((status) => {
         if (cancelled) return
         if (status.authenticated && status.user) {
-          saveCachedUser(status.user)
-          setUser(status.user)
-          setOffline(false)
-          setStatusError(null)
+          applyAuthenticatedUser(status.user)
         } else {
           clearCachedUser()
           clearLocalCatalogueData()
@@ -304,7 +307,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [applyAuthenticatedUser])
 
   const retryFetch = () => {
     setLoading(true)
@@ -321,9 +324,7 @@ export default function App() {
   }
 
   const handleAuthenticated = (authUser: AuthUser) => {
-    saveCachedUser(authUser)
-    setUser(authUser)
-    setOffline(false)
+    applyAuthenticatedUser(authUser)
   }
 
   // Handler for invite/recovery routes that resets path and sets user
@@ -331,9 +332,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/')
     }
-    saveCachedUser(authUser)
-    setUser(authUser)
-    setOffline(false)
+    applyAuthenticatedUser(authUser)
   }
 
   const handleLogout = async () => {
@@ -557,6 +556,23 @@ export default function App() {
     )
   }
 
+  // Outbox route: mutations waiting to sync, reachable from the Me tab.
+  // Authenticated member route: unauthenticated visitors get the auth screen.
+  if (path === '/outbox') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <OutboxScreen
+            onBack={() => navigate('/')}
+            onSynced={() => syncManager.notifyMutation()}
+          />
+        </main>
+      </div>
+    )
+  }
+
   // My collection route: /collection (E1-S9).
   if (path === '/collection') {
     return (
@@ -631,6 +647,9 @@ export default function App() {
         </p>
         <Button variant="secondary" onClick={() => navigate('/collection')}>
           {en.collection.title}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/outbox')}>
+          {en.me.outbox}
         </Button>
         <PasskeyList />
         {user.role === 'ADMIN' && (
