@@ -38,6 +38,7 @@ class SpaPageControllerTest {
         "/settings/device-check/scan",
         "/install-guide",
         "/outbox",
+        "/pending-scans",
         "/scan",
         "/editions/abc-123",
         "/catalog",

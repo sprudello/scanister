@@ -2,7 +2,9 @@ import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import ScanScreen from './ScanScreen'
 import * as eanLookupModule from './EanLookup'
 import type { EanLookupOutcome } from './EanLookup'
+import type { EanLookup } from '../api/catalog'
 import * as routerModule from '../app/router'
+import * as pendingScansModule from '../offline/PendingScans'
 import { en } from '../i18n/en'
 
 vi.mock('./Scanner', () => ({
@@ -18,6 +20,22 @@ vi.mock('./EanLookup')
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
   usePath: vi.fn(() => '/scan'),
+}))
+
+// Mock CatalogueStore with a lookupEan function that returns null by default.
+const mockLookupEan = vi.fn(async (): Promise<EanLookup | null> => null)
+vi.mock('../offline/CatalogueStore', () => ({
+  getCatalogueStore: vi.fn(async () => ({ lookupEan: mockLookupEan })),
+}))
+
+vi.mock('../offline/PendingScans', () => ({
+  savePendingScan: vi.fn(async (input: { ean: string; scannedAt?: string }) => ({
+    ean: input.ean,
+    scannedAt: input.scannedAt ?? '',
+    createdAt: '',
+    updatedAt: '',
+  })),
+  deletePendingScan: vi.fn(async () => {}),
 }))
 
 /** Deferred resolveEan promise for stale-response tests. */
@@ -86,6 +104,8 @@ describe('ScanScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(eanLookupModule.resolveEan).mockReset()
+    // Default: local catalogue store returns null (no match), so resolveEan is called.
+    mockLookupEan.mockResolvedValue(null)
   })
 
   it('renders camera and manual entry tabs', () => {
@@ -210,6 +230,12 @@ describe('ScanScreen', () => {
 
     expect(screen.getByText('Test Brand')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
+
+    // Local catalogue hit clears any stale pending scan for the code.
+    await waitFor(() => {
+      expect(pendingScansModule.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+    })
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
   })
 
   it('navigates to flavour when Choose edition is clicked', async () => {
@@ -228,7 +254,7 @@ describe('ScanScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: en.scanScreen.chooseEdition }))
 
-    expect(routerModule.navigate).toHaveBeenCalledWith('/flavours/flavour-1')
+    expect(routerModule.navigate).toHaveBeenCalledWith('/catalog/flavours/flavour-1')
   })
 
   it('encodes flavour id when navigating to Choose edition', async () => {
@@ -251,7 +277,9 @@ describe('ScanScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: en.scanScreen.chooseEdition }))
 
-    expect(routerModule.navigate).toHaveBeenCalledWith('/flavours/flavour%2Fspecial%3Fchars')
+    expect(routerModule.navigate).toHaveBeenCalledWith(
+      '/catalog/flavours/flavour%2Fspecial%3Fchars',
+    )
   })
 
   it('shows source badge for OURS', async () => {
@@ -384,6 +412,83 @@ describe('ScanScreen', () => {
     expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
   })
 
+  it('saves pending scan and shows saved indicator on offline outcome', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'offline' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(pendingScansModule.savePendingScan).toHaveBeenCalledWith({
+        ean: '4006381333931',
+        scannedAt: expect.any(String),
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.offlineMessage)).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(en.scanScreen.savedAsPending)
+    })
+
+    const pendingButton = screen.getByRole('button', { name: en.scanScreen.openPendingScans })
+    expect(pendingButton).toBeInTheDocument()
+
+    fireEvent.click(pendingButton)
+    expect(routerModule.navigate).toHaveBeenCalledWith('/pending-scans')
+
+    // Offline outcome saves a pending scan; no stale pending scan is cleared.
+    expect(pendingScansModule.deletePendingScan).not.toHaveBeenCalled()
+  })
+
+  it('saves pending scan and shows saved indicator on not-found outcome', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'not-found' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(pendingScansModule.savePendingScan).toHaveBeenCalledWith({
+        ean: '4006381333931',
+        scannedAt: expect.any(String),
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.unknownEanTitle)).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(en.scanScreen.savedAsPending)
+    })
+
+    const pendingButton = screen.getByRole('button', { name: en.scanScreen.openPendingScans })
+    expect(pendingButton).toBeInTheDocument()
+
+    fireEvent.click(pendingButton)
+    expect(routerModule.navigate).toHaveBeenCalledWith('/pending-scans')
+
+    // Not-found outcome saves a pending scan; no stale pending scan is cleared.
+    expect(pendingScansModule.deletePendingScan).not.toHaveBeenCalled()
+  })
+
+  it('shows offline message without saved indicator when savePendingScan fails', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'offline' })
+    vi.mocked(pendingScansModule.savePendingScan).mockRejectedValue(new Error('Save failed'))
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.offlineMessage)).toBeInTheDocument()
+    })
+
+    // Saved indicator should not be shown when save fails.
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: en.scanScreen.openPendingScans }),
+    ).not.toBeInTheDocument()
+  })
+
   it('shows rate-limited message with seconds hint and Try again / Enter manually buttons', async () => {
     vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
       status: 'rate-limited',
@@ -494,6 +599,12 @@ describe('ScanScreen', () => {
     expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
 
     expect(screen.getByText(en.scanScreen.offAttribution)).toBeInTheDocument()
+
+    // OFF hit clears any stale pending scan for the code.
+    await waitFor(() => {
+      expect(pendingScansModule.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+    })
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
   })
 
   it('does not render an image when the OFF product has no image', async () => {
@@ -917,5 +1028,106 @@ describe('ScanScreen', () => {
 
     expect(call[1].signal?.aborted).toBe(true)
     deferred.resolve({ status: 'local', ean: localEditionResult })
+  })
+
+  it('does not save a pending scan when an in-flight lookup resolves offline after unmount', async () => {
+    const deferred = createDeferred()
+    vi.mocked(eanLookupModule.resolveEan).mockReturnValue(deferred.promise)
+
+    const { unmount } = render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+    })
+
+    // Unmount while the lookup is still in flight.
+    unmount()
+
+    // Resolve after unmount: the mounted guard must prevent any save.
+    deferred.resolve({ status: 'offline' })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
+  })
+
+  it('does not save a pending scan when Close is clicked during an in-flight lookup', async () => {
+    const deferred = createDeferred()
+    vi.mocked(eanLookupModule.resolveEan).mockReturnValue(deferred.promise)
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+    })
+
+    // Close during the in-flight lookup; the request id is bumped so the
+    // late result cannot save a pending scan.
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.closeLabel }))
+    expect(onClose).toHaveBeenCalled()
+
+    deferred.resolve({ status: 'offline' })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
+  })
+
+  it('uses local catalogue store lookup before resolveEan when store has match', async () => {
+    mockLookupEan.mockResolvedValue(localEditionResult)
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(mockLookupEan).toHaveBeenCalledWith('4006381333931')
+    })
+
+    // resolveEan should NOT be called when local store has a match.
+    expect(eanLookupModule.resolveEan).not.toHaveBeenCalled()
+    expect(pendingScansModule.savePendingScan).not.toHaveBeenCalled()
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+
+    // Local catalogue hit clears any stale pending scan for the code.
+    await waitFor(() => {
+      expect(pendingScansModule.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+    })
+  })
+
+  it('falls back to resolveEan when local catalogue store lookup fails', async () => {
+    mockLookupEan.mockRejectedValue(new Error('Store error'))
+
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(mockLookupEan).toHaveBeenCalledWith('4006381333931')
+    })
+
+    // resolveEan should be called when local store lookup fails.
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledWith(
+        '4006381333931',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
   })
 })

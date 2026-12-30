@@ -9,6 +9,8 @@ import { resolveEan } from './EanLookup'
 import type { EanLookupOutcome, OffProduct } from './EanLookup'
 import { isValidEanCode } from './eanCode'
 import { navigate } from '../app/router'
+import { getCatalogueStore } from '../offline/CatalogueStore'
+import { deletePendingScan, savePendingScan } from '../offline/PendingScans'
 
 type Mode = 'camera' | 'manual'
 
@@ -29,6 +31,7 @@ export default function ScanScreen({ onClose }: Props) {
   const [loading, setLoading] = useState(false)
   const [outcome, setOutcome] = useState<EanLookupOutcome | null>(null)
   const [lastAttemptedCode, setLastAttemptedCode] = useState('')
+  const [pendingSaved, setPendingSaved] = useState(false)
 
   // Refs for tab buttons to support arrow key navigation
   const cameraTabRef = useRef<HTMLButtonElement>(null)
@@ -40,11 +43,14 @@ export default function ScanScreen({ onClose }: Props) {
   const abortControllerRef = useRef<AbortController | null>(null)
   const lookupInFlightRef = useRef(false)
 
-  // Abort any in-flight lookup when the screen unmounts.
+  // Abort any in-flight lookup when the screen unmounts. The request id is
+  // also bumped so late lookup results do not set state or start a new pending
+  // save after leaving (a save already started may still complete).
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
+      lookupIdRef.current += 1
     }
   }, [])
 
@@ -70,12 +76,56 @@ export default function ScanScreen({ onClose }: Props) {
     setLastAttemptedCode(code)
     setLoading(true)
     setOutcome(null)
+    setPendingSaved(false)
     // Stop the camera as soon as the lookup starts to save battery.
     setScannerActive(false)
 
     try {
-      const result = await resolveEan(code, { signal: controller.signal })
+      // Step 1: Try local catalogue store first (offline-first).
+      let localEan = null
+      try {
+        const store = await getCatalogueStore()
+        localEan = await store.lookupEan(code)
+      } catch {
+        // Store unavailable or lookup failed; fall through to resolveEan.
+        localEan = null
+      }
+
       // Ignore stale responses from superseded lookups.
+      if (requestId !== lookupIdRef.current) return
+
+      if (localEan) {
+        // Local catalogue hit: clear any stale pending scan for this code.
+        void deletePendingScan(code).catch(() => {})
+        setOutcome({ status: 'local', ean: localEan })
+        return
+      }
+
+      // Step 2: Call resolveEan (which tries server catalogue, then OFF).
+      const result = await resolveEan(code, { signal: controller.signal })
+
+      // Ignore stale responses from superseded lookups.
+      if (requestId !== lookupIdRef.current) return
+
+      // Local or OFF hit: clear any stale pending scan for this code so a
+      // previously saved offline entry does not linger. Best-effort only.
+      if (result.status === 'local' || result.status === 'off') {
+        void deletePendingScan(code).catch(() => {})
+      }
+
+      // Step 3: For offline/not-found outcomes, attempt to save as pending scan.
+      if (result.status === 'offline' || result.status === 'not-found') {
+        try {
+          await savePendingScan({ ean: code, scannedAt: new Date().toISOString() })
+          if (requestId === lookupIdRef.current) {
+            setPendingSaved(true)
+          }
+        } catch {
+          // Best effort; keep existing UI even if save fails.
+        }
+      }
+
+      // Check stale again after the await before setting outcome.
       if (requestId !== lookupIdRef.current) return
       setOutcome(result)
     } catch {
@@ -117,14 +167,18 @@ export default function ScanScreen({ onClose }: Props) {
     lookupInFlightRef.current = false
     setLoading(false)
     setOutcome(null)
+    setPendingSaved(false)
     setScannerActive(true)
     setMode('camera')
   }
 
   const handleClose = () => {
-    // Cancel any in-flight lookup; the component unmounts right after.
+    // Cancel any in-flight lookup; the component unmounts right after. Bump
+    // the request id too so late lookup results do not set state or start a
+    // new pending save (a save already started may still complete).
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
+    lookupIdRef.current += 1
     onClose()
   }
 
@@ -223,7 +277,7 @@ export default function ScanScreen({ onClose }: Props) {
               {!localResult.edition && localResult.flavour && (
                 <Button
                   onClick={() =>
-                    navigate(`/flavours/${encodeURIComponent(localResult.flavour!.id)}`)
+                    navigate(`/catalog/flavours/${encodeURIComponent(localResult.flavour!.id)}`)
                   }
                 >
                   {en.scanScreen.chooseEdition}
@@ -319,6 +373,16 @@ export default function ScanScreen({ onClose }: Props) {
             <p className="m-0 text-sm text-text-muted">
               {en.scanScreen.unknownEanMessage} ({notFoundCode})
             </p>
+            {pendingSaved && (
+              <>
+                <p role="status" className="m-0 text-sm text-text-muted">
+                  {en.scanScreen.savedAsPending}
+                </p>
+                <Button variant="secondary" onClick={() => navigate('/pending-scans')}>
+                  {en.scanScreen.openPendingScans}
+                </Button>
+              </>
+            )}
             <div className="flex flex-col gap-2">
               <Button onClick={() => navigate(`/create?ean=${encodeURIComponent(notFoundCode)}`)}>
                 {en.scanScreen.enterManually}
@@ -362,6 +426,16 @@ export default function ScanScreen({ onClose }: Props) {
         <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-[60] bg-card/95 p-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
           <div className="flex flex-col gap-3">
             <ErrorState message={lookupError ?? offlineMessage ?? ''} />
+            {offlineMessage && pendingSaved && (
+              <>
+                <p role="status" className="m-0 text-sm text-text-muted">
+                  {en.scanScreen.savedAsPending}
+                </p>
+                <Button variant="secondary" onClick={() => navigate('/pending-scans')}>
+                  {en.scanScreen.openPendingScans}
+                </Button>
+              </>
+            )}
             <div className="flex flex-col gap-2">
               <Button onClick={() => void performLookup(lastAttemptedCode)}>
                 {en.scanner.tryAgain}

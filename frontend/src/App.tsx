@@ -10,6 +10,7 @@ import {
 } from './auth/authCache'
 import { isNetworkError, userFacingError } from './lib/errors'
 import { getCatalogueStore } from './offline/CatalogueStore'
+import { clearPendingScans } from './offline/PendingScans'
 import AuthScreen from './auth/AuthScreen'
 import About from './app/About'
 import AdminUsers from './app/AdminUsers'
@@ -19,6 +20,7 @@ import DeviceCheck from './app/DeviceCheck'
 import InstallGuide from './app/InstallGuide'
 import Onboarding from './app/Onboarding'
 import OutboxScreen from './app/OutboxScreen'
+import PendingScansScreen from './app/PendingScansScreen'
 import RecoveryComplete from './app/RecoveryComplete'
 import ScannerTestPage from './app/ScannerTestPage'
 import ScanScreen from './scanner/ScanScreen'
@@ -125,6 +127,9 @@ function clearLocalCatalogueData(): void {
     .catch(() => {
       // Non-critical: if the store is unavailable, nothing to clear.
     })
+  void clearPendingScans().catch(() => {
+    // Non-critical: pending scans are cleared best-effort alongside the store.
+  })
 }
 
 export default function App() {
@@ -148,6 +153,18 @@ export default function App() {
     const cached = loadCachedUser()
     if (cached && cached.id !== authUser.id) {
       clearLocalCatalogueData()
+    } else if (!cached) {
+      // No cached user: only keep local data if it is confirmed to belong to this user.
+      void getCatalogueStore()
+        .then(async (store) => {
+          const meta = await store.getMeta().catch(() => null)
+          if (!meta || meta.userId !== authUser.id) {
+            clearLocalCatalogueData()
+          }
+        })
+        .catch(() => {
+          void clearPendingScans().catch(() => {})
+        })
     }
     saveCachedUser(authUser)
     setUser(authUser)
@@ -573,6 +590,20 @@ export default function App() {
     )
   }
 
+  // Pending scans route: offline-saved scans awaiting resolution, reachable
+  // from the Me tab. Authenticated member route like /outbox.
+  if (path === '/pending-scans') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <PendingScansScreen onBack={() => navigate('/')} syncNow={() => syncManager.syncNow()} />
+        </main>
+      </div>
+    )
+  }
+
   // My collection route: /collection (E1-S9).
   if (path === '/collection') {
     return (
@@ -650,6 +681,9 @@ export default function App() {
         </Button>
         <Button variant="secondary" onClick={() => navigate('/outbox')}>
           {en.me.outbox}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/pending-scans')}>
+          {en.me.pendingScans}
         </Button>
         <PasskeyList />
         {user.role === 'ADMIN' && (

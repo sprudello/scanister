@@ -7,6 +7,7 @@ import {
   blobToBase64,
   backoffDelayMs,
   enqueueOutboxMutation,
+  enqueueOutboxMutations,
   listOutboxItems,
   retryOutboxItem,
   flushOutbox,
@@ -929,6 +930,211 @@ describe('Outbox', () => {
         } else {
           delete (navigator as { onLine?: boolean }).onLine
         }
+      }
+    })
+  })
+
+  describe('enqueueOutboxMutations', () => {
+    it('enqueues a batch with consecutive sequences and correct fields', async () => {
+      // Seed an existing record so the batch starts at sequence 2.
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const inputs = [
+        { type: 'CREATE_FLAVOUR' as const, name: 'F1', scanTime: '2026-12-30T10:00:00Z' },
+        { type: 'CREATE_EDITION' as const, name: 'E1', payload: { key: 'value' } },
+        { type: 'ATTACH_EAN' as const, name: 'A1', scanTime: '2026-12-30T11:00:00Z' },
+        { type: 'WISHLIST_ADD' as const, name: 'W1' },
+      ]
+
+      const records = await enqueueOutboxMutations(inputs, store)
+
+      expect(records).toHaveLength(4)
+      expect(records[0].sequence).toBe(2)
+      expect(records[1].sequence).toBe(3)
+      expect(records[2].sequence).toBe(4)
+      expect(records[3].sequence).toBe(5)
+
+      expect(records[0].name).toBe('F1')
+      expect(records[0].scanTime).toBe('2026-12-30T10:00:00Z')
+      expect(records[1].payload).toEqual({ key: 'value' })
+      expect(records[2].name).toBe('A1')
+      expect(records[3].name).toBe('W1')
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(5)
+      expect(items[0].sequence).toBe(1) // The seeded record.
+      expect(items[1].clientMutationId).toBe(records[0].clientMutationId)
+      expect(items[2].clientMutationId).toBe(records[1].clientMutationId)
+      expect(items[3].clientMutationId).toBe(records[2].clientMutationId)
+      expect(items[4].clientMutationId).toBe(records[3].clientMutationId)
+    })
+
+    it('returns empty array for empty batch without dispatching', async () => {
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        const records = await enqueueOutboxMutations([], store)
+        expect(records).toEqual([])
+        expect(listener).not.toHaveBeenCalled()
+        expect(await listOutboxItems(store)).toHaveLength(0)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('rolls back on mid-batch put failure', async () => {
+      // Spy on putOutboxItem to throw on the second call (simulating quota).
+      let putCount = 0
+      const originalPut = store.putOutboxItem.bind(store)
+      const putSpy = vi
+        .spyOn(store, 'putOutboxItem')
+        .mockImplementation(async (record, expectedEpoch) => {
+          putCount++
+          if (putCount === 2) {
+            throw new Error('Quota exceeded')
+          }
+          return originalPut(record, expectedEpoch)
+        })
+
+      const inputs = [
+        { type: 'CREATE_BRAND' as const, name: 'B1' },
+        { type: 'CREATE_FLAVOUR' as const, name: 'F1' },
+        { type: 'CREATE_EDITION' as const, name: 'E1' },
+      ]
+
+      try {
+        await expect(enqueueOutboxMutations(inputs, store)).rejects.toThrow('Quota exceeded')
+
+        // The first record should have been rolled back.
+        const items = await listOutboxItems(store)
+        expect(items).toHaveLength(0)
+      } finally {
+        putSpy.mockRestore()
+      }
+    })
+
+    it('dispatches exactly one outbox-changed event for a batch', async () => {
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        await enqueueOutboxMutations(
+          [{ type: 'CREATE_BRAND' }, { type: 'CREATE_FLAVOUR' }, { type: 'CREATE_EDITION' }],
+          store,
+        )
+        expect(listener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('skips the outbox-changed event when dispatchEvent is false', async () => {
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+      try {
+        const records = await enqueueOutboxMutations(
+          [{ type: 'CREATE_BRAND' }, { type: 'CREATE_FLAVOUR' }],
+          store,
+          { dispatchEvent: false },
+        )
+        // Records are still written and returned; only the event is skipped.
+        expect(records).toHaveLength(2)
+        expect(listener).not.toHaveBeenCalled()
+        expect(await listOutboxItems(store)).toHaveLength(2)
+      } finally {
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
+      }
+    })
+
+    it('queued batch behind in-flight flush is skipped after clearAll', async () => {
+      // Hold the per-store serialization lock with a flush whose submit never
+      // resolves until we release it. The batch enqueued behind it captures its
+      // epoch before queueing; when the flush's clearAll bumps the epoch, the
+      // queued batch must throw instead of writing under the post-clear epoch.
+      let resolveSubmit!: (value: MutationResponse) => void
+      const submitMock = vi.fn(
+        () =>
+          new Promise<MutationResponse>((resolve) => {
+            resolveSubmit = resolve
+          }),
+      )
+
+      // Seed one item so the flush has work and holds the lock.
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      const flushPromise = flushOutbox({ store, submit: submitMock })
+
+      // Wait until the flush is in flight (submit called), bounded, no sleeps.
+      await vi.waitFor(() => {
+        expect(submitMock).toHaveBeenCalledTimes(1)
+      })
+
+      // Queue a batch behind the in-flight flush; attach the rejection handler
+      // immediately so it is not unhandled while we clearAll.
+      const batchPromise = enqueueOutboxMutations(
+        [{ type: 'CREATE_FLAVOUR' }, { type: 'CREATE_EDITION' }],
+        store,
+      )
+      const batchOutcome = batchPromise.then(
+        () => ({ ok: true as const }),
+        (err: unknown) => ({ ok: false as const, err }),
+      )
+
+      // Logout/clearAll while the flush is in flight.
+      await store.clearAll()
+
+      // Release the flush; it breaks on the epoch change and frees the lock.
+      resolveSubmit({
+        status: 'applied',
+        clientMutationId: 'ignored',
+        type: 'CREATE_BRAND',
+        result: { id: 'brand-1' },
+      })
+
+      await flushPromise
+
+      // The queued batch sees the changed epoch and refuses to write.
+      const outcome = await batchOutcome
+      expect(outcome.ok).toBe(false)
+      if (!outcome.ok) {
+        expect(outcome.err instanceof Error && outcome.err.message).toBe('Outbox was cleared')
+      }
+
+      // Nothing resurrected: outbox stays empty.
+      expect(await listOutboxItems(store)).toHaveLength(0)
+    })
+
+    it('throws when epoch changes mid-batch after a put', async () => {
+      // Spy on putOutboxItem to bump the persisted epoch after the first write,
+      // simulating a clearAll that lands between records. The batch must detect
+      // the stale epoch and throw without dispatching an event.
+      const originalPut = store.putOutboxItem.bind(store)
+      let putCount = 0
+
+      const putSpy = vi
+        .spyOn(store, 'putOutboxItem')
+        .mockImplementation(async (record, expectedEpoch) => {
+          await originalPut(record, expectedEpoch)
+          putCount++
+          if (putCount === 1) {
+            // Bump the persisted epoch so subsequent writes see a stale epoch.
+            const currentEpoch = store.getDataEpoch()
+            localStorage.setItem(`scanister.dataEpoch:${dbName}`, String(currentEpoch + 1))
+          }
+        })
+
+      const listener = vi.fn()
+      window.addEventListener(OUTBOX_CHANGED_EVENT, listener)
+
+      try {
+        await expect(
+          enqueueOutboxMutations([{ type: 'CREATE_BRAND' }, { type: 'CREATE_FLAVOUR' }], store),
+        ).rejects.toThrow('Outbox was cleared')
+
+        // No event dispatched.
+        expect(listener).not.toHaveBeenCalled()
+      } finally {
+        putSpy.mockRestore()
+        window.removeEventListener(OUTBOX_CHANGED_EVENT, listener)
       }
     })
   })

@@ -43,6 +43,15 @@ export type FlushOptions = {
   signal?: AbortSignal
 }
 
+/** Options for {@link enqueueOutboxMutations}. */
+export type OutboxBatchOptions = {
+  /**
+   * When false, the outbox-changed event is not dispatched after a successful
+   * batch write (the records are still returned). Defaults to dispatching.
+   */
+  dispatchEvent?: boolean
+}
+
 /** Event dispatched on `window` whenever an outbox item is written or removed. */
 export const OUTBOX_CHANGED_EVENT = 'scanister:outbox-changed'
 
@@ -165,7 +174,7 @@ function serializeOnStore<T>(store: CatalogueStore, operation: () => Promise<T>)
 }
 
 /** Dispatch the outbox-changed event when a window is available and online. */
-function dispatchOutboxChanged(): void {
+export function dispatchOutboxChanged(): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
   // Skip while offline: no flush will consume the change anyway.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return
@@ -226,11 +235,16 @@ export async function enqueueOutboxMutation(
   store?: CatalogueStore,
 ): Promise<OutboxRecord> {
   const resolved = await resolveStore(store)
+  // Capture the epoch BEFORE queueing so an op that runs behind an in-flight
+  // flush can detect a clearAll (logout/401) that already happened and skip
+  // instead of capturing the post-clear epoch and resurrecting records.
+  const startEpoch = resolved.getDataEpoch()
   return serializeOnStore(resolved, async () => {
-    // Capture the epoch BEFORE reading the list so a clearAll that runs while
-    // this op is between the read and the write cannot be undone by re-adding
-    // the record under a stale epoch.
-    const epoch = resolved.getDataEpoch()
+    // A clearAll that ran while this op was queued invalidated it: do not read,
+    // write or dispatch anything.
+    if (resolved.getDataEpoch() !== startEpoch) throw new Error('Outbox was cleared')
+
+    const epoch = startEpoch
     const existing = await resolved.listOutboxItems()
 
     // Compute next sequence number.
@@ -274,6 +288,126 @@ export async function listOutboxItems(store?: CatalogueStore): Promise<OutboxRec
   return items.sort(bySequenceThenCreatedAt)
 }
 
+/**
+ * Enqueue a batch of mutations in the outbox. All records share one data epoch
+ * and receive distinct consecutive sequence numbers; the whole batch is written
+ * under a single per-store serialization lock so concurrent callers cannot
+ * interleave sequences. On any write failure (e.g. quota) already-written
+ * records are rolled back best-effort before rethrowing. Dispatches the
+ * outbox-changed event exactly once on full success unless `options.dispatchEvent`
+ * is false. Returns an empty array for an empty input batch without touching
+ * the store or dispatching. The epoch is captured BEFORE queueing so a batch
+ * that runs behind an in-flight flush detects a clearAll (logout/401) and throws
+ * instead of capturing the post-clear epoch and resurrecting records.
+ */
+export async function enqueueOutboxMutations(
+  inputs: OutboxInput[],
+  store?: CatalogueStore,
+  options?: OutboxBatchOptions,
+): Promise<OutboxRecord[]> {
+  if (inputs.length === 0) return []
+
+  const resolved = await resolveStore(store)
+  // Capture the epoch BEFORE queueing so an op that runs behind an in-flight
+  // flush can detect a clearAll (logout/401) that already happened and skip
+  // instead of capturing the post-clear epoch and resurrecting records.
+  const startEpoch = resolved.getDataEpoch()
+  return serializeOnStore(resolved, async () => {
+    // A clearAll that ran while this op was queued invalidated it: do not read,
+    // write or dispatch anything.
+    if (resolved.getDataEpoch() !== startEpoch) throw new Error('Outbox was cleared')
+
+    const epoch = startEpoch
+    const existing = await resolved.listOutboxItems()
+
+    // Compute next sequence number; each input gets maxSeq + 1 + index so the
+    // batch occupies a deterministic consecutive range in input order.
+    let maxSeq = 0
+    for (const item of existing) {
+      if (item.sequence !== undefined && item.sequence > maxSeq) {
+        maxSeq = item.sequence
+      }
+    }
+
+    const records: OutboxRecord[] = []
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i]
+      const createdAt = input.createdAt ?? new Date().toISOString()
+      const clientMutationId = createClientMutationId()
+
+      const record: OutboxRecord = {
+        clientMutationId,
+        type: input.type,
+        payload: input.payload ?? {},
+        status: 'pending',
+        error: null,
+        name: input.name,
+        scanTime: input.scanTime,
+        createdAt,
+        sequence: maxSeq + 1 + i,
+        attempts: 0,
+        nextRetryAt: null,
+        ...(input.fullBlob !== undefined ? { fullBlob: input.fullBlob } : {}),
+        ...(input.previewBlob !== undefined ? { previewBlob: input.previewBlob } : {}),
+      }
+
+      records.push(record)
+    }
+
+    // Write all records under the same epoch. If the epoch changes mid-batch
+    // (logout/clearAll/user-switch), stop immediately; clearAll already cleared
+    // the outbox so there is nothing to roll back.
+    const written: OutboxRecord[] = []
+    for (const record of records) {
+      if (resolved.getDataEpoch() !== epoch) {
+        throw new Error('Outbox was cleared')
+      }
+
+      try {
+        await resolved.putOutboxItem(record, epoch)
+        // The store guard may have silently skipped this write because the
+        // epoch changed mid-batch (logout/clearAll/user-switch). Detect that
+        // here: clearAll already cleared the outbox, so there is nothing to
+        // roll back — throw instead of counting the record as written.
+        if (resolved.getDataEpoch() !== epoch) {
+          throw new Error('Outbox was cleared')
+        }
+        written.push(record)
+      } catch (err: unknown) {
+        // Epoch changed mid-batch: clearAll already cleared the outbox, so
+        // there is nothing to roll back. Rethrow without rollback.
+        if (err instanceof Error && err.message === 'Outbox was cleared') {
+          throw err
+        }
+
+        // Roll back already-written records best-effort. If the epoch changed
+        // during rollback, stale writes are already skipped by the store guard.
+        if (resolved.getDataEpoch() === epoch) {
+          for (const w of written) {
+            try {
+              await resolved.deleteOutboxItem(w.clientMutationId, epoch)
+            } catch {
+              // Best-effort; swallow rollback failures so the original error propagates.
+            }
+          }
+        }
+        throw err
+      }
+    }
+
+    // Final epoch check before dispatching: a clearAll that landed during the
+    // last put would otherwise trigger a flush of a cleared outbox.
+    if (resolved.getDataEpoch() !== epoch) {
+      throw new Error('Outbox was cleared')
+    }
+
+    if (options?.dispatchEvent !== false) {
+      dispatchOutboxChanged()
+    }
+    return records
+  })
+}
+
 /** Remove an outbox item and its blobs. */
 export async function removeOutboxItem(
   clientMutationId: string,
@@ -292,10 +426,16 @@ export async function retryOutboxItem(
   store?: CatalogueStore,
 ): Promise<void> {
   const resolved = await resolveStore(store)
+  // Capture the epoch BEFORE queueing so an op that runs behind an in-flight
+  // flush can detect a clearAll (logout/401) and skip instead of capturing the
+  // post-clear epoch and resurrecting records.
+  const startEpoch = resolved.getDataEpoch()
   return serializeOnStore(resolved, async () => {
-    // Capture the epoch BEFORE reading the list so a clearAll that runs while
-    // this op is between the read and the write cannot resurrect the record.
-    const epoch = resolved.getDataEpoch()
+    // A clearAll that ran while this op was queued invalidated it: retrying a
+    // cleared outbox is a no-op (do not read or write anything).
+    if (resolved.getDataEpoch() !== startEpoch) return
+
+    const epoch = startEpoch
     const items = await resolved.listOutboxItems()
     const record = items.find((item) => item.clientMutationId === clientMutationId)
 

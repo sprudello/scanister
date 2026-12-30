@@ -5,6 +5,7 @@ import * as photosApi from '../api/photos'
 import * as collectionApi from '../api/collection'
 import * as router from '../app/router'
 import * as outbox from '../offline/Outbox'
+import * as pendingScans from '../offline/PendingScans'
 import { NetworkError } from '../lib/errors'
 import type { BrandDetail, BrandWithCounts, FlavourDetail, FlavourWithCounts } from '../api/catalog'
 import type { CompressedPhoto } from '../photos/compressImage'
@@ -19,6 +20,9 @@ vi.mock('../app/router', () => ({
 vi.mock('../offline/Outbox', () => ({
   enqueueOutboxMutation: vi.fn(),
   createClientMutationId: vi.fn(() => 'abc123'),
+}))
+vi.mock('../offline/PendingScans', () => ({
+  deletePendingScan: vi.fn(async () => {}),
 }))
 vi.mock('../photos/CapturePhoto', () => ({
   default: ({ onConfirm }: { onConfirm: (photo: CompressedPhoto) => void }) => (
@@ -659,6 +663,11 @@ describe('CreateEditionFlow', () => {
         source: 'OPEN_FOOD_FACTS',
       })
     })
+
+    // Successful online attach clears the stale pending scan for the code.
+    await waitFor(() => {
+      expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+    })
   })
 
   it('shows a warning but continues when the EAN attach fails', async () => {
@@ -675,10 +684,38 @@ describe('CreateEditionFlow', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
 
     expect(
-      await screen.findByText('Could not attach the barcode: EAN failed. You can still continue.'),
+      await screen.findByText(
+        'Could not attach the barcode: Something went wrong. You can still continue.',
+      ),
     ).toBeInTheDocument()
     // Still on the edition step with the editions list available.
     expect(screen.getByRole('heading', { name: 'Known editions' })).toBeInTheDocument()
+
+    // Attach failure does not clear the pending scan.
+    expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+  })
+
+  it('shows the ApiError message in the EAN attach warning when the server provides one', async () => {
+    const { ApiError } = await import('../api/client')
+    vi.mocked(catalogApi.createEan).mockRejectedValue(
+      new ApiError(400, 'UNKNOWN', 'Server said no'),
+    )
+    vi.mocked(catalogApi.listBrands).mockResolvedValue([makeBrand({ id: 'b1', name: 'Red Bull' })])
+    vi.mocked(catalogApi.getBrand).mockResolvedValue({
+      ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+      flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+    })
+
+    render(<CreateEditionFlow ean="4006381333931" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+
+    expect(
+      await screen.findByText(
+        'Could not attach the barcode: Server said no. You can still continue.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('attaches the EAN to a newly created flavour', async () => {
@@ -700,6 +737,30 @@ describe('CreateEditionFlow', () => {
         source: 'OURS',
       })
     })
+
+    // Successful online attach clears the stale pending scan for the code.
+    await waitFor(() => {
+      expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('12345678')
+    })
+  })
+
+  it('does not clear a pending scan when the flow has no EAN', async () => {
+    vi.mocked(catalogApi.listBrands).mockResolvedValue([makeBrand({ id: 'b1', name: 'Red Bull' })])
+    vi.mocked(catalogApi.getBrand).mockResolvedValue({
+      ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+      flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+    })
+
+    render(<CreateEditionFlow />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Original/ }))
+
+    await waitFor(() => {
+      expect(catalogApi.getFlavour).toHaveBeenCalledWith('f1')
+    })
+    // No EAN in the flow: nothing to clear.
+    expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
   })
 
   // -------------------------------------------------------------------------
@@ -1056,7 +1117,7 @@ describe('CreateEditionFlow', () => {
       })
       expect(
         await screen.findByText(
-          'Could not attach the barcode: Network error. You can still continue.',
+          'Could not attach the barcode: Something went wrong. You can still continue.',
         ),
       ).toBeInTheDocument()
 
@@ -1293,6 +1354,11 @@ describe('CreateEditionFlow', () => {
       // createEan attempted once; no warning error shown.
       expect(catalogApi.createEan).toHaveBeenCalledTimes(1)
       expect(screen.queryByText(/Could not attach the barcode/)).not.toBeInTheDocument()
+
+      // Offline enqueue of the EAN attach also clears the stale pending scan.
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
     })
 
     it('shows the form error and does not advance when enqueueing fails', async () => {

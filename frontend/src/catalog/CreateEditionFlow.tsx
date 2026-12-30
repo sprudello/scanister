@@ -38,6 +38,7 @@ import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { enqueueOutboxMutation, createClientMutationId } from '../offline/Outbox'
+import { deletePendingScan } from '../offline/PendingScans'
 import { isNetworkError } from '../lib/errors'
 import { en } from '../i18n/en'
 import { normalizeName } from '../lib/normalizeName'
@@ -188,6 +189,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       eanAttachedFor.add(flavourId)
       try {
         await createEan({ code: ean, flavourId, source: effectiveSource })
+        // EAN attached online: clear any stale pending scan for this code.
+        void deletePendingScan(ean).catch(() => {})
         setWarning(null)
       } catch (err: unknown) {
         // Network unavailable: queue the EAN attach so it syncs later. Keep the
@@ -199,6 +202,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
               payload: { code: ean, ...(flavourId ? { flavourId } : {}), source: effectiveSource },
               name: ean,
             })
+            // Queued offline: the pending scan is resolved by the sync flow,
+            // so clear it here too (best-effort).
+            void deletePendingScan(ean).catch(() => {})
             setWarning(null)
             return
           } catch {
@@ -210,7 +216,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         setWarning(
           en.createEdition.eanAttachWarning.replace(
             '{message}',
-            err instanceof Error && err.message ? err.message : en.common.errorTitle,
+            err instanceof ApiError && err.message ? err.message : en.common.errorTitle,
           ),
         )
       }

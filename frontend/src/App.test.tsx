@@ -135,6 +135,17 @@ vi.mock('./app/OutboxScreen', () => ({
     </div>
   ),
 }))
+vi.mock('./app/PendingScansScreen', () => ({
+  default: ({ onBack }: { onBack?: () => void }) => (
+    <div data-testid="pending-scans-screen">
+      pending-scans-screen{onBack ? ' with-back' : ''}
+      {onBack && <button onClick={onBack}>back</button>}
+    </div>
+  ),
+}))
+vi.mock('./offline/PendingScans', () => ({
+  clearPendingScans: vi.fn(async () => {}),
+}))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
   onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {
@@ -167,7 +178,6 @@ describe('App', () => {
     // installed so the real history API is used.
     window.history.replaceState({}, '', '/')
   })
-
   it('shows loading state initially', () => {
     vi.mocked(webauthn.getAuthStatus).mockReturnValue(new Promise(() => {}))
     render(<App />)
@@ -291,6 +301,10 @@ describe('App', () => {
 
     // After logout, AuthScreen remounts and calls getAuthStatus again (second mock returns unauthenticated)
     expect(await screen.findByRole('button', { name: 'Sign in with passkey' })).toBeInTheDocument()
+
+    // Pending scans are cleared on logout alongside the catalogue store.
+    const { clearPendingScans } = await import('./offline/PendingScans')
+    expect(clearPendingScans).toHaveBeenCalled()
   })
 
   it('shows an error state with retry when the auth status fetch fails', async () => {
@@ -860,6 +874,70 @@ describe('App', () => {
     expect(screen.getByTestId('outbox-screen')).toBeInTheDocument()
   })
 
+  it('shows Pending scans button in Me tab that navigates to /pending-scans', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    // Exact-name match so the button is not confused with the screen's back label.
+    const pendingButton = await screen.findByRole('button', { name: /^Pending scans$/ })
+    fireEvent.click(pendingButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/pending-scans')
+    })
+    expect(screen.getByTestId('pending-scans-screen')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /pending-scans', async () => {
+    window.history.replaceState({}, '', '/pending-scans')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not PendingScansScreen
+    expect(screen.queryByTestId('pending-scans-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('authenticated /pending-scans renders PendingScansScreen with a back button', async () => {
+    window.history.replaceState({}, '', '/pending-scans')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-scans-screen')).toBeInTheDocument()
+    })
+    // The screen receives onBack; clicking it navigates home.
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+  })
+
   it('renders AuthScreen when unauthenticated user visits /collection', async () => {
     window.history.replaceState({}, '', '/collection')
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
@@ -1178,5 +1256,112 @@ describe('App', () => {
     // The new user should be cached.
     const { loadCachedUser } = await import('./auth/authCache')
     expect(loadCachedUser()?.id).toBe('1')
+
+    // Pending scans are cleared when the identity changes too.
+    const { clearPendingScans } = await import('./offline/PendingScans')
+    expect(clearPendingScans).toHaveBeenCalled()
+  })
+
+  it('clears pending scans on authenticated startup when no cached user exists', async () => {
+    // No cached user (fresh session / corrupt cache / unavailable storage):
+    // pending scans from a previous session must not be kept.
+    const { loadCachedUser } = await import('./auth/authCache')
+    expect(loadCachedUser()).toBeNull()
+
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    // Wait for the authenticated shell to appear.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+
+    const { clearPendingScans } = await import('./offline/PendingScans')
+    await waitFor(() => {
+      expect(clearPendingScans).toHaveBeenCalled()
+    })
+
+    // Also assert that the catalogue store was cleared (meta.userId is null in mock,
+    // which does not match the authenticated user id, so clearLocalCatalogueData fires).
+    const { getCatalogueStore } = await import('./offline/CatalogueStore')
+    expect(getCatalogueStore).toHaveBeenCalled()
+    const results = vi.mocked(getCatalogueStore).mock.results
+    expect(results.length).toBeGreaterThan(0)
+    let cleared = false
+    for (const result of results) {
+      const store = await result.value
+      if (vi.mocked(store.clearAll).mock.calls.length > 0) cleared = true
+    }
+    expect(cleared).toBe(true)
+  })
+
+  it('does not clear local data when no cached user but meta.userId matches authenticated user', async () => {
+    // No cached user, but the catalogue store meta confirms this is the same user.
+    const { loadCachedUser } = await import('./auth/authCache')
+    expect(loadCachedUser()).toBeNull()
+
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    // Override the getCatalogueStore mock to return a store whose meta.userId matches.
+    const { getCatalogueStore } = await import('./offline/CatalogueStore')
+    const matchingUserId = authenticatedUser.id
+    type ResolvedCatalogueStore = Awaited<ReturnType<typeof getCatalogueStore>>
+    const matchingStore = {
+      memoryOnly: false,
+      clearAll: vi.fn(async () => {}),
+      getMeta: vi.fn(async () => ({
+        key: 'sync' as const,
+        cursor: null,
+        serverTime: null,
+        lastSyncedAt: null,
+        userId: matchingUserId,
+        schemaVersion: 1,
+      })),
+      applySyncResponse: vi.fn(async () => ({
+        key: 'sync' as const,
+        cursor: 0,
+        serverTime: '2026-12-30T12:00:00Z',
+        lastSyncedAt: '2026-12-30T12:00:00Z',
+        userId: matchingUserId,
+        schemaVersion: 1,
+      })),
+    } as unknown as ResolvedCatalogueStore
+    vi.mocked(getCatalogueStore).mockResolvedValueOnce(matchingStore)
+
+    render(<App />)
+
+    // Wait for the authenticated shell to appear.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+
+    // Neither clearAll nor clearPendingScans should have been called.
+    const { clearPendingScans } = await import('./offline/PendingScans')
+    expect(clearPendingScans).not.toHaveBeenCalled()
+
+    // Wait for the async getCatalogueStore().then() to settle, then check that
+    // clearAll was not called on any store instance.
+    await waitFor(() => {
+      const results = vi.mocked(getCatalogueStore).mock.results
+      expect(results.length).toBeGreaterThan(0)
+    })
+    const results = vi.mocked(getCatalogueStore).mock.results
+    let cleared = false
+    for (const result of results) {
+      const store = await result.value
+      if (vi.mocked(store.clearAll).mock.calls.length > 0) cleared = true
+    }
+    expect(cleared).toBe(false)
   })
 })

@@ -76,6 +76,17 @@ vi.mock('./app/OutboxScreen', () => ({
     </div>
   ),
 }))
+vi.mock('./app/PendingScansScreen', () => ({
+  default: ({ onBack }: { onBack?: () => void }) => (
+    <div data-testid="pending-scans-screen">
+      pending-scans-screen{onBack ? ' with-back' : ''}
+      {onBack && <button onClick={onBack}>back</button>}
+    </div>
+  ),
+}))
+vi.mock('./offline/PendingScans', () => ({
+  clearPendingScans: vi.fn(async () => {}),
+}))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
   onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {

@@ -106,6 +106,17 @@ Two-column grid of the user's owned editions on `/collection` (opened from the M
 - **Empty state:** centered message with a primary Scan action navigating to `/scan`.
 - **Deleted editions:** the backend omits deleted/merged editions from `GET /api/collections/me`, so they are hidden; any item with `deleted: true` is still rendered defensively as a non-tappable "Edition removed" card (grey placeholder, no tap target).
 
+### Pending scans (E2-S5)
+
+Mobile-first card list on `/pending-scans` for unknown/offline scans the user can resolve later.
+
+- **Cards:** each pending scan is a card with the EAN bold, the scanned date muted (DD.MM.YYYY via shared `formatDate`) and an optional draft summary (brand/flavour/edition entered offline) in secondary text.
+- **Actions:** primary Resolve and secondary Add details per item; Delete as a ghost button with inline confirmation ("Delete this pending scan?" Confirm Delete / Cancel). All buttons ≥44px tap targets.
+- **Candidate/result card:** the resolution candidate is shown below the list, one at a time: local edition/flavour, OFF product, still-not-found, or an offline/rate-limited/error friendly message (the pending scan is kept; its Resolve button retries — there is no separate Retry action inside the panel). Candidate actions as applicable: Open edition / Open flavour / Create edition / Enter manually / Create from my details, all ≥44px tap targets.
+- **Add details form:** inline form with Brand, Flavour, Edition, Place (optional) and Country (optional) fields; primary Save details plus ghost Cancel.
+- **States:** loading, empty and error+retry states (Retry shows a loading state while relisting); back button top-left in every state.
+- **Theming:** uses existing light/dark tokens only — no new colors.
+
 ### Sheets and modals
 
 - Mobile-style bottom sheets that slide up from the bottom edge.
