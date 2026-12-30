@@ -942,6 +942,222 @@ describe('CatalogueStore', () => {
   })
 
   // -------------------------------------------------------------------------
+  // CREATE_EDITION_FIND overlay (E11-S2)
+  // -------------------------------------------------------------------------
+
+  it('overlays pending CREATE_EDITION_FIND as a synthetic edition with resolved names (IDB)', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-atomic-brand',
+      type: 'CREATE_BRAND',
+      payload: { localId: 'local-b1', name: 'Atomic Brand' },
+      status: 'pending',
+      createdAt: '2026-12-30T21:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-atomic-flavour',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f1', brandId: 'local-b1', name: 'Atomic Flavour' },
+      status: 'pending',
+      createdAt: '2026-12-30T21:01:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-atomic-edition-find',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e1',
+        flavourId: 'local-f1',
+        name: 'Atomic Edition Find',
+        source: 'OURS',
+        clientFoundAt: '2026-12-30T21:02:00Z',
+        placeText: 'Berlin',
+        placeCountry: 'Germany',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T21:02:00Z',
+      createdAt: '2026-12-30T21:02:00Z',
+    })
+
+    const edition = await store.getEdition('local-e1')
+    expect(edition).not.toBeNull()
+    expect(edition?.id).toBe('local-e1')
+    expect(edition?.name).toBe('Atomic Edition Find')
+    expect(edition?.brandName).toBe('Atomic Brand')
+    expect(edition?.flavourName).toBe('Atomic Flavour')
+    expect(edition?.pending).toBe(true)
+
+    const editions = await store.listEditions()
+    expect(editions).toHaveLength(1)
+    expect(editions[0].id).toBe('local-e1')
+  })
+
+  it('overlays pending CREATE_EDITION_FIND as a synthetic edition with resolved names (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-atomic-brand',
+      type: 'CREATE_BRAND',
+      payload: { localId: 'local-b1', name: 'Atomic Brand' },
+      status: 'pending',
+      createdAt: '2026-12-30T21:10:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-atomic-flavour',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f1', brandId: 'local-b1', name: 'Atomic Flavour' },
+      status: 'pending',
+      createdAt: '2026-12-30T21:11:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-atomic-edition-find',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e1',
+        flavourId: 'local-f1',
+        name: 'Atomic Edition Find',
+        source: 'OURS',
+        clientFoundAt: '2026-12-30T21:12:00Z',
+        placeText: 'Berlin',
+        placeCountry: 'Germany',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T21:12:00Z',
+      createdAt: '2026-12-30T21:12:00Z',
+    })
+
+    const edition = await memStore.getEdition('local-e1')
+    expect(edition).not.toBeNull()
+    expect(edition?.brandName).toBe('Atomic Brand')
+    expect(edition?.flavourName).toBe('Atomic Flavour')
+    expect(edition?.pending).toBe(true)
+
+    const editions = await memStore.listEditions()
+    expect(editions).toHaveLength(1)
+    expect(editions[0].id).toBe('local-e1')
+
+    memStore.close()
+  })
+
+  it('overlays pending CREATE_EDITION_FIND on listCollection with distinct find id (IDB)', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-atomic-find',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e2',
+        flavourId: 'f1',
+        name: 'Atomic Find Edition',
+        source: 'OURS',
+        clientFoundAt: '2026-12-30T21:20:00Z',
+        placeText: 'Munich',
+        placeCountry: 'Germany',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T21:20:00Z',
+      createdAt: '2026-12-30T21:20:00Z',
+    })
+
+    const collection = await store.listCollection()
+    expect(collection).toHaveLength(1)
+    const pendingFind = collection[0]
+    expect(pendingFind.editionId).toBe('local-e2')
+    // The find id must be distinct from the edition id.
+    expect(pendingFind.id).toBe('find-local-e2')
+    expect(pendingFind.pending).toBe(true)
+    expect(pendingFind.photoId).toBeNull()
+    expect(pendingFind.clientFoundAt).toBe('2026-12-30T21:20:00Z')
+    expect(pendingFind.placeText).toBe('Munich')
+    expect(pendingFind.placeCountry).toBe('Germany')
+  })
+
+  it('overlays pending CREATE_EDITION_FIND on listCollection with distinct find id (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-atomic-find',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e2',
+        flavourId: 'f1',
+        name: 'Atomic Find Edition',
+        source: 'OURS',
+        clientFoundAt: '2026-12-30T21:30:00Z',
+        placeText: 'Hamburg',
+        placeCountry: 'Germany',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T21:30:00Z',
+      createdAt: '2026-12-30T21:30:00Z',
+    })
+
+    const collection = await memStore.listCollection()
+    expect(collection).toHaveLength(1)
+    const pendingFind = collection[0]
+    expect(pendingFind.editionId).toBe('local-e2')
+    expect(pendingFind.id).toBe('find-local-e2')
+    expect(pendingFind.pending).toBe(true)
+    expect(pendingFind.photoId).toBeNull()
+
+    memStore.close()
+  })
+
+  it('failed CREATE_EDITION_FIND still overlays pending edition and find', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-failed-atomic',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e3',
+        flavourId: 'f1',
+        name: 'Failed Atomic',
+        source: 'OURS',
+        clientFoundAt: '2026-12-30T21:40:00Z',
+      },
+      status: 'failed',
+      error: 'VALIDATION_ERROR',
+      scanTime: '2026-12-30T21:40:00Z',
+      createdAt: '2026-12-30T21:40:00Z',
+    })
+
+    // Failed records still overlay (isPendingRecord includes failed).
+    const edition = await store.getEdition('local-e3')
+    expect(edition).not.toBeNull()
+    expect(edition?.pending).toBe(true)
+
+    const collection = await store.listCollection()
+    expect(collection).toHaveLength(1)
+    expect(collection[0].editionId).toBe('local-e3')
+    expect(collection[0].pending).toBe(true)
+  })
+
+  it('deleting a CREATE_EDITION_FIND record removes both the edition and find overlay', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-delete-atomic',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e4',
+        flavourId: 'f1',
+        name: 'Delete Atomic',
+        source: 'OURS',
+        clientFoundAt: '2026-12-30T21:50:00Z',
+      },
+      status: 'pending',
+      scanTime: '2026-12-30T21:50:00Z',
+      createdAt: '2026-12-30T21:50:00Z',
+    })
+
+    // Before deletion: both overlays exist.
+    const editionBefore = await store.getEdition('local-e4')
+    expect(editionBefore).not.toBeNull()
+    const collectionBefore = await store.listCollection()
+    expect(collectionBefore).toHaveLength(1)
+
+    // Delete the record.
+    await store.deleteOutboxItem('mut-delete-atomic')
+
+    // After deletion: both overlays are gone.
+    const editionAfter = await store.getEdition('local-e4')
+    expect(editionAfter).toBeNull()
+    const collectionAfter = await store.listCollection()
+    expect(collectionAfter).toHaveLength(0)
+  })
+
+  // -------------------------------------------------------------------------
   // Optional synced points (E2-S7)
   // -------------------------------------------------------------------------
 

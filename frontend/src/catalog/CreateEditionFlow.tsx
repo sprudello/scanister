@@ -29,7 +29,6 @@ import {
   listBrands,
 } from '../api/catalog'
 import type { BrandDetail, BrandWithCounts, FlavourDetail, Source } from '../api/catalog'
-import { uploadPhoto } from '../api/photos'
 import CapturePhoto from '../photos/CapturePhoto'
 import type { CompressedPhoto } from '../photos/compressImage'
 import Button from '../components/ui/Button'
@@ -37,7 +36,14 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
-import { enqueueOutboxMutation, createClientMutationId } from '../offline/Outbox'
+import { submitSyncMutation } from '../api/sync'
+import { COUNTRIES, countryName } from '../lib/countries'
+import {
+  blobToBase64,
+  enqueueOutboxMutation,
+  resolveLocalId,
+  createClientMutationId,
+} from '../offline/Outbox'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
 import { deletePendingScan } from '../offline/PendingScans'
 import useOnlineStatus from '../lib/useOnlineStatus'
@@ -121,6 +127,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [showNewEditionForm, setShowNewEditionForm] = useState(false)
   const [editionNameInput, setEditionNameInput] = useState('')
   const [photo, setPhoto] = useState<CompressedPhoto | null>(null)
+  const [placeText, setPlaceText] = useState('')
+  const [countryCode, setCountryCode] = useState('')
   const [creatingEdition, setCreatingEdition] = useState(false)
   const [editionFormError, setEditionFormError] = useState<string | null>(null)
   const [createdEditionId, setCreatedEditionId] = useState<string | null>(null)
@@ -171,7 +179,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     }
   }, [step, brandNameInput])
 
-  // Debounced similar-flavour detection while typing on the flavour step.
+  // Debounced similar-flavour detection while typing on the flavour step. The
+  // brand id is resolved asynchronously (a local-... brand may already have a
+  // reconciled server alias) so warnings use the server scope when available.
   useEffect(() => {
     const active = step === 'flavour' && flavourNameInput.trim() !== '' && brandSelection !== null
     const brandId = brandSelection?.id
@@ -182,14 +192,19 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           setFlavourSimilar([])
           return
         }
-        void detectSimilarFlavours(flavourNameInput.trim(), { brandId })
-          .then((matches) => {
+        void (async () => {
+          try {
+            const resolvedBrandId = await resolveLocalId(brandId)
+            if (cancelled) return
+            const matches = await detectSimilarFlavours(flavourNameInput.trim(), {
+              brandId: resolvedBrandId,
+            })
             if (!cancelled) setFlavourSimilar(matches)
-          })
-          .catch((err: unknown) => {
+          } catch (err: unknown) {
             console.warn('Similar-name detection failed:', err)
             if (!cancelled) setFlavourSimilar([])
-          })
+          }
+        })()
       },
       active ? SIMILARITY_DEBOUNCE_MS : 0,
     )
@@ -465,6 +480,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     // Reset edition form state when switching flavours.
     setEditionNameInput('')
     setPhoto(null)
+    setPlaceText('')
+    setCountryCode('')
     setEditionFormError(null)
     setCreatedEditionId(null)
     setEditionScopedExact(false)
@@ -496,11 +513,18 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
 
     setCreatingFlavour(true)
     setFlavourFormError(null)
+    let effectiveBrandId = brandSelection.id
     try {
+      // Resolve local brand id to server id if available (analogous to the
+      // edition step's flavour resolution). When the brand is still pending
+      // locally with no alias yet, this stays a local-... id and the offline
+      // fallback below queues it for outbox reconciliation.
+      effectiveBrandId = await resolveLocalId(brandSelection.id)
+
       // Submit-time exact duplicate check (not relying on debounced state).
       let exact: boolean
       try {
-        exact = await hasExactLocalDuplicate(name, { kind: 'flavour', brandId: brandSelection.id })
+        exact = await hasExactLocalDuplicate(name, { kind: 'flavour', brandId: effectiveBrandId })
       } catch (err) {
         console.warn('Similar-name check failed:', err)
         setFlavourFormError(en.similarity.similarityCheckFailed)
@@ -512,8 +536,11 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       }
 
       // Both 'existing' and 'new' brand selections carry the id; use it directly (no createBrand call).
-      const brandId = brandSelection.id
-      const flavour = await createFlavour({ brandId, name, source: effectiveSource })
+      const flavour = await createFlavour({
+        brandId: effectiveBrandId,
+        name,
+        source: effectiveSource,
+      })
       notifyCatalogueMutation()
       // Clear stale editions state before entering the edition step.
       setFlavourDetail(null)
@@ -523,6 +550,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       // Reset edition form state for the new flavour.
       setEditionNameInput('')
       setPhoto(null)
+      setPlaceText('')
+      setCountryCode('')
       setEditionFormError(null)
       setCreatedEditionId(null)
       setEditionScopedExact(false)
@@ -544,13 +573,13 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         reloadBrands()
       } else if (isNetworkError(err)) {
         // Network unavailable: queue the flavour with a local id under the
-        // selected brand (which may itself be a local id). The outbox
-        // reconciliation rewrites the local brandId when the brand result arrives.
+        // selected brand. The brand id may itself be a local id; use the
+        // resolved id when an alias exists so the outbox submits the server id.
         try {
           const localId = `local-${createClientMutationId()}`
           await enqueueOutboxMutation({
             type: 'CREATE_FLAVOUR',
-            payload: { localId, brandId: brandSelection.id, name, source: effectiveSource },
+            payload: { localId, brandId: effectiveBrandId, name, source: effectiveSource },
             name,
           })
           // Clear stale editions state before entering the edition step.
@@ -561,6 +590,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
           // Reset edition form state for the new flavour.
           setEditionNameInput('')
           setPhoto(null)
+          setPlaceText('')
+          setCountryCode('')
           setEditionFormError(null)
           setCreatedEditionId(null)
           setEditionScopedExact(false)
@@ -608,6 +639,25 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setPhoto(captured)
   }
 
+  /** Build the payload for CREATE_EDITION_FIND mutations. */
+  const buildCreateEditionFindPayload = (
+    localId: string,
+    flavourId: string,
+    name: string,
+    source: Source,
+  ): Record<string, unknown> => {
+    const trimmedPlace = placeText.trim()
+    return {
+      localId,
+      flavourId,
+      name,
+      source,
+      clientFoundAt: new Date().toISOString(),
+      ...(trimmedPlace ? { placeText: trimmedPlace } : {}),
+      ...(countryCode ? { placeCountry: countryCode } : {}),
+    }
+  }
+
   const handleCreateEdition = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     // Double-submit guard: a second rapid submit must not start while the first
@@ -623,10 +673,16 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     setCreatingEdition(true)
     setEditionFormError(null)
     try {
+      // Resolve local flavour id to server id if available.
+      const effectiveFlavourId = await resolveLocalId(targetFlavourId)
+
       // Submit-time exact duplicate check (not relying on debounced state).
       let exact: boolean
       try {
-        exact = await hasExactLocalDuplicate(name, { kind: 'edition', flavourId: targetFlavourId })
+        exact = await hasExactLocalDuplicate(name, {
+          kind: 'edition',
+          flavourId: effectiveFlavourId,
+        })
       } catch (err) {
         console.warn('Similar-name check failed:', err)
         setEditionFormError(en.similarity.similarityCheckFailed)
@@ -637,28 +693,150 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         return
       }
 
-      // Stub creation without owning: never create a find here.
-      const created = await createEdition({
-        flavourId: targetFlavourId,
-        name,
-        source: effectiveSource,
-      })
-      notifyCatalogueMutation()
-
-      if (photo) {
-        try {
-          await uploadPhoto({ editionId: created.id, file: photo.full, preview: photo.preview })
-          notifyCatalogueMutation()
-        } catch {
-          // Photo upload failure is non-blocking: the stub already exists.
-          // Show warning and a continue button instead of navigating immediately.
-          setWarning(en.createEdition.photoUploadWarning)
-          setCreatedEditionId(created.id)
+      // Without photo: keep existing flow (stub creation without owning).
+      if (!photo) {
+        // Case C: targetFlavourId starts with local- (new brand/flavour queued offline).
+        // Cannot server-create edition with local flavour id; queue directly.
+        if (effectiveFlavourId.startsWith('local-')) {
+          const localId = `local-${createClientMutationId()}`
+          await enqueueOutboxMutation({
+            type: 'CREATE_EDITION',
+            payload: { localId, flavourId: effectiveFlavourId, name, source: effectiveSource },
+            name,
+          })
+          setCreatedEditionId(localId)
+          setNotice(en.createEdition.savedOffline)
           return
+        }
+
+        // Server flavour id: try direct create.
+        try {
+          const created = await createEdition({
+            flavourId: effectiveFlavourId,
+            name,
+            source: effectiveSource,
+          })
+          notifyCatalogueMutation()
+          navigate(`/editions/${encodeURIComponent(created.id)}`)
+          return
+        } catch (err: unknown) {
+          // ApiError 409 DUPLICATE_EDITION: redirect to existing edition.
+          if (
+            err instanceof ApiError &&
+            err.code === 'DUPLICATE_EDITION' &&
+            typeof err.details?.existingEditionId === 'string'
+          ) {
+            navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
+            return
+          }
+          // Network error: queue the edition with a local id.
+          if (isNetworkError(err)) {
+            try {
+              const localId = `local-${createClientMutationId()}`
+              await enqueueOutboxMutation({
+                type: 'CREATE_EDITION',
+                payload: { localId, flavourId: effectiveFlavourId, name, source: effectiveSource },
+                name,
+              })
+              setCreatedEditionId(localId)
+              setNotice(en.createEdition.savedOffline)
+              return
+            } catch {
+              // Enqueue failed: fall through to the normal error below.
+            }
+          }
+          // Non-network error (400/404/409 other): show field/form error.
+          throw err
         }
       }
 
-      navigate(`/editions/${encodeURIComponent(created.id)}`)
+      // With photo: atomic CREATE_EDITION_FIND flow.
+      const clientMutationId = createClientMutationId()
+      const localEditionId = `local-${createClientMutationId()}`
+      const payload = buildCreateEditionFindPayload(
+        localEditionId,
+        effectiveFlavourId,
+        name,
+        effectiveSource,
+      )
+
+      // Case C: targetFlavourId starts with local- (new brand/flavour queued offline).
+      // Cannot server-create composite with local flavour id; queue single CREATE_EDITION_FIND.
+      if (effectiveFlavourId.startsWith('local-')) {
+        await enqueueOutboxMutation({
+          clientMutationId,
+          type: 'CREATE_EDITION_FIND',
+          payload,
+          name,
+          scanTime: new Date().toISOString(),
+          fullBlob: photo.full,
+          previewBlob: photo.preview,
+        })
+        setCreatedEditionId(localEditionId)
+        setNotice(en.createEdition.savedOffline)
+        return
+      }
+
+      // Case A/B: server flavour id. Try direct submit when online.
+      if (online) {
+        try {
+          // Convert photo blobs to base64 for direct submit.
+          const fullBase64 = await blobToBase64(photo.full)
+          const previewBase64 = await blobToBase64(photo.preview)
+
+          const response = await submitSyncMutation({
+            clientMutationId,
+            type: 'CREATE_EDITION_FIND',
+            payload,
+            photo: { fullBase64, previewBase64 },
+          })
+          notifyCatalogueMutation()
+          if (ean) void deletePendingScan(ean).catch(() => {})
+          navigate(`/editions/${encodeURIComponent(String(response.result.id))}`)
+          return
+        } catch (err: unknown) {
+          // ApiError 409 DUPLICATE_EDITION: redirect to existing edition.
+          if (
+            err instanceof ApiError &&
+            err.code === 'DUPLICATE_EDITION' &&
+            typeof err.details?.existingEditionId === 'string'
+          ) {
+            navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
+            return
+          }
+          // Network error: queue the same mutation in outbox.
+          if (isNetworkError(err)) {
+            await enqueueOutboxMutation({
+              clientMutationId,
+              type: 'CREATE_EDITION_FIND',
+              payload,
+              name,
+              scanTime: new Date().toISOString(),
+              fullBlob: photo.full,
+              previewBlob: photo.preview,
+            })
+            setCreatedEditionId(localEditionId)
+            setNotice(en.createEdition.savedOffline)
+            return
+          }
+          // Non-network error (400/404/409 other): show field/form error.
+          throw err
+        }
+      } else {
+        // Case B: offline with server flavour id; queue single CREATE_EDITION_FIND.
+        await enqueueOutboxMutation({
+          clientMutationId,
+          type: 'CREATE_EDITION_FIND',
+          payload,
+          name,
+          scanTime: new Date().toISOString(),
+          fullBlob: photo.full,
+          previewBlob: photo.preview,
+        })
+        setCreatedEditionId(localEditionId)
+        setNotice(en.createEdition.savedOffline)
+        return
+      }
     } catch (err: unknown) {
       if (
         err instanceof ApiError &&
@@ -668,29 +846,6 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
         // Exact duplicate: redirect to the existing edition instead.
         navigate(`/editions/${encodeURIComponent(err.details.existingEditionId)}`)
         return
-      }
-      // Network unavailable: queue the edition with a local id. Do not attempt a
-      // photo upload offline (the outbox has no standalone photo type); if a photo
-      // was provided, surface the non-blocking photo warning alongside the queued
-      // status. Navigating to /editions/local-... would fail offline, so the saved
-      // status offers a button to the outbox instead.
-      if (isNetworkError(err)) {
-        try {
-          const localId = `local-${createClientMutationId()}`
-          await enqueueOutboxMutation({
-            type: 'CREATE_EDITION',
-            payload: { localId, flavourId: targetFlavourId, name, source: effectiveSource },
-            name,
-          })
-          setCreatedEditionId(localId)
-          setNotice(en.createEdition.savedOffline)
-          if (photo) {
-            setWarning(en.createEdition.photoUploadWarning)
-          }
-          return
-        } catch {
-          // Enqueue failed: fall through to the normal error below.
-        }
       }
       setEditionFormError(errorMessageFor(err, en.createEdition.editionsLoadFailed))
     } finally {
@@ -720,6 +875,8 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       // Reset edition form state on back.
       setEditionNameInput('')
       setPhoto(null)
+      setPlaceText('')
+      setCountryCode('')
       setEditionFormError(null)
       setCreatedEditionId(null)
       setEditionScopedExact(false)
@@ -963,14 +1120,59 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
                 {en.photoCapture.retake}
               </Button>
             ) : (
-              <CapturePhoto onConfirm={handlePhotoConfirmed} disabled={creatingEdition} />
+              <>
+                <CapturePhoto onConfirm={handlePhotoConfirmed} disabled={creatingEdition} />
+                <p className="m-0 text-sm text-text-muted">{en.createEdition.addPhotoHint}</p>
+              </>
             )}
           </div>
+
+          {photo && (
+            <>
+              <p className="m-0 text-sm text-text-muted">{en.createEdition.photoCreatesFindHint}</p>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="create-edition-place" className="text-sm font-bold">
+                  {en.findForm.placeLabel}
+                </label>
+                <input
+                  id="create-edition-place"
+                  type="text"
+                  maxLength={100}
+                  value={placeText}
+                  onChange={(e) => setPlaceText(e.target.value)}
+                  placeholder={en.findForm.placePlaceholder}
+                  className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="create-edition-country" className="text-sm font-bold">
+                  {en.findForm.countryLabel}
+                </label>
+                <select
+                  id="create-edition-country"
+                  value={countryCode}
+                  onChange={(e) => setCountryCode(e.target.value)}
+                  className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+                >
+                  <option value="">{en.findForm.noCountryOption}</option>
+                  {COUNTRIES.map((country) => (
+                    <option key={country.code} value={country.code}>
+                      {countryName(country.code)} ({country.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
 
           <Button type="submit" loading={creatingEdition} disabled={editionExactDuplicate}>
             {creatingEdition
               ? en.createEdition.creatingEdition
-              : en.createEdition.createEditionButton}
+              : photo
+                ? en.createEdition.createAndCollectButton
+                : en.createEdition.createOnlyButton}
           </Button>
         </form>
       )}

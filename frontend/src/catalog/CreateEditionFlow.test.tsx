@@ -3,6 +3,7 @@ import CreateEditionFlow from './CreateEditionFlow'
 import * as catalogApi from '../api/catalog'
 import * as photosApi from '../api/photos'
 import * as collectionApi from '../api/collection'
+import * as syncApi from '../api/sync'
 import * as router from '../app/router'
 import * as outbox from '../offline/Outbox'
 import * as syncManager from '../offline/SyncManager'
@@ -26,12 +27,21 @@ vi.mock('../api/photos', async (importOriginal) => {
   return { ...actual, uploadPhoto: vi.fn() }
 })
 vi.mock('../api/collection')
+vi.mock('../api/sync', () => ({
+  submitSyncMutation: vi.fn(),
+}))
 vi.mock('../app/router', () => ({
   navigate: vi.fn(),
 }))
 vi.mock('../offline/Outbox', () => ({
   enqueueOutboxMutation: vi.fn(),
+  enqueueOutboxMutations: vi.fn(),
+  blobToBase64: vi.fn(async () => {
+    // Mock implementation for tests: return a fake base64 string.
+    return 'ZmFrZWJhc2U2NA=='
+  }),
   createClientMutationId: vi.fn(() => 'abc123'),
+  resolveLocalId: vi.fn(async (id: string) => id),
 }))
 vi.mock('../offline/PendingScans', () => ({
   deletePendingScan: vi.fn(async () => {}),
@@ -152,6 +162,12 @@ describe('CreateEditionFlow', () => {
       isTitle: false,
       createdAt: '2026-01-01T00:00:00.000Z',
     })
+    vi.mocked(syncApi.submitSyncMutation).mockResolvedValue({
+      status: 'applied',
+      clientMutationId: 'abc123',
+      type: 'CREATE_EDITION_FIND',
+      result: { id: 'e-new', find: {} },
+    })
     vi.mocked(detectSimilarBrands).mockResolvedValue([])
     vi.mocked(detectSimilarFlavours).mockResolvedValue([])
     vi.mocked(detectSimilarEditions).mockResolvedValue([])
@@ -248,7 +264,7 @@ describe('CreateEditionFlow', () => {
     fireEvent.change(screen.getByLabelText('Edition name'), {
       target: { value: 'My Edition' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
     // createBrand called exactly once (not again in handleCreateFlavour).
     expect(catalogApi.createBrand).toHaveBeenCalledTimes(1)
@@ -550,7 +566,7 @@ describe('CreateEditionFlow', () => {
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'My Edition' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
     await waitFor(() => {
       expect(catalogApi.createEdition).toHaveBeenCalledWith({
@@ -565,7 +581,7 @@ describe('CreateEditionFlow', () => {
     expect(photosApi.uploadPhoto).not.toHaveBeenCalled()
   })
 
-  it('creates an edition with photo: uploads and navigates to the new edition', async () => {
+  it('creates an edition with photo: submits CREATE_EDITION_FIND and navigates to the new edition', async () => {
     render(<CreateEditionFlow />)
 
     fireEvent.change(await screen.findByLabelText('Brand name'), {
@@ -581,13 +597,19 @@ describe('CreateEditionFlow', () => {
       target: { value: 'My Edition' },
     })
     fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
-    fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
 
     await waitFor(() => {
-      expect(photosApi.uploadPhoto).toHaveBeenCalledWith({
-        editionId: 'e-new',
-        file: expect.any(Blob),
-        preview: expect.any(Blob),
+      expect(syncApi.submitSyncMutation).toHaveBeenCalledWith({
+        clientMutationId: 'abc123',
+        type: 'CREATE_EDITION_FIND',
+        payload: expect.objectContaining({
+          localId: 'local-abc123',
+          flavourId: 'f-new',
+          name: 'My Edition',
+          source: 'OURS',
+        }),
+        photo: { fullBase64: expect.any(String), previewBase64: expect.any(String) },
       })
     })
     await waitFor(() => {
@@ -595,8 +617,11 @@ describe('CreateEditionFlow', () => {
     })
   })
 
-  it('shows a warning and continue button when the photo upload fails', async () => {
-    vi.mocked(photosApi.uploadPhoto).mockRejectedValue(new Error('Upload failed'))
+  it('redirects to the existing edition on DUPLICATE_EDITION from submitSyncMutation', async () => {
+    const { ApiError } = await import('../api/client')
+    vi.mocked(syncApi.submitSyncMutation).mockRejectedValue(
+      new ApiError(409, 'DUPLICATE_EDITION', 'Edition exists', { existingEditionId: 'e-existing' }),
+    )
 
     render(<CreateEditionFlow />)
 
@@ -610,23 +635,13 @@ describe('CreateEditionFlow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
 
     fireEvent.change(await screen.findByLabelText('Edition name'), {
-      target: { value: 'My Edition' },
+      target: { value: 'Duplicate Name' },
     })
     fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
-    fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
 
-    expect(
-      await screen.findByText(
-        'Photo upload failed, but the edition was created. You can add a photo later.',
-      ),
-    ).toBeInTheDocument()
-    // navigate NOT called yet (stayed on edition step).
-    expect(router.navigate).not.toHaveBeenCalled()
-
-    // Click continue button to navigate.
-    fireEvent.click(screen.getByRole('button', { name: 'Continue to edition' }))
     await waitFor(() => {
-      expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      expect(router.navigate).toHaveBeenCalledWith('/editions/e-existing')
     })
   })
 
@@ -650,7 +665,7 @@ describe('CreateEditionFlow', () => {
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'Duplicate Name' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
     await waitFor(() => {
       expect(router.navigate).toHaveBeenCalledWith('/editions/e-existing')
@@ -677,7 +692,7 @@ describe('CreateEditionFlow', () => {
     fireEvent.change(await screen.findByLabelText('Edition name'), {
       target: { value: 'Duplicate Name' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
     await waitFor(() => {
       expect(router.navigate).toHaveBeenCalledWith('/editions/a%2Fb%20c')
@@ -1133,7 +1148,7 @@ describe('CreateEditionFlow', () => {
       fireEvent.change(await screen.findByLabelText('Edition name'), {
         target: { value: 'My Edition' },
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
       await waitFor(() => {
         expect(catalogApi.createEdition).toHaveBeenCalled()
@@ -1302,7 +1317,7 @@ describe('CreateEditionFlow', () => {
       fireEvent.change(screen.getByLabelText('Edition name'), {
         target: { value: 'My Edition' },
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
       await waitFor(() => {
         expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
@@ -1346,7 +1361,7 @@ describe('CreateEditionFlow', () => {
       fireEvent.change(await screen.findByLabelText('Edition name'), {
         target: { value: 'My Edition' },
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
       await waitFor(() => {
         expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
@@ -1644,7 +1659,7 @@ describe('CreateEditionFlow', () => {
       expect(img).toHaveAttribute('alt', '')
 
       // Button NOT disabled; creation proceeds.
-      const button = screen.getByRole('button', { name: 'Create edition' })
+      const button = screen.getByRole('button', { name: 'Create only' })
       expect(button).not.toBeDisabled()
       fireEvent.click(button)
 
@@ -1694,7 +1709,7 @@ describe('CreateEditionFlow', () => {
 
       expect(await screen.findByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
 
-      const button = screen.getByRole('button', { name: 'Create edition' })
+      const button = screen.getByRole('button', { name: 'Create only' })
       expect(button).toBeDisabled()
       fireEvent.click(button)
 
@@ -1741,7 +1756,7 @@ describe('CreateEditionFlow', () => {
       // Warning shows but does NOT block (exact under different flavour).
       expect(await screen.findByText('Summer Edition')).toBeInTheDocument()
 
-      const button = screen.getByRole('button', { name: 'Create edition' })
+      const button = screen.getByRole('button', { name: 'Create only' })
       expect(button).not.toBeDisabled()
       fireEvent.click(button)
 
@@ -1877,7 +1892,7 @@ describe('CreateEditionFlow', () => {
 
       // Warning shown but button NOT disabled.
       expect(await screen.findByText(en.similarity.editionsHeading)).toBeInTheDocument()
-      const button = screen.getByRole('button', { name: 'Create edition' })
+      const button = screen.getByRole('button', { name: 'Create only' })
       expect(button).not.toBeDisabled()
 
       fireEvent.click(button)
@@ -1942,8 +1957,8 @@ describe('CreateEditionFlow', () => {
       // Mock hasExactLocalDuplicate to return true for edition scope.
       vi.mocked(hasExactLocalDuplicate).mockResolvedValue(true)
 
-      // Click Create edition before debounce.
-      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+      // Click Create only before debounce.
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
       // Wait for the exact blocked message.
       expect(await screen.findByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
@@ -2142,7 +2157,7 @@ describe('CreateEditionFlow', () => {
       // no exact same-flavour match.
       expect(await screen.findByText(en.similarity.exactEditionBlocked)).toBeInTheDocument()
 
-      const button = screen.getByRole('button', { name: 'Create edition' })
+      const button = screen.getByRole('button', { name: 'Create only' })
       expect(button).toBeDisabled()
       fireEvent.click(button)
 
@@ -2207,14 +2222,14 @@ describe('CreateEditionFlow', () => {
       fireEvent.change(screen.getByLabelText('Edition name'), {
         target: { value: 'My Edition' },
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
 
       await waitFor(() => {
         expect(syncManager.notifyCatalogueMutation).toHaveBeenCalled()
       })
     })
 
-    it('calls notifyCatalogueMutation after a successful online photo upload', async () => {
+    it('calls notifyCatalogueMutation after a successful online photo submit', async () => {
       render(<CreateEditionFlow />)
 
       fireEvent.change(await screen.findByLabelText('Brand name'), {
@@ -2233,16 +2248,16 @@ describe('CreateEditionFlow', () => {
         target: { value: 'My Edition' },
       })
       fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
-      fireEvent.click(screen.getByRole('button', { name: 'Create edition' }))
+      // Clear notifications from brand/flavour/edition creation to isolate the final submit.
+      vi.mocked(syncManager.notifyCatalogueMutation).mockClear()
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
 
       await waitFor(() => {
-        expect(photosApi.uploadPhoto).toHaveBeenCalled()
+        expect(syncApi.submitSyncMutation).toHaveBeenCalled()
       })
-      // notifyCatalogueMutation called for both the edition create and the photo upload.
+      // notifyCatalogueMutation called once for the successful submit.
       await waitFor(() => {
-        expect(
-          vi.mocked(syncManager.notifyCatalogueMutation).mock.calls.length,
-        ).toBeGreaterThanOrEqual(2)
+        expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
       })
     })
 
@@ -2291,6 +2306,9 @@ describe('CreateEditionFlow', () => {
       const hint = await screen.findByText(en.offline.createEditionOfflineHint)
       expect(hint).toBeInTheDocument()
       expect(hint.closest('[role="status"]')).not.toBeNull()
+      // Hint mentions photos are saved offline.
+      expect(hint.textContent).toContain('photos')
+      expect(hint.textContent).toContain('saved')
     })
 
     it('does not show the offline hint notice when online', async () => {
@@ -2298,6 +2316,636 @@ describe('CreateEditionFlow', () => {
 
       await screen.findByRole('heading', { name: 'Choose a brand' })
       expect(screen.queryByText(en.offline.createEditionOfflineHint)).not.toBeInTheDocument()
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Photo + place/country flow (E11-S2)
+  // -------------------------------------------------------------------------
+
+  describe('photo and place/country', () => {
+    beforeEach(() => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+      vi.mocked(outbox.enqueueOutboxMutations).mockResolvedValue([])
+    })
+
+    it('shows place and country fields when a photo is attached', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      // Place/country fields NOT shown before photo.
+      expect(screen.queryByLabelText('Place (optional)')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Country (optional)')).not.toBeInTheDocument()
+
+      // Attach photo -> fields appear.
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      expect(await screen.findByLabelText('Place (optional)')).toBeInTheDocument()
+      expect(screen.getByLabelText('Country (optional)')).toBeInTheDocument()
+    })
+
+    it('submits place and country in the payload when provided', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+
+      fireEvent.change(screen.getByLabelText('Place (optional)'), {
+        target: { value: 'Berlin, Germany' },
+      })
+      fireEvent.change(screen.getByLabelText('Country (optional)'), {
+        target: { value: 'DE' },
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalledWith({
+          clientMutationId: 'abc123',
+          type: 'CREATE_EDITION_FIND',
+          payload: expect.objectContaining({
+            placeText: 'Berlin, Germany',
+            placeCountry: 'DE',
+          }),
+          photo: { fullBase64: expect.any(String), previewBase64: expect.any(String) },
+        })
+      })
+    })
+
+    it('queues CREATE_EDITION_FIND with same clientMutationId on network error during submit', async () => {
+      vi.mocked(syncApi.submitSyncMutation).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_EDITION_FIND')
+      expect(call.clientMutationId).toBe('abc123')
+      expect(call.name).toBe('My Edition')
+      expect(call.payload).toEqual(
+        expect.objectContaining({
+          localId: 'local-abc123',
+          flavourId: 'f-new',
+          name: 'My Edition',
+          source: 'OURS',
+        }),
+      )
+
+      // Saved-offline notice shown.
+      expect(await screen.findByText(en.createEdition.savedOffline)).toBeInTheDocument()
+    })
+
+    it('shows form error on non-network error during submit (e.g. 400)', async () => {
+      const { ApiError } = await import('../api/client')
+      vi.mocked(syncApi.submitSyncMutation).mockRejectedValue(
+        new ApiError(400, 'VALIDATION_ERROR', 'Invalid photo'),
+      )
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      // Form error shown; no queue.
+      expect(await screen.findByText('Invalid photo')).toBeInTheDocument()
+      expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+      expect(syncApi.submitSyncMutation).toHaveBeenCalledTimes(1)
+    })
+
+    it('queues CREATE_EDITION_FIND offline when useOnlineStatus is false', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_EDITION_FIND')
+      expect(call.clientMutationId).toBe('abc123')
+
+      // Saved-offline notice shown.
+      expect(await screen.findByText(en.createEdition.savedOffline)).toBeInTheDocument()
+    })
+
+    it('queues single CREATE_EDITION_FIND when targetFlavourId starts with local-', async () => {
+      // Use sequential ids to verify distinct clientMutationId and localEditionId.
+      let idCounter = 0
+      vi.mocked(outbox.createClientMutationId).mockImplementation(() => `id${++idCounter}`)
+
+      try {
+        vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+        vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+
+        render(<CreateEditionFlow />)
+
+        // Offline brand -> local-id1.
+        fireEvent.change(await screen.findByLabelText('Brand name'), {
+          target: { value: 'New Brand' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+        await screen.findByLabelText('Flavour name')
+
+        // Offline flavour under local brand -> local-id2.
+        fireEvent.change(screen.getByLabelText('Flavour name'), {
+          target: { value: 'Original' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+        await screen.findByLabelText('Edition name')
+
+        // Attach photo and create edition with local flavour id.
+        fireEvent.change(screen.getByLabelText('Edition name'), {
+          target: { value: 'My Edition' },
+        })
+        fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+        fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+        await waitFor(() => {
+          expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
+        })
+        const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[2][0]
+        expect(editionCall.type).toBe('CREATE_EDITION_FIND')
+        // clientMutationId is id3 (third call to createClientMutationId).
+        expect(editionCall.clientMutationId).toBe('id3')
+        expect(editionCall.name).toBe('My Edition')
+        expect(editionCall.payload).toEqual(
+          expect.objectContaining({
+            // localEditionId is local-id4 (fourth call to createClientMutationId).
+            localId: 'local-id4',
+            flavourId: 'local-id2',
+            name: 'My Edition',
+            source: 'OURS',
+          }),
+        )
+        expect(editionCall.fullBlob).toBeInstanceOf(Blob)
+        expect(editionCall.previewBlob).toBeInstanceOf(Blob)
+
+        // No batch call, no createEdition API call.
+        expect(outbox.enqueueOutboxMutations).not.toHaveBeenCalled()
+        expect(catalogApi.createEdition).not.toHaveBeenCalled()
+
+        // Saved-offline notice shown.
+        expect(await screen.findByText(en.createEdition.savedOffline)).toBeInTheDocument()
+      } finally {
+        // Restore the default id so later tests are not affected.
+        vi.mocked(outbox.createClientMutationId).mockReturnValue('abc123')
+      }
+    })
+
+    it('submits CREATE_EDITION_FIND with resolved local flavour alias when online', async () => {
+      vi.mocked(outbox.resolveLocalId).mockResolvedValue('f-reconciled')
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(syncApi.submitSyncMutation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'CREATE_EDITION_FIND',
+            payload: expect.objectContaining({
+              flavourId: 'f-reconciled',
+            }),
+          }),
+        )
+      })
+
+      // No enqueue when resolved to server id.
+      expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+
+      // Navigate to the new edition.
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      })
+
+      // Reset mock for subsequent tests.
+      vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => id)
+    })
+
+    it('photo offline path does not call blobToBase64', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(1)
+      })
+      const call = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+      expect(call.type).toBe('CREATE_EDITION_FIND')
+      expect(call.fullBlob).toBeInstanceOf(Blob)
+      expect(call.previewBlob).toBeInstanceOf(Blob)
+
+      // blobToBase64 not called when offline (blobs queued directly).
+      expect(outbox.blobToBase64).not.toHaveBeenCalled()
+    })
+
+    it('photo flow enqueue failure with network-like error does NOT queue plain CREATE_EDITION', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(outbox.enqueueOutboxMutation).mockRejectedValue(new NetworkError('offline'))
+
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      fireEvent.change(screen.getByLabelText('Edition name'), {
+        target: { value: 'My Edition' },
+      })
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+
+      // Form error shown; no fallback queue.
+      expect(await screen.findByText(en.createEdition.editionsLoadFailed)).toBeInTheDocument()
+
+      // All calls are CREATE_EDITION_FIND (no plain CREATE_EDITION).
+      const calls = vi.mocked(outbox.enqueueOutboxMutation).mock.calls
+      for (const call of calls) {
+        expect(call[0].type).toBe('CREATE_EDITION_FIND')
+      }
+
+      // Photo still visible/can retry.
+      expect(screen.getByRole('button', { name: 'Retake' })).toBeInTheDocument()
+    })
+
+    it('no-photo with local flavour id queues CREATE_EDITION directly without calling createEdition', async () => {
+      // Use sequential ids to verify distinct brand/flavour/edition temp ids.
+      let idCounter = 0
+      vi.mocked(outbox.createClientMutationId).mockImplementation(() => `id${++idCounter}`)
+
+      try {
+        vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+        vi.mocked(catalogApi.createFlavour).mockRejectedValue(new NetworkError('offline'))
+
+        render(<CreateEditionFlow />)
+
+        // Offline brand -> local-id1 (first createClientMutationId call).
+        fireEvent.change(await screen.findByLabelText('Brand name'), {
+          target: { value: 'New Brand' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+        await screen.findByLabelText('Flavour name')
+
+        // Offline flavour under local brand -> local-id2 (second call).
+        fireEvent.change(screen.getByLabelText('Flavour name'), {
+          target: { value: 'Original' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+        await screen.findByLabelText('Edition name')
+
+        // Create edition without photo under local flavour id.
+        fireEvent.change(screen.getByLabelText('Edition name'), {
+          target: { value: 'My Edition' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+
+        await waitFor(() => {
+          expect(outbox.enqueueOutboxMutation).toHaveBeenCalledTimes(3)
+        })
+
+        // Brand and flavour temp ids are distinct (id1, id2).
+        const brandCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[0][0]
+        expect(brandCall.type).toBe('CREATE_BRAND')
+        expect(brandCall.payload).toEqual(expect.objectContaining({ localId: 'local-id1' }))
+        const flavourCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[1][0]
+        expect(flavourCall.type).toBe('CREATE_FLAVOUR')
+        expect(flavourCall.payload).toEqual(
+          expect.objectContaining({ localId: 'local-id2', brandId: 'local-id1' }),
+        )
+
+        // Edition temp id is distinct (id3, third call).
+        const editionCall = vi.mocked(outbox.enqueueOutboxMutation).mock.calls[2][0]
+        expect(editionCall.type).toBe('CREATE_EDITION')
+        expect(editionCall.name).toBe('My Edition')
+        expect(editionCall.payload).toEqual({
+          localId: 'local-id3',
+          flavourId: 'local-id2',
+          name: 'My Edition',
+          source: 'OURS',
+        })
+
+        // No createEdition API call, no batch call.
+        expect(catalogApi.createEdition).not.toHaveBeenCalled()
+        expect(outbox.enqueueOutboxMutations).not.toHaveBeenCalled()
+
+        // Saved-offline notice shown.
+        expect(await screen.findByText(en.createEdition.savedOffline)).toBeInTheDocument()
+      } finally {
+        // Restore the default id so later tests are not affected.
+        vi.mocked(outbox.createClientMutationId).mockReturnValue('abc123')
+      }
+    })
+
+    it('capture button remains available when photo is not yet attached', async () => {
+      render(<CreateEditionFlow />)
+
+      fireEvent.change(await screen.findByLabelText('Brand name'), {
+        target: { value: 'New Brand' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+      await screen.findByLabelText('Flavour name')
+
+      fireEvent.change(screen.getByLabelText('Flavour name'), {
+        target: { value: 'Original' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+      await screen.findByLabelText('Edition name')
+
+      // Capture button visible before photo.
+      expect(screen.getByTestId('capture-photo')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retake' })).not.toBeInTheDocument()
+
+      // Attach photo -> capture replaced by retake.
+      fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+      await screen.findByRole('button', { name: 'Retake' })
+      expect(screen.queryByTestId('capture-photo')).not.toBeInTheDocument()
+    })
+
+    it('resolves local brand id before creating flavour when online', async () => {
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+
+      try {
+        // Mock resolveLocalId to return reconciled server id for the brand.
+        vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => {
+          if (id.startsWith('local-')) return 'b-reconciled'
+          return id
+        })
+
+        render(<CreateEditionFlow />)
+
+        // Offline brand -> local-... (queued).
+        fireEvent.change(await screen.findByLabelText('Brand name'), {
+          target: { value: 'New Brand' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+        await screen.findByLabelText('Flavour name')
+
+        // Fill flavour name and create (online, but brand id resolves to server).
+        fireEvent.change(screen.getByLabelText('Flavour name'), {
+          target: { value: 'Original' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+
+        await waitFor(() => {
+          expect(catalogApi.createFlavour).toHaveBeenCalledWith({
+            brandId: 'b-reconciled',
+            name: 'Original',
+            source: 'OURS',
+          })
+        })
+
+        // Duplicate check also used the resolved brand id.
+        expect(hasExactLocalDuplicate).toHaveBeenCalledWith('Original', {
+          kind: 'flavour',
+          brandId: 'b-reconciled',
+        })
+      } finally {
+        // Reset mock for subsequent tests.
+        vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => id)
+      }
+    })
+
+    it('resolves local brand id before detecting similar flavours', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+
+      try {
+        // Mock resolveLocalId to return reconciled server id for the brand.
+        vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => {
+          if (id.startsWith('local-')) return 'b-server'
+          return id
+        })
+
+        render(<CreateEditionFlow />)
+
+        // Offline brand -> local-... (queued).
+        fireEvent.change(await screen.findByLabelText('Brand name'), {
+          target: { value: 'New Brand' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+        await screen.findByLabelText('Flavour name')
+
+        // Type flavour name to trigger similar-flavour detection.
+        fireEvent.change(screen.getByLabelText('Flavour name'), {
+          target: { value: 'Originl' },
+        })
+
+        // Flush debounce so the effect runs and awaits resolveLocalId.
+        await flushDebounce()
+
+        // Assert detectSimilarFlavours was called with the resolved brand id.
+        await waitFor(() => {
+          expect(detectSimilarFlavours).toHaveBeenCalledWith('Originl', {
+            brandId: 'b-server',
+          })
+        })
+      } finally {
+        vi.useRealTimers()
+        // Reset mock for subsequent tests.
+        vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => id)
+      }
+    })
+
+    it('cancels stale similar-flavour detection when input changes during resolution', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      vi.mocked(catalogApi.createBrand).mockRejectedValue(new NetworkError('offline'))
+
+      // Create a deferred promise to control when resolveLocalId resolves.
+      let resolveDeferred: (value: string) => void = () => {}
+      const deferredPromise = new Promise<string>((resolve) => {
+        resolveDeferred = resolve
+      })
+
+      try {
+        // Mock resolveLocalId to return the deferred promise for local ids.
+        vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => {
+          if (id.startsWith('local-')) return await deferredPromise
+          return id
+        })
+
+        const matches: DetectedFlavour[] = [
+          {
+            id: 'f1',
+            brandId: 'b-server',
+            name: 'Original',
+            similarity: {
+              normalizedA: 'test',
+              normalizedB: 'test',
+              exact: false,
+              score: 0.8,
+              tokenOverlap: 0.5,
+              trigram: 0.7,
+              levenshtein: 0.9,
+              strong: true,
+            },
+          },
+        ]
+        vi.mocked(detectSimilarFlavours).mockResolvedValue(matches)
+
+        render(<CreateEditionFlow />)
+
+        // Offline brand -> local-... (queued).
+        fireEvent.change(await screen.findByLabelText('Brand name'), {
+          target: { value: 'New Brand' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+        await screen.findByLabelText('Flavour name')
+
+        // Type first flavour name to trigger similar-flavour detection.
+        fireEvent.change(screen.getByLabelText('Flavour name'), {
+          target: { value: 'Originl' },
+        })
+
+        // Flush debounce so the effect runs and awaits resolveLocalId (which is deferred).
+        await flushDebounce()
+
+        // Change the input before the deferred resolves. This cancels the first effect.
+        fireEvent.change(screen.getByLabelText('Flavour name'), {
+          target: { value: 'Origina' },
+        })
+
+        // Resolve the deferred promise (simulating slow network).
+        resolveDeferred('b-server')
+
+        // Flush microtasks and timers to let any pending work settle.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0)
+        })
+
+        // Assert that detectSimilarFlavours was NOT called with the stale name 'Originl'.
+        // The effect should have been cancelled before calling detectSimilarFlavours.
+        expect(detectSimilarFlavours).not.toHaveBeenCalledWith('Originl', {
+          brandId: 'b-server',
+        })
+
+        // No warning shown for the stale result.
+        expect(screen.queryByText(en.similarity.flavoursHeading)).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+        // Always resolve deferred to avoid hanging, even if test fails early.
+        resolveDeferred('b-server')
+        // Reset mock for subsequent tests.
+        vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => id)
+      }
     })
   })
 })

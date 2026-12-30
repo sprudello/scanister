@@ -2,10 +2,13 @@
 'use strict'
 
 /**
- * Offline E2E test for story E2-S7.
+ * Offline E2E test for stories E2-S7 and E11-S2.
  * Tests the full offline flow: sign in, create edition/find, go offline, close/reopen app,
  * catalogue/collection visible, scan known/unknown cans with photos, back online,
- * items on server exactly once.
+ * items on server exactly once. Also covers creating an edition with a photo while
+ * offline (edition+photo+find queued atomically and synced exactly once), and
+ * creating a NEW brand + flavour + edition with a photo offline (a single composite
+ * CREATE_EDITION_FIND queued, local IDs reconciled to server IDs, synced exactly once).
  *
  * Requires a fresh runtime-build server with an empty data dir on port 24752.
  */
@@ -147,7 +150,7 @@ async function runTests() {
     await page.getByRole('button', { name: 'Create flavour' }).click()
     await page.getByLabel('Edition name').waitFor()
     await page.getByLabel('Edition name').fill('Original 250ml')
-    await page.getByRole('button', { name: 'Create edition' }).click()
+    await page.getByRole('button', { name: 'Create only' }).click()
     await page.getByRole('button', { name: 'Add to my collection' }).waitFor({ timeout: 20000 })
     const editionUrl = page.url()
     const editionId = decodeURIComponent(editionUrl.split('/editions/')[1].split('?')[0])
@@ -220,6 +223,269 @@ async function runTests() {
     )
     await page.reload({ waitUntil: 'networkidle' })
     await page.getByRole('button', { name: 'Open brand Red Bull' }).waitFor({ timeout: 20000 })
+
+    // Offline create edition with photo (E11-S2): queues atomically and syncs exactly once.
+    await page.goto(BASE_URL + '/create', { waitUntil: 'networkidle' })
+    const brandButton = page.getByRole('button', { name: /Red Bull/ }).first()
+    await brandButton.waitFor({ timeout: 20000 })
+    await brandButton.click()
+    const flavourButton = page.getByRole('button', { name: /Original/ }).first()
+    await flavourButton.waitFor({ timeout: 20000 })
+    await flavourButton.click()
+    await page.getByRole('button', { name: 'Add new edition' }).waitFor({ timeout: 20000 })
+    await page.getByRole('button', { name: 'Add new edition' }).click()
+    await page.getByLabel('Edition name').fill('Offline Photo Edition')
+    await page.locator('input[type="file"]').waitFor()
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'offline-create.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByLabel('Place (optional)').fill('Basel')
+    await page.getByLabel('Country (optional)').selectOption('CH')
+
+    await context.setOffline(true)
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.getByText('Saved offline').waitFor({ timeout: 10000 })
+    console.log('OK offline create with photo queued (edition+find)')
+
+    await page.goto(BASE_URL + '/collection', { waitUntil: 'domcontentloaded' })
+    await page.getByText('Offline Photo Edition').first().waitFor({ timeout: 15000 })
+    await page.getByText('Waiting for network').first().waitFor({ timeout: 10000 })
+    console.log('OK offline create pending overlay visible in collection')
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'offline-create-pending.png') })
+
+    // Back online: outbox flushes; verify the edition and find landed on the server exactly once.
+    await context.setOffline(false)
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
+    await page.getByText('Catalogue up to date').waitFor({ timeout: 20000 })
+
+    // Wait until outbox store is empty (bounded condition, no fixed sleep).
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.length === 0
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+
+    const createCounts = await page.evaluate(async () => {
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: 'include' })
+        if (!r.ok) throw new Error(url + ' ' + r.status)
+        return r.json()
+      }
+      const coll = await get('/api/collections/me')
+      const allEditions = []
+      const brands = await get('/api/catalog/brands')
+      for (const b of brands) {
+        const bd = await get('/api/catalog/brands/' + b.id)
+        for (const f of bd.flavours) {
+          const fd = await get('/api/catalog/flavours/' + f.id)
+          for (const e of fd.editions) allEditions.push(e)
+        }
+      }
+      const editions = allEditions.filter((e) => e.name === 'Offline Photo Edition')
+      const items = coll.filter((c) => c.editionName === 'Offline Photo Edition')
+      const item = items[0]
+      return {
+        editionCount: editions.length,
+        findCount: items.length,
+        placeText: item ? item.placeText : null,
+        placeCountry: item ? item.placeCountry : null,
+        hasPhoto: Boolean(item && item.photoId),
+        isDiscoverer: Boolean(item && item.isDiscoverer)
+      }
+    })
+
+    if (
+      createCounts.editionCount !== 1 ||
+      createCounts.findCount !== 1 ||
+      createCounts.placeText !== 'Basel' ||
+      createCounts.placeCountry !== 'CH' ||
+      createCounts.hasPhoto !== true ||
+      createCounts.isDiscoverer !== true
+    ) {
+      throw new Error('offline create with photo not synced exactly once: ' + JSON.stringify(createCounts))
+    }
+    console.log('OK offline create with photo synced exactly once', JSON.stringify(createCounts))
+
+    // Return to home so the existing offline close/reopen block starts from the home route.
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
+
+    // Offline create of a NEW brand + flavour + edition with photo (E11-S2 composite):
+    // queues a SINGLE CREATE_EDITION_FIND that reconciles local IDs and syncs atomically.
+    await page.goto(BASE_URL + '/create', { waitUntil: 'networkidle' })
+    await page.getByLabel('Brand name').waitFor()
+    await context.setOffline(true)
+    await page.getByLabel('Brand name').fill('Offline Brand')
+    await page.getByRole('button', { name: 'Create brand' }).click()
+    await page.getByLabel('Flavour name').waitFor()
+    await page.getByLabel('Flavour name').fill('Offline Flavour')
+    await page.getByRole('button', { name: 'Create flavour' }).click()
+    await page.getByLabel('Edition name').waitFor()
+    await page.getByLabel('Edition name').fill('Offline Local Photo Edition')
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'offline-local.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByLabel('Place (optional)').fill('Lugano')
+    await page.getByLabel('Country (optional)').selectOption('CH')
+
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.getByText('Saved offline').waitFor({ timeout: 10000 })
+
+    // The "Saved offline" text can also match a stale notice from an earlier step, so
+    // confirm the composite mutation actually landed in the outbox (bounded condition).
+    try {
+      await page.waitForFunction(
+        async () => {
+          const db = await new Promise((res, rej) => {
+            const r = indexedDB.open('scanister-catalogue')
+            r.onsuccess = () => res(r.result)
+            r.onerror = () => rej(r.error)
+          })
+          const tx = db.transaction('outbox', 'readonly')
+          const all = await new Promise((res, rej) => {
+            const r = tx.objectStore('outbox').getAll()
+            r.onsuccess = () => res(r.result)
+            r.onerror = () => rej(r.error)
+          })
+          db.close()
+          return all.some(
+            (item) => item.type === 'CREATE_EDITION_FIND' && item.payload && item.payload.name === 'Offline Local Photo Edition'
+          )
+        },
+        undefined,
+        { timeout: 15000 }
+      )
+    } catch (e) {
+      console.log(
+        'OFFLINE_LOCAL_CREATE_BODY:',
+        (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 1200)
+      )
+      const outboxDump = await page.evaluate(async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return JSON.stringify(all)
+      })
+      console.log('OFFLINE_LOCAL_CREATE_OUTBOX:', outboxDump)
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'offline-create-local-fail.png') })
+      throw e
+    }
+    console.log('OK offline new brand/flavour edition with photo queued')
+
+    await page.goto(BASE_URL + '/collection', { waitUntil: 'domcontentloaded' })
+    await page.getByText('Offline Local Photo Edition').first().waitFor({ timeout: 15000 })
+    await page.getByText('Waiting for network').first().waitFor({ timeout: 10000 })
+    console.log('OK offline new brand/flavour pending overlay visible in collection')
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'offline-create-local-pending.png') })
+
+    // Back online: the single composite CREATE_EDITION_FIND flushes; local IDs are
+    // reconciled to server IDs and everything lands on the server exactly once.
+    await context.setOffline(false)
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
+    await page.getByText('Catalogue up to date').waitFor({ timeout: 20000 })
+
+    // Wait until outbox store is empty (bounded condition, no fixed sleep).
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.length === 0
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+
+    const localCreateCounts = await page.evaluate(async () => {
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: 'include' })
+        if (!r.ok) throw new Error(url + ' ' + r.status)
+        return r.json()
+      }
+      const brands = await get('/api/catalog/brands')
+      const brandMatches = brands.filter((b) => b.name === 'Offline Brand')
+      let flavourCount = 0
+      let editionCount = 0
+      for (const b of brandMatches) {
+        const bd = await get('/api/catalog/brands/' + b.id)
+        const flavourMatches = bd.flavours.filter((f) => f.name === 'Offline Flavour')
+        flavourCount += flavourMatches.length
+        for (const f of flavourMatches) {
+          const fd = await get('/api/catalog/flavours/' + f.id)
+          editionCount += fd.editions.filter((e) => e.name === 'Offline Local Photo Edition').length
+        }
+      }
+      const coll = await get('/api/collections/me')
+      const items = coll.filter((c) => c.editionName === 'Offline Local Photo Edition')
+      const item = items[0]
+      return {
+        brandCount: brandMatches.length,
+        flavourCount,
+        editionCount,
+        findCount: items.length,
+        placeText: item ? item.placeText : null,
+        placeCountry: item ? item.placeCountry : null,
+        hasPhoto: Boolean(item && item.photoId),
+        isDiscoverer: Boolean(item && item.isDiscoverer)
+      }
+    })
+
+    if (
+      localCreateCounts.brandCount !== 1 ||
+      localCreateCounts.flavourCount !== 1 ||
+      localCreateCounts.editionCount !== 1 ||
+      localCreateCounts.findCount !== 1 ||
+      localCreateCounts.placeText !== 'Lugano' ||
+      localCreateCounts.placeCountry !== 'CH' ||
+      localCreateCounts.hasPhoto !== true ||
+      localCreateCounts.isDiscoverer !== true
+    ) {
+      throw new Error(
+        'offline new brand/flavour edition+photo not synced exactly once: ' + JSON.stringify(localCreateCounts)
+      )
+    }
+    console.log('OK offline new brand/flavour edition+photo+find synced exactly once', JSON.stringify(localCreateCounts))
+
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
 
     // Offline: close/reopen app (reload), catalogue + collection visible from phone.
     await context.setOffline(true)

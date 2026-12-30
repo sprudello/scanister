@@ -175,7 +175,9 @@ export default function OutboxScreen({ onBack, onSynced }: Props) {
                   const formatted = formatDate(dateStr)
                   if (!formatted) return null
                   const template =
-                    item.type === 'CREATE_FIND' ? en.outbox.scanTime : en.outbox.createdTime
+                    item.type === 'CREATE_FIND' || item.type === 'CREATE_EDITION_FIND'
+                      ? en.outbox.scanTime
+                      : en.outbox.createdTime
                   return (
                     <p className="text-sm text-text-muted">
                       {template.replace('{date}', formatted)}

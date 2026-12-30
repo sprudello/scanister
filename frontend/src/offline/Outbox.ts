@@ -25,6 +25,13 @@ export type OutboxInput = {
   name?: string
   scanTime?: string
   createdAt?: string
+  /**
+   * Caller-supplied client mutation ID. Only accepted when it is a non-empty
+   * trimmed string; otherwise a fresh ID is generated. Lets an online composite
+   * request that hit a network error be retried with the SAME id so the server
+   * idempotency key stays stable.
+   */
+  clientMutationId?: string
 }
 
 export type FlushSummary = {
@@ -86,6 +93,60 @@ export function createClientMutationId(): string {
     }
   }
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** True when the caller supplied a non-empty trimmed client mutation ID. */
+function hasSuppliedClientMutationId(input: OutboxInput): boolean {
+  const supplied = input.clientMutationId
+  return typeof supplied === 'string' && supplied.trim().length > 0
+}
+
+/**
+ * Resolve the client mutation ID for an enqueue input: use the caller-supplied
+ * id when it is a non-empty trimmed string (so a retried composite request keeps
+ * the same server idempotency key), otherwise generate a fresh one. Callers must
+ * check {@link hasSuppliedClientMutationId} against the existing outbox first so
+ * a supplied id never silently overwrites an existing record.
+ */
+function resolveClientMutationId(input: OutboxInput): string {
+  const supplied = input.clientMutationId
+  if (typeof supplied === 'string' && supplied.trim().length > 0) return supplied
+  return createClientMutationId()
+}
+
+/** Payload fields that may reference a local temp ID and get alias-rewritten. */
+const ALIAS_FIELDS = ['brandId', 'flavourId', 'editionId'] as const
+
+/**
+ * Rewrite `brandId`/`flavourId`/`editionId` payload fields that still hold a
+ * local temp ID (`local-...`) to the server ID remembered in this store's alias
+ * map. Runs inside the per-store serialization lock, so an in-flight flush that
+ * finished just before this enqueue has already recorded its aliases and they
+ * are applied here atomically with the write. `localId` itself is never
+ * rewritten and no other field or blob is touched; the payload object is only
+ * copied when at least one field changes. Returns the input payload unchanged
+ * when nothing was rewritten.
+ */
+function rewritePayloadAliases(
+  store: CatalogueStore,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const map = aliasMaps.get(store)
+  if (!map || map.size === 0) return payload
+
+  let changed = false
+  const updated = { ...payload }
+  for (const field of ALIAS_FIELDS) {
+    const value = updated[field]
+    if (typeof value === 'string' && value.startsWith('local-')) {
+      const alias = map.get(value)
+      if (alias !== undefined) {
+        updated[field] = alias
+        changed = true
+      }
+    }
+  }
+  return changed ? updated : payload
 }
 
 /** Convert a Blob to base64 using chunked String.fromCharCode + btoa. */
@@ -191,6 +252,42 @@ export function dispatchOutboxChanged(): void {
 }
 
 /**
+ * In-memory alias map per store instance: local temp ID -> server ID assigned
+ * by the server for a CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION mutation.
+ * Kept in a WeakMap so it is garbage-collected with the store and does not
+ * survive a page reload (flow state intentionally resets).
+ */
+const aliasMaps = new WeakMap<CatalogueStore, Map<string, string>>()
+
+/** Remember that `localId` resolved to `serverId` for this store instance. */
+function rememberAlias(store: CatalogueStore, localId: string, serverId: string): void {
+  let map = aliasMaps.get(store)
+  if (!map) {
+    map = new Map()
+    aliasMaps.set(store, map)
+  }
+  map.set(localId, serverId)
+}
+
+/**
+ * Resolve a local temp ID (`local-...`) to the server ID remembered for it in
+ * this store's alias map. Returns the input unchanged when it is not a temp ID
+ * or no alias is known. Never throws on normal use.
+ */
+export async function resolveLocalId(localId: string, store?: CatalogueStore): Promise<string> {
+  if (!localId.startsWith('local-')) return localId
+
+  try {
+    const resolved = await resolveStore(store)
+    const map = aliasMaps.get(resolved)
+    return map?.get(localId) ?? localId
+  } catch {
+    // Never throw on normal use; fall back to the input.
+    return localId
+  }
+}
+
+/**
  * Rewrite temp IDs (`brandId`/`flavourId`/`editionId`) that still reference a
  * local temp ID, persist the updated records, and update the caller's snapshot
  * entries so later iterations submit the reconciled payloads. The item with
@@ -252,6 +349,15 @@ export async function enqueueOutboxMutation(
     const epoch = startEpoch
     const existing = await resolved.listOutboxItems()
 
+    // A caller-supplied id must never silently overwrite an existing record:
+    // reject instead of clobbering the stored item and its blobs.
+    if (hasSuppliedClientMutationId(input)) {
+      const suppliedId = input.clientMutationId as string
+      if (existing.some((item) => item.clientMutationId === suppliedId)) {
+        throw new Error('Outbox item already exists')
+      }
+    }
+
     // Compute next sequence number.
     let maxSeq = 0
     for (const item of existing) {
@@ -262,12 +368,12 @@ export async function enqueueOutboxMutation(
     const sequence = maxSeq + 1
 
     const createdAt = input.createdAt ?? new Date().toISOString()
-    const clientMutationId = createClientMutationId()
+    const clientMutationId = resolveClientMutationId(input)
 
     const record: OutboxRecord = {
       clientMutationId,
       type: input.type,
-      payload: input.payload ?? {},
+      payload: rewritePayloadAliases(resolved, input.payload ?? {}),
       status: 'pending',
       error: null,
       name: input.name,
@@ -325,6 +431,24 @@ export async function enqueueOutboxMutations(
     const epoch = startEpoch
     const existing = await resolved.listOutboxItems()
 
+    // A caller-supplied id must never silently overwrite an existing record:
+    // reject before writing anything so the batch is atomic (no partial writes).
+    // Track every id claimed by this batch too, so two inputs sharing one
+    // explicit id cannot overwrite each other's record/blobs.
+    const seenIds = new Set<string>(existing.map((item) => item.clientMutationId))
+
+    // First pass: validate caller-supplied ids against pre-existing outbox ids
+    // and previously supplied ids in this batch. Generated ids are resolved in
+    // the second pass (they must not collide with anything either).
+    for (const input of inputs) {
+      if (!hasSuppliedClientMutationId(input)) continue
+      const suppliedId = input.clientMutationId as string
+      if (seenIds.has(suppliedId)) {
+        throw new Error('Outbox item already exists')
+      }
+      seenIds.add(suppliedId)
+    }
+
     // Compute next sequence number; each input gets maxSeq + 1 + index so the
     // batch occupies a deterministic consecutive range in input order.
     let maxSeq = 0
@@ -338,12 +462,22 @@ export async function enqueueOutboxMutations(
     for (let i = 0; i < inputs.length; i++) {
       const input = inputs[i]
       const createdAt = input.createdAt ?? new Date().toISOString()
-      const clientMutationId = createClientMutationId()
+      const clientMutationId = resolveClientMutationId(input)
+
+      // Caller-supplied ids were validated in the first pass and are already
+      // in seenIds, so skip the collision check for them. Generated ids must
+      // not collide with pre-existing or earlier batch ids.
+      if (!hasSuppliedClientMutationId(input)) {
+        if (seenIds.has(clientMutationId)) {
+          throw new Error('Outbox item already exists')
+        }
+        seenIds.add(clientMutationId)
+      }
 
       const record: OutboxRecord = {
         clientMutationId,
         type: input.type,
-        payload: input.payload ?? {},
+        payload: rewritePayloadAliases(resolved, input.payload ?? {}),
         status: 'pending',
         error: null,
         name: input.name,
@@ -522,8 +656,8 @@ async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<
         payload,
       }
 
-      // CREATE_FIND requires both blobs; mark failed if missing.
-      if (item.type === 'CREATE_FIND') {
+      // CREATE_FIND and CREATE_EDITION_FIND require both blobs; mark failed if missing.
+      if (item.type === 'CREATE_FIND' || item.type === 'CREATE_EDITION_FIND') {
         if (!item.fullBlob || !item.previewBlob) {
           await store.putOutboxItem(
             {
@@ -559,7 +693,10 @@ async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<
         applied++
       }
 
-      // Reconcile temp IDs for created entities.
+      // Reconcile temp IDs for created entities. For CREATE_EDITION_FIND the
+      // result.id is the server edition id, but no other records reference it
+      // (the find/edition are one atomic mutation), so only
+      // CREATE_BRAND/CREATE_FLAVOUR/CREATE_EDITION reconcile.
       const resultId = response.result.id
       if (typeof resultId === 'string') {
         const localId =
@@ -573,6 +710,9 @@ async function runFlush(store: CatalogueStore, options?: FlushOptions): Promise<
             item.type === 'CREATE_EDITION'
           ) {
             await reconcileTempIds(store, items, item.clientMutationId, localId, resultId, epoch)
+            // Remember the alias so later lookups (e.g. resolveLocalId) can
+            // map the temp ID back to the server ID for this store instance.
+            rememberAlias(store, localId, resultId)
           }
         }
       }

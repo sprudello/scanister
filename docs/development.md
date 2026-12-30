@@ -144,7 +144,7 @@ What belongs where:
 
 ### Offline real-browser E2E (E2-S7)
 
-Story E2-S7 requires a real-browser test against the production build with the real service worker (no mocks). The test covers: sign in, create edition/find, go offline, close/reopen app, catalogue/collection visible, scan known/unknown cans with photos, back online, items on server exactly once.
+Story E2-S7 requires a real-browser test against the production build with the real service worker (no mocks). The test covers: sign in, create edition/find, go offline, close/reopen app, catalogue/collection visible, scan known/unknown cans with photos, back online, items on server exactly once. It also covers creating an edition with a photo offline (edition+photo+find queued and synced exactly once, E11-S2), and creating a NEW brand + flavour + edition with a photo offline (a single composite CREATE_EDITION_FIND is queued while offline, then reconciled to server IDs and synced atomically exactly once).
 
 **Requirements:**
 - Production runtime build (not dev/test)

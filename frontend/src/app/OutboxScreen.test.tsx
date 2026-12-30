@@ -411,6 +411,36 @@ describe('OutboxScreen', () => {
     expect(scanTimeElement.textContent).toMatch(/\d{2}\.\d{2}\.\d{4}/)
   })
 
+  it('renders CREATE_EDITION_FIND with label and scan time', async () => {
+    vi.mocked(Outbox.listOutboxItems).mockResolvedValue([
+      {
+        clientMutationId: 'm1',
+        type: 'CREATE_EDITION_FIND',
+        status: 'pending',
+        name: 'Test edition find',
+        scanTime: '2026-12-30T12:00:00Z',
+        sequence: 1,
+      },
+    ])
+
+    render(<OutboxScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Test edition find')).toBeInTheDocument()
+    })
+
+    // Type label from i18n
+    expect(screen.getByText('New edition and find')).toBeInTheDocument()
+
+    // Scan time displayed (not Created)
+    const scanTimeElement = screen.getByText(/Scanned/)
+    expect(scanTimeElement).toBeInTheDocument()
+    expect(scanTimeElement.textContent).toMatch(/\d{2}\.\d{2}\.\d{4}/)
+
+    // Delete button accessible name includes the type label
+    expect(screen.getByRole('button', { name: /Delete Test edition find/ })).toBeInTheDocument()
+  })
+
   it('formats createdAt when scanTime is not present', async () => {
     vi.mocked(Outbox.listOutboxItems).mockResolvedValue([
       {

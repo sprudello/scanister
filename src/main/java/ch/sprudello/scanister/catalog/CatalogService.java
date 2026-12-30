@@ -184,6 +184,11 @@ public class CatalogService {
             .orElseThrow(
                 () -> new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found"));
 
+    // Reject soft-deleted brands: they are invisible to clients and must not receive new flavours.
+    if (brand.deletedAt() != null) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found");
+    }
+
     String normalizedName = NameNormalizer.normalize(trimmedName);
     Instant now = clock.instant();
 
@@ -282,6 +287,23 @@ public class CatalogService {
             .findById(flavourId)
             .orElseThrow(() ->
                 new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+
+    // Reject soft-deleted flavours: they are invisible to clients and must not receive new
+    // editions.
+    if (flavour.deletedAt() != null) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found");
+    }
+
+    // Also reject if the flavour's brand is soft-deleted: the edition must not be creatable under a
+    // deleted brand.
+    BrandRepository.BrandRecord brand =
+        brandRepository
+            .findById(flavour.brandId())
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+    if (brand.deletedAt() != null) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found");
+    }
 
     String normalizedName = NameNormalizer.normalize(trimmedName);
     Instant now = clock.instant();

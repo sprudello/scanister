@@ -20,8 +20,8 @@
  * - Pending outbox items (E2-S3) overlay local reads as synthetic records;
  *   they are computed per read and never written into the stored stores.
  *   `ATTACH_EAN` codes are overlaid onto editions' `eans` arrays, and pending
- *   `CREATE_EDITION` parent names resolve through pending `CREATE_BRAND`/
- *   `CREATE_FLAVOUR` overlays (chained offline creations).
+ *   `CREATE_EDITION`/`CREATE_EDITION_FIND` parent names resolve through pending
+ *   `CREATE_BRAND`/`CREATE_FLAVOUR` overlays (chained offline creations).
  * - `lookupEan` resolves merged edition targets to their canonical edition.
  */
 
@@ -474,16 +474,36 @@ function syntheticEan(record: OutboxRecord): StoredEan | null {
 
 function syntheticFind(record: OutboxRecord): StoredFind | null {
   const payload = record.payload ?? {}
-  const editionId = typeof payload.editionId === 'string' ? payload.editionId : ''
+  // CREATE_EDITION_FIND carries the edition under `localId` (the atomic
+  // mutation creates both); CREATE_FIND carries it under `editionId`. Fall
+  // back to `editionId` so a legacy/edge payload still resolves.
+  let editionId: string
+  let id: string
+  if (record.type === 'CREATE_EDITION_FIND') {
+    const localId = typeof payload.localId === 'string' ? payload.localId : ''
+    editionId =
+      localId.length > 0 ? localId : typeof payload.editionId === 'string' ? payload.editionId : ''
+    // The find id must be distinct from the edition id; derive it from the
+    // localId (or the mutation id) so both never collide.
+    const findSeed = localId.length > 0 ? localId : record.clientMutationId
+    id = `find-${findSeed}`
+  } else {
+    editionId = typeof payload.editionId === 'string' ? payload.editionId : ''
+    id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
+  }
   if (editionId.length === 0) return null
-  const id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
   const fallbackTime = record.scanTime ?? record.createdAt ?? ''
   const clientFoundAt =
     typeof payload.clientFoundAt === 'string' ? payload.clientFoundAt : fallbackTime
   return {
     id,
     editionId,
-    photoId: typeof payload.photoId === 'string' ? payload.photoId : null,
+    // CREATE_EDITION_FIND uploads the photo only on flush; never fabricate a
+    // photo id for the pending overlay.
+    photoId:
+      record.type === 'CREATE_EDITION_FIND' || typeof payload.photoId !== 'string'
+        ? null
+        : payload.photoId,
     clientFoundAt,
     effectiveFoundAt: clientFoundAt,
     receivedAt: fallbackTime,
@@ -499,6 +519,23 @@ function syntheticFind(record: OutboxRecord): StoredFind | null {
 /** True when an outbox record should still overlay local reads. */
 function isPendingRecord(record: OutboxRecord): boolean {
   return record.status === 'pending' || record.status === 'sending' || record.status === 'failed'
+}
+
+/**
+ * True when a pending outbox record represents a (possibly synthetic) edition
+ * creation: plain `CREATE_EDITION` or the atomic `CREATE_EDITION_FIND`.
+ */
+function isEditionCreateRecord(record: OutboxRecord): boolean {
+  return record.type === 'CREATE_EDITION' || record.type === 'CREATE_EDITION_FIND'
+}
+
+/**
+ * True when a pending outbox record represents a find creation whose photo
+ * blobs travel with the record: plain `CREATE_FIND` or the atomic
+ * `CREATE_EDITION_FIND`.
+ */
+function isFindCreateRecord(record: OutboxRecord): boolean {
+  return record.type === 'CREATE_FIND' || record.type === 'CREATE_EDITION_FIND'
 }
 
 // ---------------------------------------------------------------------------
@@ -1216,7 +1253,7 @@ export class CatalogueStore {
       const stored = this.memEditions.get(id) ?? null
       if (stored) return this.withPendingEans({ ...stored }, id, pendingRecords)
       for (const record of pendingRecords) {
-        if (record.type !== 'CREATE_EDITION') continue
+        if (!isEditionCreateRecord(record)) continue
         const synthetic = this.buildPendingEdition(record)
         if (synthetic && synthetic.id === id)
           return this.withPendingEans(synthetic, id, pendingRecords)
@@ -1251,7 +1288,7 @@ export class CatalogueStore {
     for (const b of allBrands) brandIndex.set(b.id, b)
 
     for (const record of pendingRecords) {
-      if (record.type !== 'CREATE_EDITION') continue
+      if (!isEditionCreateRecord(record)) continue
       const synthetic = this.buildPendingEditionFromRecords(
         record,
         flavourIndex,
@@ -1273,7 +1310,7 @@ export class CatalogueStore {
       if (flavourId !== undefined) stored = stored.filter((e) => e.flavourId === flavourId)
       const pending: StoredEdition[] = []
       for (const record of pendingRecords) {
-        if (record.type !== 'CREATE_EDITION') continue
+        if (!isEditionCreateRecord(record)) continue
         const synthetic = this.buildPendingEdition(record)
         if (!synthetic) continue
         if (flavourId !== undefined && synthetic.flavourId !== flavourId) continue
@@ -1308,7 +1345,7 @@ export class CatalogueStore {
 
     const pending: StoredEdition[] = []
     for (const record of pendingRecords) {
-      if (record.type !== 'CREATE_EDITION') continue
+      if (!isEditionCreateRecord(record)) continue
       const synthetic = this.buildPendingEditionFromRecords(
         record,
         flavourIndex,
@@ -1506,7 +1543,7 @@ export class CatalogueStore {
       const stored = [...this.memCollection.values()].map((f) => ({ ...f }))
       const pending: StoredFind[] = []
       for (const record of this.memOutbox.values()) {
-        if (!isPendingRecord(record) || record.type !== 'CREATE_FIND') continue
+        if (!isPendingRecord(record) || !isFindCreateRecord(record)) continue
         const synthetic = syntheticFind(record)
         if (synthetic) pending.push(synthetic)
       }
@@ -1527,7 +1564,7 @@ export class CatalogueStore {
 
     const pending: StoredFind[] = []
     for (const record of outboxRecords) {
-      if (!isPendingRecord(record) || record.type !== 'CREATE_FIND') continue
+      if (!isPendingRecord(record) || !isFindCreateRecord(record)) continue
       const synthetic = syntheticFind(record)
       if (synthetic) pending.push(synthetic)
     }

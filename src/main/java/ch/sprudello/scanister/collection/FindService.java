@@ -3,8 +3,10 @@ package ch.sprudello.scanister.collection;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.auth.Timestamps;
+import ch.sprudello.scanister.catalog.BrandRepository;
 import ch.sprudello.scanister.catalog.CanonicalResolver;
 import ch.sprudello.scanister.catalog.EditionRepository;
+import ch.sprudello.scanister.catalog.FlavourRepository;
 import ch.sprudello.scanister.photos.PhotoRepository;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
@@ -25,6 +27,8 @@ public class FindService {
   private final FindRepository findRepository;
   private final PhotoRepository photoRepository;
   private final EditionRepository editionRepository;
+  private final FlavourRepository flavourRepository;
+  private final BrandRepository brandRepository;
   private final CanonicalResolver canonicalResolver;
   private final EffectiveTimeCalculator effectiveTimeCalculator;
   private final Clock clock;
@@ -34,6 +38,8 @@ public class FindService {
       FindRepository findRepository,
       PhotoRepository photoRepository,
       EditionRepository editionRepository,
+      FlavourRepository flavourRepository,
+      BrandRepository brandRepository,
       CanonicalResolver canonicalResolver,
       EffectiveTimeCalculator effectiveTimeCalculator,
       Clock clock,
@@ -41,6 +47,8 @@ public class FindService {
     this.findRepository = findRepository;
     this.photoRepository = photoRepository;
     this.editionRepository = editionRepository;
+    this.flavourRepository = flavourRepository;
+    this.brandRepository = brandRepository;
     this.canonicalResolver = canonicalResolver;
     this.effectiveTimeCalculator = effectiveTimeCalculator;
     this.clock = clock;
@@ -70,6 +78,19 @@ public class FindService {
     EditionRepository.EditionRecord edition =
         editionRepository.findById(editionId).orElseThrow(() -> notFoundEdition());
     if (edition.deletedAt() != null || edition.mergedIntoId() != null) {
+      throw notFoundEdition();
+    }
+
+    // Reject finds on editions whose parent flavour or brand is missing/soft-deleted: consistent
+    // with CatalogService guards, hidden data stays hidden.
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository.findById(edition.flavourId()).orElseThrow(() -> notFoundEdition());
+    if (flavour.deletedAt() != null) {
+      throw notFoundEdition();
+    }
+    BrandRepository.BrandRecord brand =
+        brandRepository.findById(flavour.brandId()).orElseThrow(() -> notFoundEdition());
+    if (brand.deletedAt() != null) {
       throw notFoundEdition();
     }
 

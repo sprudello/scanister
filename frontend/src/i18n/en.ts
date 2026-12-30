@@ -460,14 +460,15 @@ export const en = {
     editionNameLabel: 'Edition name',
     editionNamePlaceholder: 'e.g. Summer Edition 330ml',
     photoOptionalHeading: 'Photo (optional)',
-    createEditionButton: 'Create edition',
+    createAndCollectButton: 'Create and add to my collection',
+    createOnlyButton: 'Create only',
     creatingEdition: 'Creating…',
     editionNameRequired: 'Please enter an edition name.',
+    addPhotoHint: 'Add a photo to put it in your collection.',
+    photoCreatesFindHint: 'The photo creates your find for this edition.',
     continueToEdition: 'Continue to edition',
     // Non-blocking warnings
     eanAttachWarning: 'Could not attach the barcode: {message}. You can still continue.',
-    photoUploadWarning:
-      'Photo upload failed, but the edition was created. You can add a photo later.',
     savedOffline: 'Saved offline. It will sync when you are back online.',
   },
   catalogBrowse: {
@@ -623,6 +624,7 @@ export const en = {
       CREATE_EDITION: 'New edition',
       ATTACH_EAN: 'Barcode',
       CREATE_FIND: 'Find',
+      CREATE_EDITION_FIND: 'New edition and find',
       WISHLIST_ADD: 'Wish list',
       WISHLIST_REMOVE: 'Wish list',
     },
@@ -668,7 +670,7 @@ export const en = {
     photoUnavailable: 'Photo unavailable offline',
     findOfflineHint: 'Offline — your find will be saved on this phone and uploaded when online.',
     createEditionOfflineHint:
-      'Offline — new entries will be saved on this phone and uploaded when online. Photos need a network connection for now.',
+      'Offline — new entries and photos are saved on this phone and uploaded when online.',
     pendingSave: 'Saved offline. It will upload when you are online.',
   },
   pendingScans: {

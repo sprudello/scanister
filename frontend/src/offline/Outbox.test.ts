@@ -12,6 +12,7 @@ import {
   retryOutboxItem,
   flushOutbox,
   removeOutboxItem,
+  resolveLocalId,
   OUTBOX_CHANGED_EVENT,
 } from './Outbox'
 import type { MutationRequest, MutationResponse } from '../api/sync'
@@ -136,6 +137,38 @@ describe('Outbox', () => {
       const items = await listOutboxItems(store)
       expect(items).toHaveLength(1)
       expect(items[0].clientMutationId).toBe(record.clientMutationId)
+    })
+
+    it('preserves an explicit non-empty clientMutationId', async () => {
+      const record = await enqueueOutboxMutation(
+        { type: 'CREATE_BRAND', clientMutationId: 'explicit-id-123' },
+        store,
+      )
+
+      expect(record.clientMutationId).toBe('explicit-id-123')
+
+      const items = await listOutboxItems(store)
+      expect(items[0].clientMutationId).toBe('explicit-id-123')
+    })
+
+    it('generates a fresh id when clientMutationId is omitted', async () => {
+      const record = await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
+
+      expect(record.clientMutationId).toBeTruthy()
+      expect(record.clientMutationId.length).toBeGreaterThan(0)
+    })
+
+    it('generates a fresh id when clientMutationId is empty or whitespace', async () => {
+      const r1 = await enqueueOutboxMutation({ type: 'CREATE_BRAND', clientMutationId: '' }, store)
+      const r2 = await enqueueOutboxMutation(
+        { type: 'CREATE_FLAVOUR', clientMutationId: '   ' },
+        store,
+      )
+
+      expect(r1.clientMutationId).toBeTruthy()
+      expect(r2.clientMutationId).toBeTruthy()
+      expect(r1.clientMutationId).not.toBe('')
+      expect(r2.clientMutationId).not.toBe('   ')
     })
 
     it('assigns incrementing sequence numbers', async () => {
@@ -287,6 +320,325 @@ describe('Outbox', () => {
       expect(items).toHaveLength(0)
     })
 
+    it('reconciles temp IDs in CREATE_FIND after CREATE_EDITION', async () => {
+      // Enqueue a chain: edition -> find (find references the edition's localId).
+      await enqueueOutboxMutation(
+        { type: 'CREATE_EDITION', payload: { localId: 'local-ed', name: 'E' } },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'local-ed' },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        if (body.type === 'CREATE_EDITION') {
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'ed-server' },
+          }
+        }
+        if (body.type === 'CREATE_FIND') {
+          // The find payload should have been reconciled to use ed-server.
+          expect(body.payload.editionId).toBe('ed-server')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'find-server' },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(2)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+      // Both submitted in order: edition first, then find.
+      expect(submitMock.mock.calls[0][0].type).toBe('CREATE_EDITION')
+      expect(submitMock.mock.calls[1][0].type).toBe('CREATE_FIND')
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
+
+    it('reconciles brand -> flavour -> CREATE_EDITION_FIND and records aliases', async () => {
+      // Enqueue a chain: brand -> flavour -> atomic edition+find.
+      await enqueueOutboxMutation(
+        { type: 'CREATE_BRAND', payload: { localId: 'local-b', name: 'B' } },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FLAVOUR',
+          payload: { localId: 'local-f', brandId: 'local-b', name: 'F' },
+        },
+        store,
+      )
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e',
+            flavourId: 'local-f',
+            name: 'Atomic Edition',
+            source: 'OURS',
+            clientFoundAt: '2026-12-30T12:00:00Z',
+            placeText: 'Berlin',
+            placeCountry: 'Germany',
+          },
+          fullBlob: testBlob('full'),
+          previewBlob: testBlob('preview'),
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        if (body.type === 'CREATE_BRAND') {
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'b-server' },
+          }
+        }
+        if (body.type === 'CREATE_FLAVOUR') {
+          // The flavour payload should have been reconciled to use b-server.
+          expect(body.payload.brandId).toBe('b-server')
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'f-server' },
+          }
+        }
+        if (body.type === 'CREATE_EDITION_FIND') {
+          // The find payload should have been reconciled to use f-server.
+          expect(body.payload.flavourId).toBe('f-server')
+          expect(body.payload.localId).toBe('local-e')
+          expect(body.photo?.fullBase64).toBeTruthy()
+          expect(body.photo?.previewBase64).toBeTruthy()
+          return {
+            status: 'applied',
+            clientMutationId: body.clientMutationId,
+            type: body.type,
+            result: { id: 'e-server', find: { id: 'find-server' } },
+          }
+        }
+        throw new Error(`Unexpected type: ${body.type}`)
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(3)
+      expect(submitMock).toHaveBeenCalledTimes(3)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+
+      // Aliases recorded for brand and flavour; CREATE_EDITION_FIND is not aliased.
+      expect(await resolveLocalId('local-b', store)).toBe('b-server')
+      expect(await resolveLocalId('local-f', store)).toBe('f-server')
+      expect(await resolveLocalId('local-e', store)).toBe('local-e')
+      // Unknown local ID returns unchanged.
+      expect(await resolveLocalId('local-unknown', store)).toBe('local-unknown')
+      // Non-local IDs pass through unchanged.
+      expect(await resolveLocalId('server-id', store)).toBe('server-id')
+    })
+
+    it('replays CREATE_EDITION_FIND with the same clientMutationId after lost response', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+      const fixedCmid = 'fixed-cmid-123'
+
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: { localId: 'local-e', flavourId: 'f1', name: 'Atomic', source: 'OURS' },
+          fullBlob,
+          previewBlob,
+          clientMutationId: fixedCmid,
+        },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          // Simulate server applied but response lost.
+          throw new NetworkError('offline')
+        }
+        // Second attempt: server replays with the original result.
+        return {
+          status: 'replayed',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'e-server', find: { id: 'f-server' } },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].clientMutationId).toBe(fixedCmid)
+      expect(items[0].type).toBe('CREATE_EDITION_FIND')
+      expect(items[0].payload?.localId).toBe('local-e')
+      expect(items[0].fullBlob).toBeDefined()
+      expect(items[0].previewBlob).toBeDefined()
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+
+      // Flush again with force to bypass nextRetryAt.
+      const summary2 = await flushOutbox({ store, submit: submitMock, force: true })
+
+      expect(summary2.replayed).toBe(1)
+      expect(summary2.applied).toBe(0)
+      expect(summary2.pending).toBe(0)
+      expect(summary2.failed).toBe(0)
+
+      // Both submits used the same clientMutationId.
+      expect(submitMock.mock.calls[0][0].clientMutationId).toBe(fixedCmid)
+      expect(submitMock.mock.calls[1][0].clientMutationId).toBe(fixedCmid)
+      // Same payload submitted both times.
+      expect(submitMock.mock.calls[0][0].payload).toEqual(submitMock.mock.calls[1][0].payload)
+
+      const remaining = await listOutboxItems(store)
+      expect(remaining).toHaveLength(0)
+    })
+
+    it('resolveLocalId returns input unchanged when no aliases exist', async () => {
+      // No mutations flushed, so no aliases recorded.
+      expect(await resolveLocalId('local-xyz', store)).toBe('local-xyz')
+      expect(await resolveLocalId('server-id', store)).toBe('server-id')
+    })
+
+    it('does not record alias when submit rejects (no response)', async () => {
+      // Enqueue a brand mutation whose server ID would differ from the temp ID.
+      await enqueueOutboxMutation(
+        { type: 'CREATE_BRAND', payload: { localId: 'local-b', name: 'B' } },
+        store,
+      )
+
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => {
+        // The response never arrives; the alias must not be recorded.
+        throw new NetworkError('offline')
+      })
+
+      await flushOutbox({ store, submit: submitMock })
+
+      // The item is still pending (retryable) and no alias was recorded.
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(await resolveLocalId('local-b', store)).toBe('local-b')
+    })
+
+    it('rewrites payload aliases atomically when enqueued behind an in-flight flush', async () => {
+      // Seed a flavour whose temp ID will be aliased to f-server by the flush.
+      await enqueueOutboxMutation(
+        { type: 'CREATE_FLAVOUR', payload: { localId: 'local-f', brandId: 'b1', name: 'F' } },
+        store,
+      )
+
+      // Deferred submit keeps the flush in flight while we enqueue behind it.
+      let resolveSubmit!: (value: MutationResponse) => void
+      const deferred = new Promise<MutationResponse>((resolve) => {
+        resolveSubmit = resolve
+      })
+      const submitMock = vi.fn(async (): Promise<MutationResponse> => deferred)
+
+      const flushPromise = flushOutbox({ store, submit: submitMock })
+
+      // Wait until the flush is in flight (bounded, no sleeps).
+      await vi.waitFor(() => {
+        expect(submitMock).toHaveBeenCalledTimes(1)
+      })
+
+      // Enqueue a composite behind the in-flight flush WITHOUT awaiting. The
+      // enqueue runs inside the serialization lock after the flush finishes and
+      // records its alias, so flavourId must be rewritten to f-server before
+      // the record is written — even though resolveLocalId was never called.
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+      const enqueuePromise = enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e',
+            flavourId: 'local-f',
+            name: 'Atomic',
+            source: 'OURS',
+            clientFoundAt: '2026-12-30T12:00:00Z',
+          },
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      // Resolve the flush with the server ID; ensure cleanup even on failure.
+      try {
+        resolveSubmit({
+          status: 'applied',
+          clientMutationId: 'ignored',
+          type: 'CREATE_FLAVOUR',
+          result: { id: 'f-server' },
+        })
+
+        await flushPromise
+        const record = await enqueuePromise
+
+        // The stored payload was rewritten atomically at write time.
+        expect(record.payload?.flavourId).toBe('f-server')
+        expect(record.payload?.localId).toBe('local-e')
+        expect(record.fullBlob).toBeDefined()
+        expect(record.previewBlob).toBeDefined()
+
+        const items = await listOutboxItems(store)
+        expect(items).toHaveLength(1)
+        expect(items[0].payload?.flavourId).toBe('f-server')
+        expect(items[0].payload?.localId).toBe('local-e')
+      } finally {
+        // Make sure nothing hangs if an assertion above failed.
+        resolveSubmit({
+          status: 'applied',
+          clientMutationId: 'ignored',
+          type: 'CREATE_FLAVOUR',
+          result: { id: 'f-server' },
+        })
+      }
+
+      // Flush again: the submitted composite carries the aliased flavourId.
+      const submitMock2 = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        expect(body.type).toBe('CREATE_EDITION_FIND')
+        expect(body.payload.flavourId).toBe('f-server')
+        expect(body.payload.localId).toBe('local-e')
+        expect(body.photo?.fullBase64).toBeTruthy()
+        expect(body.photo?.previewBase64).toBeTruthy()
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'e-server', find: { id: 'find-server' } },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock2 })
+      expect(summary.applied).toBe(1)
+      expect(await listOutboxItems(store)).toHaveLength(0)
+    })
+
     it('counts replayed mutations', async () => {
       await enqueueOutboxMutation({ type: 'CREATE_BRAND' }, store)
 
@@ -309,6 +661,79 @@ describe('Outbox', () => {
 
     it('marks CREATE_FIND as failed when blobs are missing', async () => {
       await enqueueOutboxMutation({ type: 'CREATE_FIND', payload: { editionId: 'e1' } }, store)
+
+      const submitMock = vi.fn()
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.failed).toBe(1)
+      expect(submitMock).not.toHaveBeenCalled()
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('failed')
+      expect(items[0].error).toBe('VALIDATION_ERROR')
+    })
+
+    it('flushes a CREATE_EDITION_FIND with photo body and deletes the item', async () => {
+      const fullBlob = testBlob('full edition photo')
+      const previewBlob = testBlob('preview edition photo')
+
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e1',
+            flavourId: 'f1',
+            name: 'Atomic Edition',
+            source: 'OURS',
+            clientFoundAt: '2026-12-30T12:00:00Z',
+            placeText: 'Berlin',
+            placeCountry: 'Germany',
+          },
+          name: 'Atomic Edition',
+          scanTime: '2026-12-30T12:00:00Z',
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        expect(body.type).toBe('CREATE_EDITION_FIND')
+        expect(body.photo).toBeDefined()
+        expect(body.photo?.fullBase64).toBeTruthy()
+        expect(body.photo?.previewBase64).toBeTruthy()
+
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'edition-server' },
+        }
+      })
+
+      const summary = await flushOutbox({ store, submit: submitMock })
+
+      expect(summary.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(1)
+
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+    })
+
+    it('marks CREATE_EDITION_FIND as failed when blobs are missing', async () => {
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: {
+            localId: 'local-e2',
+            flavourId: 'f1',
+            name: 'No Photo Edition',
+            source: 'OURS',
+          },
+        },
+        store,
+      )
 
       const submitMock = vi.fn()
 
@@ -363,6 +788,62 @@ describe('Outbox', () => {
 
       expect(summary2.applied).toBe(1)
       expect(submitMock).toHaveBeenCalledTimes(2)
+
+      const remaining = await listOutboxItems(store)
+      expect(remaining).toHaveLength(0)
+    })
+
+    it('retries a CREATE_EDITION_FIND with the same clientMutationId after network error', async () => {
+      const fullBlob = testBlob('full')
+      const previewBlob = testBlob('preview')
+
+      await enqueueOutboxMutation(
+        {
+          type: 'CREATE_EDITION_FIND',
+          payload: { localId: 'local-e1', flavourId: 'f1', name: 'Atomic', source: 'OURS' },
+          fullBlob,
+          previewBlob,
+        },
+        store,
+      )
+
+      let callCount = 0
+      const submitMock = vi.fn(async (body: MutationRequest): Promise<MutationResponse> => {
+        callCount++
+        if (callCount === 1) {
+          throw new NetworkError('offline')
+        }
+        return {
+          status: 'applied',
+          clientMutationId: body.clientMutationId,
+          type: body.type,
+          result: { id: 'edition-server' },
+        }
+      })
+
+      const now = Date.now()
+      const summary1 = await flushOutbox({ store, submit: submitMock, now: () => now })
+
+      expect(summary1.pending).toBe(1)
+
+      const items = await listOutboxItems(store)
+      expect(items[0].status).toBe('pending')
+      expect(items[0].attempts).toBe(1)
+      // Blob retained for retry.
+      expect(items[0].fullBlob).toBeDefined()
+      expect(items[0].previewBlob).toBeDefined()
+
+      // Flush again after nextRetryAt; the same clientMutationId is reused so
+      // the server idempotency key stays stable across retries.
+      const later = now + 10000
+      const summary2 = await flushOutbox({ store, submit: submitMock, now: () => later })
+
+      expect(summary2.applied).toBe(1)
+      expect(submitMock).toHaveBeenCalledTimes(2)
+      // Both submits used the same clientMutationId.
+      expect(submitMock.mock.calls[0][0].clientMutationId).toBe(
+        submitMock.mock.calls[1][0].clientMutationId,
+      )
 
       const remaining = await listOutboxItems(store)
       expect(remaining).toHaveLength(0)
@@ -1126,6 +1607,159 @@ describe('Outbox', () => {
       } finally {
         putSpy.mockRestore()
       }
+    })
+
+    it('preserves explicit clientMutationId in batch inputs', async () => {
+      const records = await enqueueOutboxMutations(
+        [
+          { type: 'CREATE_BRAND', clientMutationId: 'batch-explicit-1' },
+          { type: 'CREATE_FLAVOUR' },
+        ],
+        store,
+      )
+
+      expect(records[0].clientMutationId).toBe('batch-explicit-1')
+      expect(records[1].clientMutationId).toBeTruthy()
+      expect(records[1].clientMutationId).not.toBe('batch-explicit-1')
+    })
+
+    it('rejects an explicit clientMutationId that already exists without overwriting', async () => {
+      const existing = await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1', note: 'original' },
+          fullBlob: testBlob('original-full'),
+          previewBlob: testBlob('original-preview'),
+          clientMutationId: 'dup-id-1',
+        },
+        store,
+      )
+
+      // Attempt to enqueue another record with the same explicit id.
+      await expect(
+        enqueueOutboxMutation(
+          {
+            type: 'CREATE_FIND',
+            payload: { editionId: 'e2', note: 'replacement' },
+            fullBlob: testBlob('new-full'),
+            previewBlob: testBlob('new-preview'),
+            clientMutationId: 'dup-id-1',
+          },
+          store,
+        ),
+      ).rejects.toThrow('Outbox item already exists')
+
+      // The original record and its blobs are intact.
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(1)
+      expect(items[0].clientMutationId).toBe(existing.clientMutationId)
+      expect(items[0].payload).toEqual({ editionId: 'e1', note: 'original' })
+      expect(items[0].fullBlob).toBeDefined()
+      expect(items[0].previewBlob).toBeDefined()
+
+      // Generated ids keep the existing behavior and still write.
+      const generated = await enqueueOutboxMutation(
+        { type: 'CREATE_BRAND', payload: { localId: 'local-b', name: 'B' } },
+        store,
+      )
+      expect(generated.clientMutationId).toBeTruthy()
+
+      const all = await listOutboxItems(store)
+      expect(all).toHaveLength(2)
+    })
+
+    it('rejects a batch containing an existing explicit clientMutationId without partial writes', async () => {
+      await enqueueOutboxMutation({ type: 'CREATE_BRAND', clientMutationId: 'batch-dup-1' }, store)
+
+      // The batch contains one existing explicit id; nothing may be written.
+      await expect(
+        enqueueOutboxMutations(
+          [
+            { type: 'CREATE_FLAVOUR', name: 'F1' },
+            { type: 'CREATE_EDITION', clientMutationId: 'batch-dup-1', name: 'E1' },
+            { type: 'CREATE_BRAND', name: 'B2' },
+          ],
+          store,
+        ),
+      ).rejects.toThrow('Outbox item already exists')
+
+      // Only the original record remains; no batch items were written.
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(1)
+      expect(items[0].clientMutationId).toBe('batch-dup-1')
+      expect(items[0].type).toBe('CREATE_BRAND')
+    })
+
+    it('rejects a batch with two inputs sharing one explicit clientMutationId', async () => {
+      // Seed a pre-existing record with blobs so we can prove nothing changed.
+      const existing = await enqueueOutboxMutation(
+        {
+          type: 'CREATE_FIND',
+          payload: { editionId: 'e1', note: 'original' },
+          fullBlob: testBlob('original-full'),
+          previewBlob: testBlob('original-preview'),
+          clientMutationId: 'pre-existing-1',
+        },
+        store,
+      )
+
+      // Two inputs in the same batch share one explicit id; the second must not
+      // overwrite the first. Nothing from the batch may be written.
+      await expect(
+        enqueueOutboxMutations(
+          [
+            {
+              type: 'CREATE_BRAND',
+              payload: { localId: 'local-b1', name: 'B1' },
+              clientMutationId: 'batch-shared-1',
+            },
+            {
+              type: 'CREATE_FLAVOUR',
+              payload: { localId: 'local-f1', name: 'F1' },
+              clientMutationId: 'batch-shared-1',
+            },
+          ],
+          store,
+        ),
+      ).rejects.toThrow('Outbox item already exists')
+
+      // Pre-existing contents and blobs are unchanged; no batch items written.
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(1)
+      expect(items[0].clientMutationId).toBe(existing.clientMutationId)
+      expect(items[0].payload).toEqual({ editionId: 'e1', note: 'original' })
+      expect(items[0].fullBlob).toBeDefined()
+      expect(items[0].previewBlob).toBeDefined()
+    })
+
+    it('rejects a batch whose later input duplicates an earlier fresh item, with zero writes', async () => {
+      // First input uses a fresh explicit id; the second input reuses that same
+      // id (duplicating an earlier batch item, not just a pre-existing one).
+      // The duplicate must be caught before any write.
+      await expect(
+        enqueueOutboxMutations(
+          [
+            { type: 'CREATE_BRAND', clientMutationId: 'batch-first-1', name: 'B1' },
+            { type: 'CREATE_FLAVOUR', clientMutationId: 'batch-first-1', name: 'F1' },
+          ],
+          store,
+        ),
+      ).rejects.toThrow('Outbox item already exists')
+
+      // Zero writes from the batch.
+      const items = await listOutboxItems(store)
+      expect(items).toHaveLength(0)
+
+      // A fresh generated-id batch still works after the rejection.
+      const records = await enqueueOutboxMutations(
+        [
+          { type: 'CREATE_BRAND', name: 'B2' },
+          { type: 'CREATE_FLAVOUR', name: 'F2' },
+        ],
+        store,
+      )
+      expect(records).toHaveLength(2)
+      expect(await listOutboxItems(store)).toHaveLength(2)
     })
 
     it('dispatches exactly one outbox-changed event for a batch', async () => {

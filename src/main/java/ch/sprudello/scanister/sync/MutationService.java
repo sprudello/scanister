@@ -32,7 +32,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class MutationService {
 
   private static final Set<String> SUPPORTED_TYPES =
-      Set.of("CREATE_BRAND", "CREATE_FLAVOUR", "CREATE_EDITION", "ATTACH_EAN", "CREATE_FIND");
+      Set.of(
+          "CREATE_BRAND",
+          "CREATE_FLAVOUR",
+          "CREATE_EDITION",
+          "ATTACH_EAN",
+          "CREATE_FIND",
+          "CREATE_EDITION_FIND");
 
   /** Base64 length bound for one photo variant; decoded bytes are bounded by PhotoService. */
   private static final int MAX_PHOTO_BASE64_LENGTH = 500_000;
@@ -106,10 +112,22 @@ public class MutationService {
           HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "payload must be a JSON object");
     }
 
-    // For CREATE_FIND: validate the photo shape, decode and prepare the files OUTSIDE the DB
-    // transaction. Errors before this point write no files; errors after do are cleaned up below.
+    // Sentinel for an in-transaction replay: a concurrent request with the same
+    // (user, clientMutationId) may have committed after our early lookup above but before we
+    // acquired the sole SQLite connection. Re-checking inside the transaction sees that commit and
+    // lets us replay instead of dispatching again (which would hit DUPLICATE_*/FIND_ALREADY_EXISTS
+    // and surface as a 409 rather than a replay). Allocated here so no throw happens after files
+    // are written below.
+    final StoredResult[] replayInside = new StoredResult[1];
+
+    // For CREATE_FIND and CREATE_EDITION_FIND: validate the photo shape, decode and prepare the
+    // files OUTSIDE the DB transaction. Errors before this point write no files; errors after do
+    // are cleaned up below.
     PhotoRepository.PhotoRecord preparedPhoto = null;
     String editionId = null;
+    String flavourId = null;
+    String name = null;
+    String source = null;
     String clientFoundAt = null;
     String placeText = null;
     String placeCountry = null;
@@ -137,20 +155,48 @@ public class MutationService {
 
       preparedPhoto =
           photoService.prepareUploadBytes(editionId, fullBytes, previewBytes, user.id());
+    } else if ("CREATE_EDITION_FIND".equals(type)) {
+      Object photoValue = body.get("photo");
+      if (!(photoValue instanceof Map<?, ?>)) {
+        throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "photo is required for CREATE_EDITION_FIND");
+      }
+      @SuppressWarnings("unchecked")
+      Map<String, Object> photo = (Map<String, Object>) photoValue;
+      String fullBase64 = requireNonEmptyString(photo, "fullBase64");
+      String previewBase64 = requireNonEmptyString(photo, "previewBase64");
+
+      byte[] fullBytes = decodePhoto(fullBase64);
+      byte[] previewBytes = decodePhoto(previewBase64);
+
+      flavourId = JsonBody.strictString(payload, "flavourId");
+      if (flavourId == null || flavourId.isBlank()) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "flavourId is required");
+      }
+      name = JsonBody.strictString(payload, "name");
+      source = JsonBody.strictString(payload, "source");
+      clientFoundAt = JsonBody.strictString(payload, "clientFoundAt");
+      placeText = JsonBody.strictString(payload, "placeText");
+      placeCountry = JsonBody.strictString(payload, "placeCountry");
+
+      preparedPhoto =
+          photoService.prepareUploadBytesForNewEdition(fullBytes, previewBytes, user.id());
     }
 
     final PhotoRepository.PhotoRecord finalPreparedPhoto = preparedPhoto;
     final String finalEditionId = editionId;
+    final String finalFlavourId = flavourId;
+    final String finalName = name;
+    final String finalSource = source;
     final String finalClientFoundAt = clientFoundAt;
     final String finalPlaceText = placeText;
     final String finalPlaceCountry = placeCountry;
 
-    // Sentinel for an in-transaction replay: a concurrent request with the same
-    // (user, clientMutationId) may have committed after our early lookup above but before we
-    // acquired the sole SQLite connection. Re-checking inside the transaction sees that commit and
-    // lets us replay instead of dispatching again (which would hit DUPLICATE_*/FIND_ALREADY_EXISTS
-    // and surface as a 409 rather than a replay).
-    final StoredResult[] replayInside = new StoredResult[1];
+    // Set to true only on the normal success path so the finally block keeps the files; every
+    // other exit (replay, error, Error) discards them.
+    boolean keepPreparedFiles = false;
 
     try {
       Map<String, Object> result =
@@ -181,6 +227,43 @@ public class MutationService {
                         finalPlaceText,
                         finalPlaceCountry);
                   }
+                  case "CREATE_EDITION_FIND" -> {
+                    Map<String, Object> edition =
+                        catalogService.createEdition(
+                            finalFlavourId, finalName, finalSource, user.id());
+                    String newEditionId = (String) edition.get("id");
+
+                    // Build a copy of the prepared photo record with the new edition id.
+                    PhotoRepository.PhotoRecord photoWithEdition =
+                        new PhotoRepository.PhotoRecord(
+                            finalPreparedPhoto.id(),
+                            newEditionId,
+                            finalPreparedPhoto.userId(),
+                            finalPreparedPhoto.fileKey(),
+                            finalPreparedPhoto.previewKey(),
+                            finalPreparedPhoto.bytes(),
+                            finalPreparedPhoto.previewBytes(),
+                            finalPreparedPhoto.width(),
+                            finalPreparedPhoto.height(),
+                            finalPreparedPhoto.isTitle(),
+                            finalPreparedPhoto.createdAt(),
+                            finalPreparedPhoto.deletedAt());
+
+                    photoService.savePreparedPhoto(photoWithEdition);
+
+                    Map<String, Object> find =
+                        findService.createFind(
+                            user,
+                            newEditionId,
+                            photoWithEdition.id(),
+                            finalClientFoundAt,
+                            finalPlaceText,
+                            finalPlaceCountry);
+
+                    Map<String, Object> combined = new LinkedHashMap<>(edition);
+                    combined.put("find", find);
+                    yield combined;
+                  }
                   default ->
                       throw new ApiException(
                           HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Unsupported mutation type");
@@ -191,38 +274,28 @@ public class MutationService {
             return applied;
           });
 
-      if (replayInside[0] != null) {
-        // We prepared photo files before the transaction but must not dispatch: clean them up so
-        // no orphaned files remain, then replay the stored result.
-        if (finalPreparedPhoto != null) {
-          photoService.discardUploadedFiles(finalPreparedPhoto);
-        }
-        StoredResult raced = replayInside[0];
-        // Legacy rows store the raw result without a type wrapper: replay them using the request
-        // type instead of rejecting. Only an explicit different stored type is a mismatch.
-        if (raced.type() != null && !type.equals(raced.type())) {
-          throw new ApiException(
-              HttpStatus.BAD_REQUEST,
-              "VALIDATION_ERROR",
-              "clientMutationId was used for a different mutation type");
-        }
-        return response(
-            "replayed",
-            clientMutationId,
-            raced.type() != null ? raced.type() : type,
-            raced.result());
+      if (replayInside[0] == null) {
+        keepPreparedFiles = true;
+        return response("applied", clientMutationId, type, result);
       }
 
-      return response("applied", clientMutationId, type, result);
+      // We prepared photo files before the transaction but must not dispatch: replay the stored
+      // result. The finally block discards the prepared files (keepPreparedFiles stays false).
+      StoredResult raced = replayInside[0];
+      // Legacy rows store the raw result without a type wrapper: replay them using the request
+      // type instead of rejecting. Only an explicit different stored type is a mismatch.
+      if (raced.type() != null && !type.equals(raced.type())) {
+        throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "clientMutationId was used for a different mutation type");
+      }
+      return response(
+          "replayed", clientMutationId, raced.type() != null ? raced.type() : type, raced.result());
     } catch (RuntimeException e) {
-      // Clean up any files written for this mutation: the transaction rolled back the photo row,
-      // so we use the record's keys directly (no DB lookup).
-      if (finalPreparedPhoto != null) {
-        photoService.discardUploadedFiles(finalPreparedPhoto);
-      }
-
       // Concurrent duplicate race: another request inserted the same clientMutationId. Replay its
-      // stored result if present; otherwise rethrow.
+      // stored result if present; otherwise rethrow. The finally block discards the prepared files
+      // on every exit path (keepPreparedFiles stays false here).
       if (e instanceof DataIntegrityViolationException) {
         Optional<String> raced = mutationRepository.findResultJson(user.id(), clientMutationId);
         if (raced.isPresent()) {
@@ -244,6 +317,13 @@ public class MutationService {
       }
 
       throw e;
+    } finally {
+      // Clean up any files written for this mutation on every non-success exit (including Error):
+      // the transaction rolled back the photo row, so we use the record's keys directly (no DB
+      // lookup). On the normal success path keepPreparedFiles is true and the files stay.
+      if (!keepPreparedFiles && finalPreparedPhoto != null) {
+        photoService.discardUploadedFiles(finalPreparedPhoto);
+      }
     }
   }
 

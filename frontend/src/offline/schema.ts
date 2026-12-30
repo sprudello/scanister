@@ -184,6 +184,8 @@ export type PendingMutationType =
   | 'CREATE_EDITION'
   | 'ATTACH_EAN'
   | 'CREATE_FIND'
+  /** Atomic edition + photo + find (E11-S2); carries `fullBlob`/`previewBlob`. */
+  | 'CREATE_EDITION_FIND'
   | 'WISHLIST_ADD'
   | 'WISHLIST_REMOVE'
 

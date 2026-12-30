@@ -119,6 +119,28 @@ public class PhotoService {
       throw notFoundEdition();
     }
 
+    return prepareUploadBytesInternal(editionId, fullBytes, previewBytes, userId);
+  }
+
+  /**
+   * Validates and writes photo files to disk without inserting the DB row. Returns a {@link
+   * PhotoRepository.PhotoRecord} with UUID id/clock that can be passed to {@link
+   * #savePreparedPhoto}. Callers must clean up files via {@link #discardUploadedFiles} if the
+   * mutation fails afterwards. The editionId is not validated against the database; use this when
+   * the edition will be created in the same transaction and you need to set the editionId on the
+   * record before saving it.
+   */
+  public PhotoRepository.PhotoRecord prepareUploadBytesForNewEdition(
+      byte[] fullBytes, byte[] previewBytes, String userId) {
+    return prepareUploadBytesInternal("", fullBytes, previewBytes, userId);
+  }
+
+  /**
+   * Shared implementation for preparing photo uploads: validates sizes and images, writes files to
+   * disk, and returns a prepared record. The editionId is used as-is without validation.
+   */
+  private PhotoRepository.PhotoRecord prepareUploadBytesInternal(
+      String editionId, byte[] fullBytes, byte[] previewBytes, String userId) {
     // Size limits are checked on the raw bytes before any parsing.
     checkSize(fullBytes, false);
     checkSize(previewBytes, true);
@@ -134,16 +156,17 @@ public class PhotoService {
       Files.createDirectories(dir);
       writeFile(dir.resolve(fileKey), fullBytes);
     } catch (IOException e) {
+      // A partial file may have been written: remove it so no orphan remains.
+      deleteQuietly(dir.resolve(fileKey));
       throw new ApiException(
           HttpStatus.INTERNAL_SERVER_ERROR, "PHOTO_STORAGE_FAILED", "Photo could not be stored");
     }
-    boolean previewWritten = false;
     try {
       writeFile(dir.resolve(previewKey), previewBytes);
-      previewWritten = true;
     } catch (IOException e) {
-      // First file was written: remove it so no orphan remains.
+      // First file was written: remove both so no orphan remains.
       deleteQuietly(dir.resolve(fileKey));
+      deleteQuietly(dir.resolve(previewKey));
       throw new ApiException(
           HttpStatus.INTERNAL_SERVER_ERROR, "PHOTO_STORAGE_FAILED", "Photo could not be stored");
     }
