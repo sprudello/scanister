@@ -35,6 +35,14 @@ vi.mock('./app/ScannerTestPage', () => ({
     </div>
   ),
 }))
+vi.mock('./scanner/ScanScreen', () => ({
+  default: ({ onClose }: { onClose: () => void }) => (
+    <div data-testid="scan-screen">
+      scan-screen
+      <button onClick={onClose}>close</button>
+    </div>
+  ),
+}))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
   onInstallPromptChange: vi.fn((cb: (available: boolean) => void) => {
@@ -130,7 +138,7 @@ describe('Offline startup with cached user', () => {
     expect(screen.queryByText('Load failed')).not.toBeInTheDocument()
   })
 
-  it('Scan button navigates to /device-check/scan when offline', async () => {
+  it('Scan button navigates to /scan route when offline', async () => {
     // Cache a user first
     saveCachedUser(authenticatedUser)
 
@@ -142,13 +150,6 @@ describe('Offline startup with cached user', () => {
 
     vi.mocked(webauthn.getAuthStatus).mockRejectedValue(new TypeError('Load failed'))
 
-    const assign = vi.fn()
-    Object.defineProperty(window, 'location', {
-      value: { ...window.location, pathname: '/', assign },
-      writable: true,
-      configurable: true,
-    })
-
     render(<App />)
 
     await waitFor(() => {
@@ -158,7 +159,10 @@ describe('Offline startup with cached user', () => {
     const scanButton = screen.getByRole('button', { name: 'Scan' })
     fireEvent.click(scanButton)
 
-    expect(assign).toHaveBeenCalledWith('/device-check/scan')
+    // Should navigate to /scan and render ScanScreen
+    await waitFor(() => {
+      expect(screen.getByTestId('scan-screen')).toBeInTheDocument()
+    })
   })
 
   it('renders ScannerTestPage when offline and path is /device-check/scan', async () => {

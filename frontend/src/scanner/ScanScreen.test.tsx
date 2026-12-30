@@ -1,0 +1,921 @@
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import ScanScreen from './ScanScreen'
+import * as eanLookupModule from './EanLookup'
+import type { EanLookupOutcome } from './EanLookup'
+import * as routerModule from '../app/router'
+import { en } from '../i18n/en'
+
+vi.mock('./Scanner', () => ({
+  default: ({ onDetected, active }: { onDetected?: (code: string) => void; active?: boolean }) => (
+    <div data-testid="mock-scanner">
+      <button onClick={() => onDetected?.('4006381333931')}>Detect</button>
+      <span data-testid="scanner-active">{String(active)}</span>
+    </div>
+  ),
+}))
+
+vi.mock('./EanLookup')
+vi.mock('../app/router', () => ({
+  navigate: vi.fn(),
+  usePath: vi.fn(() => '/scan'),
+}))
+
+/** Deferred resolveEan promise for stale-response tests. */
+type Deferred = {
+  promise: Promise<EanLookupOutcome>
+  resolve: (outcome: EanLookupOutcome) => void
+}
+
+function createDeferred(): Deferred {
+  let resolve!: (outcome: EanLookupOutcome) => void
+  const promise = new Promise<EanLookupOutcome>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+const localEditionResult = {
+  code: '4006381333931',
+  flavourId: null,
+  editionId: 'edition-1',
+  source: 'OURS' as const,
+  createdBy: 'user-1',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  existing: false,
+  flavour: null,
+  edition: {
+    id: 'edition-1',
+    flavourId: 'flavour-1',
+    brandId: 'brand-1',
+    brandName: 'Test Brand',
+    flavourName: 'Test Flavour',
+    name: 'Test Edition',
+    normalizedName: 'test edition',
+  },
+}
+
+const localFlavourResult = {
+  code: '4006381333931',
+  flavourId: 'flavour-1',
+  editionId: null,
+  source: 'OPEN_FOOD_FACTS' as const,
+  createdBy: 'user-1',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  existing: false,
+  flavour: {
+    id: 'flavour-1',
+    brandId: 'brand-1',
+    brandName: 'Test Brand',
+    name: 'Test Flavour',
+    normalizedName: 'test flavour',
+  },
+  edition: null,
+}
+
+const offProduct = {
+  code: '4006381333931',
+  name: 'Off Product',
+  brands: ['Off Brand', 'Second Brand'],
+  quantity: '330 ml',
+  imageUrl: 'https://images.openfoodfacts.org/product.jpg',
+}
+
+describe('ScanScreen', () => {
+  const onClose = vi.fn()
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(eanLookupModule.resolveEan).mockReset()
+  })
+
+  it('renders camera and manual entry tabs', () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    expect(screen.getByTestId('mock-scanner')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: en.scanScreen.cameraTab })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: en.scanScreen.manualTab })).toBeInTheDocument()
+  })
+
+  it('shows camera notice', () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    expect(screen.getByText(en.scanScreen.cameraNotice)).toBeInTheDocument()
+  })
+
+  it('switches to manual entry tab', async () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(en.manualEntry.label)).toBeInTheDocument()
+    })
+  })
+
+  it('calls resolveEan when camera detects a barcode', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledWith(
+        '4006381333931',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+  })
+
+  it('shows result panel with edition info and Open edition button', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+
+    expect(screen.getByText('Test Brand · Test Flavour')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
+  })
+
+  it('navigates to edition when Open edition is clicked', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.openEdition }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/editions/edition-1')
+  })
+
+  it('encodes edition id when navigating to Open edition', async () => {
+    const resultWithSpecialId = {
+      ...localEditionResult,
+      edition: { ...localEditionResult.edition!, id: 'edition/special?chars' },
+    }
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: resultWithSpecialId,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.openEdition })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.openEdition }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/editions/edition%2Fspecial%3Fchars')
+  })
+
+  it('shows result panel with flavour info and Choose edition button', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localFlavourResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Flavour')).toBeInTheDocument()
+    })
+
+    expect(screen.getByText('Test Brand')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
+  })
+
+  it('navigates to flavour when Choose edition is clicked', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localFlavourResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.chooseEdition }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/flavours/flavour-1')
+  })
+
+  it('encodes flavour id when navigating to Choose edition', async () => {
+    const resultWithSpecialId = {
+      ...localFlavourResult,
+      flavour: { ...localFlavourResult.flavour!, id: 'flavour/special?chars' },
+    }
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: resultWithSpecialId,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.chooseEdition })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.chooseEdition }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/flavours/flavour%2Fspecial%3Fchars')
+  })
+
+  it('shows source badge for OURS', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.sourceOurs)).toBeInTheDocument()
+    })
+  })
+
+  it('shows source badge for OPEN_FOOD_FACTS', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localFlavourResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.sourceOff)).toBeInTheDocument()
+    })
+  })
+
+  it('shows unknown EAN fallback on not-found', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'not-found' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.unknownEanTitle)).toBeInTheDocument()
+    })
+
+    expect(screen.getByRole('button', { name: en.scanScreen.enterManually })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanScreen.searchCatalogue })).toBeInTheDocument()
+  })
+
+  it('navigates to create page when Enter manually is clicked on unknown EAN', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'not-found' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.enterManually })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.enterManually }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/create?ean=4006381333931')
+  })
+
+  it('navigates to catalogue when Search catalogue is clicked on unknown EAN', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'not-found' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: en.scanScreen.searchCatalogue }),
+      ).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.searchCatalogue }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/catalog')
+  })
+
+  it('shows error state with retry on lookup failure', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'error' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+
+    expect(screen.getByText(en.scanScreen.lookupFailed)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
+  })
+
+  it('retries the lookup with the last code when Try again is clicked on error', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'error' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanner.tryAgain }))
+
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(2)
+    })
+    expect(eanLookupModule.resolveEan).toHaveBeenLastCalledWith(
+      '4006381333931',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('shows offline message when the lookup is offline', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({ status: 'offline' })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.offlineMessage)).toBeInTheDocument()
+    })
+
+    expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
+  })
+
+  it('shows rate-limited message with seconds hint and Try again / Enter manually buttons', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'rate-limited',
+      retryAfterMs: 30_000,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(en.scanScreen.rateLimitedMessage.replace('{seconds}', '30')),
+      ).toBeInTheDocument()
+    })
+
+    expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.scanScreen.enterManually })).toBeInTheDocument()
+  })
+
+  it('retries the lookup when Try again is clicked on rate-limited', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'rate-limited',
+      retryAfterMs: 30_000,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanner.tryAgain })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanner.tryAgain }))
+
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(2)
+    })
+    expect(eanLookupModule.resolveEan).toHaveBeenLastCalledWith(
+      '4006381333931',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('navigates to create with the code when Enter manually is clicked on rate-limited', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'rate-limited',
+      retryAfterMs: 30_000,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.enterManually })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.enterManually }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/create?ean=4006381333931')
+  })
+
+  it('calls resolveEan when manual entry is submitted', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+
+    const input = await screen.findByLabelText(en.manualEntry.label)
+    fireEvent.change(input, { target: { value: '12345678' } })
+    fireEvent.click(screen.getByRole('button', { name: en.manualEntry.submitButton }))
+
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledWith(
+        '12345678',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      )
+    })
+  })
+
+  it('shows the OFF product panel with source badge, image and attribution', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'off',
+      product: offProduct,
+      cached: false,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Off Product')).toBeInTheDocument()
+    })
+
+    expect(screen.getByText(en.scanScreen.sourceOff)).toBeInTheDocument()
+    expect(screen.getByText('Off Brand, Second Brand')).toBeInTheDocument()
+    expect(screen.getByText('330 ml')).toBeInTheDocument()
+
+    const image = screen.getByRole('img', { name: 'Off Product' })
+    expect(image).toHaveAttribute('src', 'https://images.openfoodfacts.org/product.jpg')
+    expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
+
+    expect(screen.getByText(en.scanScreen.offAttribution)).toBeInTheDocument()
+  })
+
+  it('does not render an image when the OFF product has no image', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'off',
+      product: { ...offProduct, imageUrl: null },
+      cached: false,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Off Product')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+  })
+
+  it('navigates to /create with encoded OFF params when Add to catalogue is clicked', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'off',
+      product: offProduct,
+      cached: false,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.addToCatalogue })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.addToCatalogue }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith(
+      '/create?ean=4006381333931' +
+        `&name=${encodeURIComponent('Off Product')}` +
+        `&brands=${encodeURIComponent('Off Brand,Second Brand')}` +
+        '&source=OPEN_FOOD_FACTS',
+    )
+  })
+
+  it('shows the cached note when the OFF product came from cache', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'off',
+      product: offProduct,
+      cached: true,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.fromCache)).toBeInTheDocument()
+    })
+  })
+
+  it('navigates to /about from the OFF panel attribution link', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'off',
+      product: offProduct,
+      cached: false,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.aboutLink })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.aboutLink }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/about')
+  })
+
+  it('navigates to /about from the About & attribution link on the base panel', () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.aboutLink }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/about')
+  })
+
+  it('stops camera when a result panel is shown', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    // Camera should be active initially
+    expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+
+    // Camera should be inactive when the result is shown
+    expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
+  })
+
+  it('stops camera for OFF, not-found, rate-limited, error and offline outcomes', async () => {
+    const outcomes = [
+      { status: 'off' as const, product: offProduct, cached: false },
+      { status: 'not-found' as const },
+      { status: 'rate-limited' as const, retryAfterMs: 30_000 },
+      { status: 'error' as const },
+      { status: 'offline' as const },
+    ]
+
+    for (const outcome of outcomes) {
+      vi.mocked(eanLookupModule.resolveEan).mockResolvedValue(outcome)
+      const { unmount } = render(<ScanScreen onClose={onClose} />)
+
+      fireEvent.click(screen.getByText('Detect'))
+
+      await waitFor(() => {
+        expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
+      })
+
+      unmount()
+    }
+  })
+
+  it('restarts camera when Scan another is clicked', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.scanAnother })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.scanAnother }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+    })
+  })
+
+  it('restarts camera when Scan another is clicked on the OFF panel', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'off',
+      product: offProduct,
+      cached: false,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.scanScreen.scanAnother })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.scanAnother }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+    })
+  })
+
+  it('calls onClose when Close button is clicked', () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.closeLabel }))
+
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('navigates to catalogue when search fallback link is clicked', () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('button', { name: en.scanScreen.searchFallback }))
+
+    expect(routerModule.navigate).toHaveBeenCalledWith('/catalog')
+  })
+
+  it('stops camera when switching to manual tab', async () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    // Camera should be active initially
+    expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(en.manualEntry.label)).toBeInTheDocument()
+    })
+
+    // Camera should be inactive when manual tab is selected
+    expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
+  })
+
+  it('restarts camera when switching back to camera tab', async () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.cameraTab }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+    })
+  })
+
+  it('ignores onDetected when manual tab is active', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    // Switch to manual tab
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(en.manualEntry.label)).toBeInTheDocument()
+    })
+
+    // Try to trigger detection (should be ignored because mode !== 'camera')
+    fireEvent.click(screen.getByText('Detect'))
+
+    // Flush microtasks; handleDetected returns synchronously in manual mode
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(eanLookupModule.resolveEan).not.toHaveBeenCalled()
+  })
+
+  it('tabs have aria-controls and selected state', () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    const cameraTab = screen.getByRole('tab', { name: en.scanScreen.cameraTab })
+    const manualTab = screen.getByRole('tab', { name: en.scanScreen.manualTab })
+
+    expect(cameraTab).toHaveAttribute('aria-controls', 'scan-mode-panel')
+    expect(manualTab).toHaveAttribute('aria-controls', 'scan-mode-panel')
+    expect(cameraTab).toHaveAttribute('aria-selected', 'true')
+    expect(manualTab).toHaveAttribute('aria-selected', 'false')
+
+    fireEvent.click(manualTab)
+
+    expect(cameraTab).toHaveAttribute('aria-selected', 'false')
+    expect(manualTab).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('arrow keys switch modes and move focus between tabs', async () => {
+    render(<ScanScreen onClose={onClose} />)
+
+    const cameraTab = screen.getByRole('tab', { name: en.scanScreen.cameraTab })
+    const manualTab = screen.getByRole('tab', { name: en.scanScreen.manualTab })
+
+    // ArrowRight from camera selects manual and focuses it
+    fireEvent.keyDown(cameraTab, { key: 'ArrowRight' })
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(en.manualEntry.label)).toBeInTheDocument()
+    })
+
+    expect(manualTab).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(manualTab)
+    })
+
+    // ArrowLeft from manual selects camera and focuses it
+    fireEvent.keyDown(manualTab, { key: 'ArrowLeft' })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
+    })
+
+    expect(cameraTab).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(cameraTab)
+    })
+  })
+
+  it('stops the scanner and shows loading while a lookup is in flight', async () => {
+    const deferred = createDeferred()
+    vi.mocked(eanLookupModule.resolveEan).mockReturnValue(deferred.promise)
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    // Scanner stops as soon as the lookup starts (battery saving).
+    await waitFor(() => {
+      expect(screen.getByTestId('scanner-active')).toHaveTextContent('false')
+    })
+
+    // The loading indicator is shown while waiting.
+    expect(screen.getByText(en.scanScreen.loadingLookup)).toBeInTheDocument()
+
+    deferred.resolve({ status: 'local', ean: localEditionResult })
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+  })
+
+  it('keeps the Close button clickable while loading', async () => {
+    const deferred = createDeferred()
+    vi.mocked(eanLookupModule.resolveEan).mockReturnValue(deferred.promise)
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.scanScreen.loadingLookup)).toBeInTheDocument()
+    })
+
+    // The overlay must not trap the user: Close still works during loading.
+    const closeButton = screen.getByRole('button', { name: en.scanScreen.closeLabel })
+    fireEvent.click(closeButton)
+
+    expect(onClose).toHaveBeenCalled()
+
+    deferred.resolve({ status: 'local', ean: localEditionResult })
+  })
+
+  it('aborts the previous lookup when a new one starts and ignores stale results', async () => {
+    const first = createDeferred()
+    const second = createDeferred()
+    const resolveEanMock = vi.mocked(eanLookupModule.resolveEan)
+    resolveEanMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    render(<ScanScreen onClose={onClose} />)
+
+    // First lookup via camera detection.
+    fireEvent.click(screen.getByText('Detect'))
+    await waitFor(() => {
+      expect(resolveEanMock).toHaveBeenCalledTimes(1)
+    })
+    const firstCall = resolveEanMock.mock.calls[0] as unknown as [string, { signal?: AbortSignal }]
+    expect(firstCall[1].signal?.aborted).toBe(false)
+
+    // Start a second lookup (manual entry) while the first is in flight.
+    fireEvent.click(screen.getByRole('tab', { name: en.scanScreen.manualTab }))
+    const input = await screen.findByLabelText(en.manualEntry.label)
+    fireEvent.change(input, { target: { value: '1111111111111' } })
+    fireEvent.click(screen.getByRole('button', { name: en.manualEntry.submitButton }))
+
+    await waitFor(() => {
+      expect(resolveEanMock).toHaveBeenCalledTimes(2)
+    })
+    // The first request was aborted when the second started.
+    expect(firstCall[1].signal?.aborted).toBe(true)
+
+    // Resolve the second lookup first, then the stale first one.
+    second.resolve({ status: 'local', ean: localFlavourResult })
+    await waitFor(() => {
+      expect(screen.getByText('Test Flavour')).toBeInTheDocument()
+    })
+
+    first.resolve({ status: 'local', ean: localEditionResult })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // The stale first outcome is ignored; the second result stays visible.
+    expect(screen.getByText('Test Flavour')).toBeInTheDocument()
+    expect(screen.queryByText('Test Edition')).not.toBeInTheDocument()
+  })
+
+  it('triggers only one lookup when Detect fires twice during an in-flight lookup', async () => {
+    const deferred = createDeferred()
+    vi.mocked(eanLookupModule.resolveEan).mockReturnValue(deferred.promise)
+
+    render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+    fireEvent.click(screen.getByText('Detect'))
+
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+    })
+
+    deferred.resolve({ status: 'local', ean: localEditionResult })
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+  })
+
+  it('aborts the in-flight lookup on unmount', async () => {
+    const deferred = createDeferred()
+    vi.mocked(eanLookupModule.resolveEan).mockReturnValue(deferred.promise)
+
+    const { unmount } = render(<ScanScreen onClose={onClose} />)
+
+    fireEvent.click(screen.getByText('Detect'))
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+    })
+    const call = vi.mocked(eanLookupModule.resolveEan).mock.calls[0] as unknown as [
+      string,
+      { signal?: AbortSignal },
+    ]
+
+    unmount()
+
+    expect(call[1].signal?.aborted).toBe(true)
+    deferred.resolve({ status: 'local', ean: localEditionResult })
+  })
+})
