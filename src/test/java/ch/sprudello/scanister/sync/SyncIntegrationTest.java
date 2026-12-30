@@ -101,12 +101,14 @@ class SyncIntegrationTest {
             .build();
 
     // Clear tables in FK-safe order. finds.photo_id references photos and photos.find_id
-    // references finds (circular), so unlink first.
+    // references finds (circular), so unlink first. edition_merges references editions, so it is
+    // deleted before them.
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
     jdbcTemplate.update("DELETE FROM sync_changes");
     jdbcTemplate.update("DELETE FROM finds");
     jdbcTemplate.update("DELETE FROM photos");
     jdbcTemplate.update("DELETE FROM eans");
+    jdbcTemplate.update("DELETE FROM edition_merges");
     jdbcTemplate.update("DELETE FROM editions");
     jdbcTemplate.update("DELETE FROM flavours");
     jdbcTemplate.update("DELETE FROM brands");
@@ -813,6 +815,275 @@ class SyncIntegrationTest {
     assertThat(body.get("fullReset")).isEqualTo(true);
     List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
     assertThat(editions).hasSize(editionCount);
+  }
+
+  // --- 18. Cluster-aware snapshot: merged cluster state on the canonical edition ---
+
+  @Test
+  void fullSnapshotMergedClusterState() throws Exception {
+    String brandId = createBrand(aliceCookie, "Cluster Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Cluster Flavour");
+    String sourceId = createEdition(aliceCookie, flavourId, "Source Edition");
+    String targetId = createEdition(aliceCookie, flavourId, "Target Edition");
+
+    // Alice finds the source (T2) and Bob finds the target (T1); both have photos and places.
+    clock.set(START.minus(java.time.Duration.ofHours(1))); // T1: Bob's find on target
+    String bobPhoto = uploadPhoto(bobCookie, targetId);
+    createFind(bobCookie, targetId, bobPhoto, "{\"placeText\":\"Bern\",\"placeCountry\":\"ch\"}");
+
+    clock.set(START.plus(java.time.Duration.ofHours(2))); // T2: Alice's find on source
+    String alicePhoto = uploadPhoto(aliceCookie, sourceId);
+    createFind(
+        aliceCookie, sourceId, alicePhoto, "{\"placeText\":\"Zurich\",\"placeCountry\":\"ch\"}");
+
+    // EANs attached to both editions (8 and 13 digits).
+    createEan(aliceCookie, "9000123456789", null, sourceId);
+    createEan(bobCookie, "4000123456789", null, targetId);
+
+    // Merge source -> target via the endpoint (recomputes cluster bonuses and title photo).
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + sourceId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + targetId + "\"}"))
+        .andExpect(status().isOk());
+
+    Map<String, Object> body = getJson(aliceCookie, null);
+    List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
+    assertThat(editions).hasSize(2);
+
+    // Source (merged alias) keeps its own mergedIntoId and canonicalId.
+    Map<String, Object> source =
+        editions.stream().filter(e -> sourceId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(source)
+        .containsEntry("id", sourceId)
+        .containsEntry("mergedIntoId", targetId)
+        .containsEntry("canonicalId", targetId);
+
+    // Target (canonical) shows cluster-wide state.
+    Map<String, Object> target =
+        editions.stream().filter(e -> targetId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(target)
+        .containsEntry("id", targetId)
+        .containsEntry("mergedIntoId", null)
+        .containsEntry("canonicalId", targetId)
+        .containsEntry("ownerCount", 2)
+        .containsEntry("discovererId", bobId) // Bob's find on target is earliest (T1)
+        .containsEntry("discovererName", "Bob")
+        .containsEntry("titlePhotoId", bobPhoto);
+
+    // Places: union of both active finds.
+    List<Map<String, Object>> places = listOfMaps(target.get("places"));
+    assertThat(places).hasSize(2);
+    List<String> placeTexts = places.stream().map(p -> (String) p.get("placeText")).toList();
+    assertThat(placeTexts).containsExactlyInAnyOrder("Bern", "Zurich");
+
+    // EANs: union of source and target codes, sorted.
+    assertThat(listOfStrings(target.get("eans"))).containsExactly("4000123456789", "9000123456789");
+  }
+
+  // --- 19. Cluster-aware myFinds: dedupe and mapping to canonical edition ---
+
+  @Test
+  void myFindsMapsMergedEditionsToCanonicalAndDedupes() throws Exception {
+    String brandId = createBrand(aliceCookie, "MyFind Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "MyFind Flavour");
+    String sourceId = createEdition(aliceCookie, flavourId, "Source Edition");
+    String targetId = createEdition(aliceCookie, flavourId, "Target Edition");
+
+    // Alice finds source (T2) and target (T3).
+    clock.advance(java.time.Duration.ofHours(2)); // T2
+    String aliceSourcePhoto = uploadPhoto(aliceCookie, sourceId);
+    createFind(aliceCookie, sourceId, aliceSourcePhoto, null);
+
+    clock.advance(java.time.Duration.ofHours(1)); // T3
+    String aliceTargetPhoto = uploadPhoto(aliceCookie, targetId);
+    createFind(aliceCookie, targetId, aliceTargetPhoto, null);
+
+    // Merge source -> target.
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + sourceId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + targetId + "\"}"))
+        .andExpect(status().isOk());
+
+    // Alice's myFinds: one entry per cluster, mapped to canonical (target), earliest find (T2).
+    Map<String, Object> body = getJson(aliceCookie, null);
+    List<Map<String, Object>> myFinds = listOfMaps(body.get("myFinds"));
+    assertThat(myFinds).hasSize(1);
+    Map<String, Object> myFind = myFinds.get(0);
+    assertThat(myFind)
+        .containsEntry("editionId", targetId) // mapped to canonical
+        .containsEntry("photoId", aliceSourcePhoto) // earliest find (T2) on source
+        .containsEntry("isDiscoverer", true) // Alice is the cluster discoverer
+        .containsEntry("discoveryBonus", 10);
+
+    // Bob finds only target; his myFinds entry is mapped to target and is not the discoverer.
+    clock.advance(java.time.Duration.ofHours(1)); // T4
+    String bobPhoto = uploadPhoto(bobCookie, targetId);
+    createFind(bobCookie, targetId, bobPhoto, null);
+
+    Map<String, Object> bobBody = getJson(bobCookie, null);
+    List<Map<String, Object>> bobFinds = listOfMaps(bobBody.get("myFinds"));
+    assertThat(bobFinds).hasSize(1);
+    assertThat(bobFinds.get(0))
+        .containsEntry("editionId", targetId)
+        .containsEntry("isDiscoverer", false)
+        .containsEntry("discoveryBonus", 0);
+  }
+
+  // --- 20. Cluster-aware delta: merged source and canonical target in change log ---
+
+  @Test
+  void deltaMergedClusterIncludesSourceAndCanonical() throws Exception {
+    String brandId = createBrand(aliceCookie, "Delta Cluster Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Delta Cluster Flavour");
+    String sourceId = createEdition(aliceCookie, flavourId, "Source Edition");
+    String targetId = createEdition(aliceCookie, flavourId, "Target Edition");
+
+    long baseline = maxSeq();
+
+    // Alice finds source and Bob finds target.
+    String alicePhoto = uploadPhoto(aliceCookie, sourceId);
+    createFind(aliceCookie, sourceId, alicePhoto, null);
+    clock.advance(java.time.Duration.ofHours(1));
+    String bobPhoto = uploadPhoto(bobCookie, targetId);
+    createFind(bobCookie, targetId, bobPhoto, null);
+
+    // EANs on both.
+    createEan(aliceCookie, "9000123456789", null, sourceId);
+    createEan(bobCookie, "4000123456789", null, targetId);
+
+    // Merge source -> target (records EDITION changes for both).
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + sourceId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + targetId + "\"}"))
+        .andExpect(status().isOk());
+
+    // Delta from baseline includes both editions with cluster state.
+    Map<String, Object> body = getJson(aliceCookie, String.valueOf(baseline));
+    List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
+    assertThat(editions).hasSize(2);
+
+    Map<String, Object> source =
+        editions.stream().filter(e -> sourceId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(source)
+        .containsEntry("id", sourceId)
+        .containsEntry("mergedIntoId", targetId)
+        .containsEntry("canonicalId", targetId);
+
+    Map<String, Object> target =
+        editions.stream().filter(e -> targetId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(target)
+        .containsEntry("id", targetId)
+        .containsEntry("canonicalId", targetId)
+        .containsEntry("ownerCount", 2)
+        .containsEntry("discovererId", aliceId); // Alice's find on source is earliest
+
+    // myFinds: Alice has one entry mapped to canonical (target).
+    List<Map<String, Object>> myFinds = listOfMaps(body.get("myFinds"));
+    assertThat(myFinds).hasSize(1);
+    assertThat(myFinds.get(0)).containsEntry("editionId", targetId);
+  }
+
+  // --- 21. Sync canonical resolution: 50-edge merge chain resolves correctly ---
+
+  @Test
+  void syncResolvesCanonicalIdForFiftyEdgeMergeChain() throws Exception {
+    String brandId = createBrand(aliceCookie, "Chain50 Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "Chain50 Flavour");
+
+    // Build a chain of 51 editions: source -> e1 -> ... -> e49 -> canonical.
+    // The old SyncService.canonicalId used step < 50 and would fail at exactly 50 edges; the
+    // CanonicalResolver uses hop <= MAX_HOPS (50) so it handles this correctly.
+    String now = Timestamps.format(clock.instant());
+    List<String> chainIds = new java.util.ArrayList<>();
+    for (int i = 0; i < 51; i++) {
+      String id = UUID.randomUUID().toString();
+      jdbcTemplate.update(
+          "INSERT INTO editions (id, flavour_id, name, normalized_name, source, created_by,"
+              + " created_at, updated_at) VALUES (?, ?, ?, ?, 'OURS', ?, ?, ?)",
+          id,
+          flavourId,
+          "Chain50 Edition " + i,
+          "chain50 edition " + i,
+          aliceId,
+          now,
+          now);
+      chainIds.add(id);
+    }
+
+    // Chain: source (index 0) -> e1 (index 1) -> ... -> canonical (index 50).
+    String sourceId = chainIds.get(0);
+    String canonicalId = chainIds.get(50);
+    for (int i = 0; i < 50; i++) {
+      jdbcTemplate.update(
+          "UPDATE editions SET merged_into_id = ? WHERE id = ?",
+          chainIds.get(i + 1),
+          chainIds.get(i));
+    }
+
+    // Full snapshot: the source edition DTO's canonicalId must equal the final canonical.
+    Map<String, Object> body = getJson(aliceCookie, null);
+    List<Map<String, Object>> editions = listOfMaps(body.get("editions"));
+
+    Map<String, Object> sourceEdition =
+        editions.stream().filter(e -> sourceId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(sourceEdition)
+        .containsEntry("id", sourceId)
+        .containsEntry("canonicalId", canonicalId);
+
+    // The canonical edition itself resolves to itself.
+    Map<String, Object> canonicalEdition =
+        editions.stream().filter(e -> canonicalId.equals(e.get("id"))).findFirst().orElseThrow();
+    assertThat(canonicalEdition).containsEntry("canonicalId", canonicalId);
+  }
+
+  // --- 22. Cluster-aware myFinds tie-break: equal effective time, earlier received_at wins ---
+
+  @Test
+  void myFindsTieBreaksEqualEffectiveByReceivedAt() throws Exception {
+    String brandId = createBrand(aliceCookie, "MyFind Tie Brand");
+    String flavourId = createFlavour(aliceCookie, brandId, "MyFind Tie Flavour");
+    String sourceId = createEdition(aliceCookie, flavourId, "Source Edition");
+    String targetId = createEdition(aliceCookie, flavourId, "Target Edition");
+
+    // Alice finds source at clock START with clientFoundAt 09:00 (within the 30-day clamp window).
+    String sourcePhoto = uploadPhoto(aliceCookie, sourceId);
+    createFind(aliceCookie, sourceId, sourcePhoto, "{\"clientFoundAt\":\"2026-01-01T09:00:00Z\"}");
+
+    // Advance clock 2 hours; Alice finds target with the SAME clientFoundAt. Both effective times
+    // are equal (09:00 is within clamp for both creates), but source has earlier received_at.
+    clock.advance(java.time.Duration.ofHours(2));
+    String targetPhoto = uploadPhoto(aliceCookie, targetId);
+    createFind(aliceCookie, targetId, targetPhoto, "{\"clientFoundAt\":\"2026-01-01T09:00:00Z\"}");
+
+    // Merge source into target.
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + sourceId + "/merge")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + targetId + "\"}"))
+        .andExpect(status().isOk());
+
+    // myFinds: one entry mapped to canonical (target), but the photo is from the earlier-received
+    // source find because it wins the tie-break on equal effective_found_at.
+    Map<String, Object> body = getJson(aliceCookie, null);
+    List<Map<String, Object>> myFinds = listOfMaps(body.get("myFinds"));
+    assertThat(myFinds).hasSize(1);
+    Map<String, Object> myFind = myFinds.get(0);
+    assertThat(myFind)
+        .containsEntry("editionId", targetId) // mapped to canonical
+        .containsEntry("photoId", sourcePhoto) // earlier received_at wins over later target find
+        .containsEntry("isDiscoverer", true)
+        .containsEntry("discoveryBonus", 10);
   }
 
   // --- Helpers ---

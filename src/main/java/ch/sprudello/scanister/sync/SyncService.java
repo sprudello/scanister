@@ -5,6 +5,7 @@ import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.auth.UserRepository;
 import ch.sprudello.scanister.catalog.BrandRepository;
+import ch.sprudello.scanister.catalog.CanonicalResolver;
 import ch.sprudello.scanister.catalog.EanRepository;
 import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.catalog.FlavourRepository;
@@ -13,7 +14,6 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,6 +44,7 @@ public class SyncService {
   private final EanRepository eanRepository;
   private final FindRepository findRepository;
   private final UserRepository userRepository;
+  private final CanonicalResolver canonicalResolver;
   private final Clock clock;
 
   public SyncService(
@@ -54,6 +55,7 @@ public class SyncService {
       EanRepository eanRepository,
       FindRepository findRepository,
       UserRepository userRepository,
+      CanonicalResolver canonicalResolver,
       Clock clock) {
     this.syncRepository = syncRepository;
     this.brandRepository = brandRepository;
@@ -62,6 +64,7 @@ public class SyncService {
     this.eanRepository = eanRepository;
     this.findRepository = findRepository;
     this.userRepository = userRepository;
+    this.canonicalResolver = canonicalResolver;
     this.clock = clock;
   }
 
@@ -248,7 +251,10 @@ public class SyncService {
 
   /**
    * Edition DTOs with batched EAN codes, owner counts, discoverer info and places. {@code eans}
-   * holds every EAN pointing at each edition (for the snapshot all EANs are passed in).
+   * holds every EAN pointing at each edition (for the snapshot all EANs are passed in). For
+   * canonical active editions (E3-S3) the derived fields are cluster-wide: owner count, discoverer
+   * info, places and EAN codes cover the whole merge cluster. Merged-away aliases and deleted
+   * editions keep their own per-edition values.
    */
   private List<Map<String, Object>> editionMaps(
       List<EditionRepository.EditionRecord> editions, List<EanRepository.EanRecord> allEans) {
@@ -273,50 +279,34 @@ public class SyncService {
       codes.sort(Comparator.naturalOrder());
     }
 
-    // Edition lookup for the merge chain (canonical id resolution). Merge targets that are not
-    // in the loaded set (e.g. a delta page with only the source edition) are preloaded in
-    // batches so canonicalId never queries per id.
-    Map<String, EditionRepository.EditionRecord> byId = new HashMap<>();
-    for (EditionRepository.EditionRecord edition : editions) {
-      byId.put(edition.id(), edition);
-    }
-    Set<String> missingTargets = new HashSet<>();
-    for (EditionRepository.EditionRecord edition : editions) {
-      String target = edition.mergedIntoId();
-      if (target != null && !byId.containsKey(target)) {
-        missingTargets.add(target);
-      }
-    }
-    while (!missingTargets.isEmpty()) {
-      List<EditionRepository.EditionRecord> loaded =
-          editionRepository.findByIds(List.copyOf(missingTargets));
-      missingTargets.clear();
-      for (EditionRepository.EditionRecord record : loaded) {
-        byId.put(record.id(), record);
-        String target = record.mergedIntoId();
-        if (target != null && !byId.containsKey(target)) {
-          missingTargets.add(target);
-        }
-      }
-    }
+    // Cache cluster state per canonical id so a delta page with several editions of the same
+    // cluster queries once. A null value means "no active canonical edition" (skip cluster).
+    Map<String, ClusterState> clusterCache = new HashMap<>();
 
     List<Map<String, Object>> result = new ArrayList<>();
     for (EditionRepository.EditionRecord edition : editions) {
+      String canonicalId = canonicalResolver.resolveCanonicalId(edition.id());
+
+      // Cluster-wide derived fields for the active canonical edition of a merge cluster (E3-S3).
+      boolean isCanonicalActive = edition.mergedIntoId() == null && edition.deletedAt() == null;
+      if (isCanonicalActive) {
+        ClusterState state = clusterCache.computeIfAbsent(canonicalId, this::loadClusterState);
+        if (state != null) {
+          Map<String, Object> map = baseEditionMap(edition, canonicalId);
+          map.put("eans", state.eans());
+          map.put("ownerCount", state.ownerCount());
+          map.put("discovererId", state.discovererId());
+          map.put("discovererName", state.discovererName());
+          map.put("titlePhotoId", state.titlePhotoId());
+          map.put("places", placeMaps(state.places()));
+          result.add(map);
+          continue;
+        }
+      }
+
+      // Unmerged, deleted or merged-away edition: keep per-edition values.
       FindRepository.EditionFindInfo info = infos.get(edition.id());
-      Map<String, Object> map = new LinkedHashMap<>();
-      map.put("id", edition.id());
-      map.put("flavourId", edition.flavourId());
-      map.put("name", edition.name());
-      map.put("normalizedName", edition.normalizedName());
-      map.put("source", edition.source());
-      map.put("createdBy", edition.createdBy());
-      map.put("createdAt", Timestamps.format(edition.createdAt()));
-      map.put("updatedAt", Timestamps.format(edition.updatedAt()));
-      map.put("mergedIntoId", edition.mergedIntoId());
-      map.put("deleted", edition.deletedAt() != null);
-      map.put(
-          "deletedAt", edition.deletedAt() != null ? Timestamps.format(edition.deletedAt()) : null);
-      map.put("canonicalId", canonicalId(edition, byId));
+      Map<String, Object> map = baseEditionMap(edition, canonicalId);
       map.put("eans", eansByEdition.getOrDefault(edition.id(), List.of()));
       map.put("ownerCount", ownerCounts.getOrDefault(edition.id(), 0));
       map.put("discovererId", info != null ? info.discovererUserId() : null);
@@ -328,33 +318,65 @@ public class SyncService {
     return result;
   }
 
-  /**
-   * Follows the {@code merged_into_id} chain to the final non-merged edition using only the
-   * preloaded set (max 50 steps). A missing id, a null merge target or a cycle returns the current
-   * id; exhausting the step limit returns the original edition id deterministically.
-   */
-  private String canonicalId(
-      EditionRepository.EditionRecord edition, Map<String, EditionRepository.EditionRecord> byId) {
-    Set<String> seen = new HashSet<>();
-    seen.add(edition.id());
-    String currentId = edition.id();
-    for (int step = 0; step < 50; step++) {
-      EditionRepository.EditionRecord current = byId.get(currentId);
-      if (current == null) {
-        return currentId;
-      }
-      String nextId = current.mergedIntoId();
-      if (nextId == null) {
-        return currentId;
-      }
-      if (!seen.add(nextId)) {
-        // Cycle: fall back to the original edition id deterministically.
-        return edition.id();
-      }
-      currentId = nextId;
-    }
-    return edition.id();
+  /** Edition DTO fields that are the same for cluster-wide and per-edition values. */
+  private Map<String, Object> baseEditionMap(
+      EditionRepository.EditionRecord edition, String canonicalId) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("id", edition.id());
+    map.put("flavourId", edition.flavourId());
+    map.put("name", edition.name());
+    map.put("normalizedName", edition.normalizedName());
+    map.put("source", edition.source());
+    map.put("createdBy", edition.createdBy());
+    map.put("createdAt", Timestamps.format(edition.createdAt()));
+    map.put("updatedAt", Timestamps.format(edition.updatedAt()));
+    map.put("mergedIntoId", edition.mergedIntoId());
+    map.put("deleted", edition.deletedAt() != null);
+    map.put(
+        "deletedAt", edition.deletedAt() != null ? Timestamps.format(edition.deletedAt()) : null);
+    map.put("canonicalId", canonicalId);
+    return map;
   }
+
+  /** Cluster-wide derived state for a canonical edition id, or null when the canonical is gone. */
+  private ClusterState loadClusterState(String canonicalId) {
+    EditionRepository.EditionRecord canonical =
+        editionRepository.findById(canonicalId).orElse(null);
+    if (canonical == null || canonical.deletedAt() != null) {
+      return null;
+    }
+    List<String> clusterIds = canonicalResolver.clusterIds(canonicalId);
+
+    int ownerCount = findRepository.countActiveOwnersForEditionIds(clusterIds);
+    FindRepository.ClusterFindInfo info =
+        findRepository.findClusterEditionInfo(clusterIds).orElse(null);
+    List<FindRepository.PlaceRow> places = findRepository.findPlacesByEditionIdsOrdered(clusterIds);
+
+    // Union of EAN codes across the whole cluster, sorted by code.
+    Set<String> codes = new LinkedHashSet<>();
+    for (EanRepository.EanRecord ean : eanRepository.findByEditionIds(clusterIds)) {
+      codes.add(ean.code());
+    }
+    List<String> eans = new ArrayList<>(codes);
+    eans.sort(Comparator.naturalOrder());
+
+    return new ClusterState(
+        ownerCount,
+        info != null ? info.discovererUserId() : null,
+        info != null ? info.discovererName() : null,
+        info != null ? info.titlePhotoId() : null,
+        places,
+        eans);
+  }
+
+  /** Cached cluster-wide derived fields for one canonical edition (E3-S3). */
+  private record ClusterState(
+      int ownerCount,
+      String discovererId,
+      String discovererName,
+      String titlePhotoId,
+      List<FindRepository.PlaceRow> places,
+      List<String> eans) {}
 
   private List<Map<String, Object>> placeMaps(List<FindRepository.PlaceRow> places) {
     List<Map<String, Object>> result = new ArrayList<>();
@@ -385,24 +407,67 @@ public class SyncService {
     return result;
   }
 
-  /** All finds of the caller with batched discoverer flags (both snapshot and delta). */
+  /**
+   * All finds of the caller with batched discoverer flags (both snapshot and delta). Finds on
+   * merged-away editions are mapped to their canonical edition id and deduplicated per cluster:
+   * only the user's earliest find per cluster is returned (E3-S3). The order matches {@link
+   * FindRepository#findAllByUserId} (effective time DESC, received_at DESC, then id DESC) among
+   * kept finds.
+   */
   private List<Map<String, Object>> myFindMaps(String userId) {
     List<FindRepository.FindRecord> finds = findRepository.findAllByUserId(userId);
     if (finds.isEmpty()) {
       return List.of();
     }
 
-    List<String> editionIds = finds.stream().map(FindRepository.FindRecord::editionId).toList();
-    Map<String, FindRepository.EditionFindInfo> infos =
-        findRepository.findEditionInfoByEditionIds(editionIds);
+    // Map each find to its canonical edition id and keep only the earliest per cluster.
+    // findAllByUserId returns effective_found_at DESC, received_at DESC, id DESC; iterate in
+    // reverse
+    // to pick the earliest (effectiveFoundAt ASC, receivedAt ASC, id ASC) per canonicalId.
+    Map<String, FindRepository.FindRecord> earliestPerCluster = new LinkedHashMap<>();
+    for (int i = finds.size() - 1; i >= 0; i--) {
+      FindRepository.FindRecord find = finds.get(i);
+      String canonicalId = canonicalResolver.resolveCanonicalId(find.editionId());
+      earliestPerCluster.putIfAbsent(canonicalId, find);
+    }
+
+    // Collect the kept finds in original order (effective DESC, received_at DESC, id DESC).
+    List<FindRepository.FindRecord> kept = new ArrayList<>();
+    for (FindRepository.FindRecord find : finds) {
+      String canonicalId = canonicalResolver.resolveCanonicalId(find.editionId());
+      FindRepository.FindRecord earliest = earliestPerCluster.get(canonicalId);
+      if (earliest != null && earliest.id().equals(find.id())) {
+        kept.add(find);
+      }
+    }
+
+    // Compute cluster discoverer for each kept find's canonical edition.
+    Map<String, String> clusterDiscovererFindIds = new HashMap<>();
+    for (FindRepository.FindRecord find : kept) {
+      String canonicalId = canonicalResolver.resolveCanonicalId(find.editionId());
+      if (!clusterDiscovererFindIds.containsKey(canonicalId)) {
+        EditionRepository.EditionRecord canonical =
+            editionRepository.findById(canonicalId).orElse(null);
+        String discovererFindId = null;
+        if (canonical != null && canonical.deletedAt() == null) {
+          List<String> clusterIds = canonicalResolver.clusterIds(canonicalId);
+          FindRepository.ClusterFindInfo info =
+              findRepository.findClusterEditionInfo(clusterIds).orElse(null);
+          if (info != null) {
+            discovererFindId = info.discovererFindId();
+          }
+        }
+        clusterDiscovererFindIds.put(canonicalId, discovererFindId);
+      }
+    }
 
     List<Map<String, Object>> result = new ArrayList<>();
-    for (FindRepository.FindRecord find : finds) {
-      FindRepository.EditionFindInfo info = infos.get(find.editionId());
-      String discovererFindId = info != null ? info.discovererFindId() : null;
+    for (FindRepository.FindRecord find : kept) {
+      String canonicalId = canonicalResolver.resolveCanonicalId(find.editionId());
+      String discovererFindId = clusterDiscovererFindIds.get(canonicalId);
       Map<String, Object> map = new LinkedHashMap<>();
       map.put("id", find.id());
-      map.put("editionId", find.editionId());
+      map.put("editionId", canonicalId);
       map.put("photoId", find.photoId());
       map.put(
           "clientFoundAt",

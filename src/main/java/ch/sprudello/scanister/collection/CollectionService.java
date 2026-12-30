@@ -3,9 +3,14 @@ package ch.sprudello.scanister.collection;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.auth.UserRepository;
+import ch.sprudello.scanister.catalog.CanonicalResolver;
+import ch.sprudello.scanister.catalog.EditionRepository;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -16,12 +21,20 @@ public class CollectionService {
   private final FindRepository findRepository;
   private final UserRepository userRepository;
   private final FindService findService;
+  private final CanonicalResolver canonicalResolver;
+  private final EditionRepository editionRepository;
 
   public CollectionService(
-      FindRepository findRepository, UserRepository userRepository, FindService findService) {
+      FindRepository findRepository,
+      UserRepository userRepository,
+      FindService findService,
+      CanonicalResolver canonicalResolver,
+      EditionRepository editionRepository) {
     this.findRepository = findRepository;
     this.userRepository = userRepository;
     this.findService = findService;
+    this.canonicalResolver = canonicalResolver;
+    this.editionRepository = editionRepository;
   }
 
   /** Own collection: finds on active editions, newest effective time first. */
@@ -45,20 +58,59 @@ public class CollectionService {
     return collectionItems(targetUserId);
   }
 
+  /**
+   * Collection items, one per canonical edition (E3-S3): finds on non-deleted editions are grouped
+   * by their canonical edition and the user's earliest find in the cluster is kept. A deleted
+   * canonical edition hides its whole cluster. Newest effective time first. The item reports the
+   * canonical edition name, not the merged alias a find may sit on.
+   */
   private List<Map<String, Object>> collectionItems(String userId) {
     List<FindRepository.FindWithNames> finds = findRepository.findByUserIdActiveEdition(userId);
-    return finds.stream().map(this::collectionItemMap).toList();
+
+    // Earliest find per canonical edition: rows arrive newest-first (effective_found_at DESC,
+    // received_at DESC, id DESC), so the last row seen for a cluster is its earliest by that order.
+    // The canonical edition record is kept too so the item can report the canonical name instead of
+    // the alias name.
+    Map<String, CanonicalEntry> earliestByCanonicalId = new LinkedHashMap<>();
+    for (FindRepository.FindWithNames row : finds) {
+      String canonicalId = canonicalResolver.resolveCanonicalId(row.find().editionId());
+      // A deleted canonical edition hides its whole cluster.
+      Optional<EditionRepository.EditionRecord> canonicalEdition =
+          editionRepository.findById(canonicalId).filter(e -> e.deletedAt() == null);
+      if (canonicalEdition.isEmpty()) {
+        continue;
+      }
+      earliestByCanonicalId.put(canonicalId, new CanonicalEntry(canonicalEdition.get(), row));
+    }
+
+    List<Map<String, Object>> items = new ArrayList<>();
+    for (Map.Entry<String, CanonicalEntry> entry : earliestByCanonicalId.entrySet()) {
+      items.add(collectionItemMap(entry.getKey(), entry.getValue()));
+    }
+    // Newest effective time first, matching the previous collection order.
+    items.sort(
+        Comparator.comparing((Map<String, Object> item) -> (String) item.get("effectiveFoundAt"))
+            .reversed()
+            .thenComparing(item -> (String) item.get("findId"), Comparator.reverseOrder()));
+    return items;
   }
 
-  private Map<String, Object> collectionItemMap(FindRepository.FindWithNames row) {
+  /** Canonical edition record plus the user's earliest find row in its cluster. */
+  private record CanonicalEntry(
+      EditionRepository.EditionRecord canonicalEdition, FindRepository.FindWithNames row) {}
+
+  private Map<String, Object> collectionItemMap(String canonicalEditionId, CanonicalEntry entry) {
+    FindRepository.FindWithNames row = entry.row();
     FindRepository.FindRecord find = row.find();
-    String discovererFindId = findService.discovererFindId(find.editionId());
-    String titlePhotoId = findRepository.findTitlePhotoId(find.editionId()).orElse(null);
+    // Cluster-wide discoverer and title photo (E3-S3).
+    String discovererFindId = findService.discovererFindId(canonicalEditionId);
+    List<String> clusterIds = canonicalResolver.clusterIds(canonicalEditionId);
+    String titlePhotoId = findRepository.findTitlePhotoIdByEditionIds(clusterIds).orElse(null);
 
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("findId", find.id());
-    map.put("editionId", find.editionId());
-    map.put("editionName", row.editionName());
+    map.put("editionId", canonicalEditionId);
+    map.put("editionName", entry.canonicalEdition().name());
     map.put("brandId", row.brandId());
     map.put("brandName", row.brandName());
     map.put("flavourId", row.flavourId());

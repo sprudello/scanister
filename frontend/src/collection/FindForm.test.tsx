@@ -408,10 +408,15 @@ describe('FindForm', () => {
   })
 
   it('disables submit button while saving', async () => {
-    const mockUpload = vi
-      .fn()
-      .mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    let resolveUpload: ((value: { id: string }) => void) | null = null
+    const mockUpload = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ id: string }>((resolve) => {
+          resolveUpload = resolve
+        }),
+    )
     vi.mocked(photosApi.uploadPhoto).mockImplementation(mockUpload)
+    vi.mocked(collectionApi.createFind).mockResolvedValue({} as never)
 
     render(<FindForm editionId="e1" onCreated={onCreated} onCancel={onCancel} />)
     fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
@@ -426,6 +431,12 @@ describe('FindForm', () => {
     // Button should be disabled while saving.
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    })
+
+    // Resolve the pending upload so no dangling promise remains at test end.
+    resolveUpload!({ id: 'p1' })
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledTimes(1)
     })
   })
 

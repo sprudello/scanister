@@ -14,6 +14,8 @@ import {
   getBrandRevisions,
   getFlavourRevisions,
   getEditionRevisions,
+  mergeEditions,
+  getMerges,
 } from './catalog'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -738,6 +740,98 @@ describe('getEditionRevisions', () => {
     await getEditionRevisions('e/special')
 
     expect(mockFetch).toHaveBeenCalledWith('/api/catalog/editions/e%2Fspecial/revisions', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+})
+
+describe('mergeEditions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/catalog/editions/{id}/merge with targetEditionId body and returns MergeRecord', async () => {
+    const record = {
+      id: 'm1',
+      sourceEditionId: 'e1',
+      sourceEditionName: '330ml',
+      targetEditionId: 'e2',
+      targetEditionName: '500ml',
+      canonicalEditionId: 'e2',
+      mergedBy: 'u1',
+      mergedByName: 'Alice',
+      mergedAt: '2026-09-01T12:00:00.000Z',
+      undoneAt: null,
+    }
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(record))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await mergeEditions('e1', 'e2')
+
+    expect(result.id).toBe('m1')
+    expect(result.canonicalEditionId).toBe('e2')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/catalog/editions/e1/merge')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(JSON.parse(String(init.body))).toEqual({ targetEditionId: 'e2' })
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('URL-encodes special characters in the source edition id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'm1',
+        sourceEditionId: 'e/special',
+        sourceEditionName: 'Test',
+        targetEditionId: 'e2',
+        targetEditionName: 'Target',
+        canonicalEditionId: 'e2',
+        mergedBy: 'u1',
+        mergedByName: 'Alice',
+        mergedAt: '2026-09-01T12:00:00.000Z',
+        undoneAt: null,
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await mergeEditions('e/special', 'e2')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/catalog/editions/e%2Fspecial/merge')
+  })
+})
+
+describe('getMerges', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/catalog/merges and returns MergeRecord[]', async () => {
+    const records = [
+      {
+        id: 'm1',
+        sourceEditionId: 'e1',
+        sourceEditionName: '330ml',
+        targetEditionId: 'e2',
+        targetEditionName: '500ml',
+        canonicalEditionId: 'e2',
+        mergedBy: 'u1',
+        mergedByName: 'Alice',
+        mergedAt: '2026-09-01T12:00:00.000Z',
+        undoneAt: null,
+      },
+    ]
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(records))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getMerges()
+
+    expect(result).toHaveLength(1)
+    expect(result[0].sourceEditionName).toBe('330ml')
+    expect(mockFetch).toHaveBeenCalledWith('/api/catalog/merges', {
       body: undefined,
       headers: {},
       credentials: 'include',

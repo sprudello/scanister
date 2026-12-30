@@ -182,7 +182,7 @@ Admins can disable, enable, or delete members through **Settings → Admin → M
 
 ### Merge undo
 
-Merges are reversible. When an admin merges two editions, the earliest effective find stays discoverer/title, all collectors/photos/EANs/finds are kept, and the merge is recorded in visible merge history. **Discoverer bonus rule:** after a merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finders' bonuses in that cluster are suspended while merged. To undo a merge, use **Edition page → Merge history → Undo**. Undo restores the original editions, reassigns finds/photos/EANs to their previous owners, and restores all original discovery bonuses.
+Merges are reversible. Any signed-in member may merge two editions; the earliest effective find stays discoverer/title, all collectors/photos/EANs/finds are kept, and the merge is recorded in visible merge history. **Discoverer bonus rule:** after a merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus; other finders' bonuses in that cluster are set to 0 while merged (no suspended value is stored). Undo restores the original editions, reassigns finds/photos/EANs to their previous owners, and recomputes each restored cluster's bonus from its stored effective times. The undo endpoint and UI land with E3-S4; any member may undo, but only the latest active merge in a chain can be undone.
 
 ### Soft-delete restore
 

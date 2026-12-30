@@ -137,7 +137,10 @@ public class FindRepository {
     return results.stream().findFirst();
   }
 
-  /** Finds of a user on active editions (not deleted, not merged) with display names. */
+  /**
+   * Finds of a user on non-deleted editions (merged aliases included) with display names; callers
+   * group rows by canonical edition (E3-S3).
+   */
   public List<FindWithNames> findByUserIdActiveEdition(String userId) {
     return jdbcTemplate.query(
         "SELECT f.*, e.name AS edition_name, br.id AS brand_id, br.name AS brand_name,"
@@ -147,8 +150,8 @@ public class FindRepository {
             + " JOIN flavours fl ON fl.id = e.flavour_id"
             + " JOIN brands br ON br.id = fl.brand_id"
             + " JOIN users u ON u.id = f.user_id"
-            + " WHERE f.user_id = ? AND e.deleted_at IS NULL AND e.merged_into_id IS NULL"
-            + " ORDER BY f.effective_found_at DESC, f.id DESC",
+            + " WHERE f.user_id = ? AND e.deleted_at IS NULL"
+            + " ORDER BY f.effective_found_at DESC, f.received_at DESC, f.id DESC",
         FIND_WITH_NAMES_MAPPER,
         userId);
   }
@@ -156,7 +159,8 @@ public class FindRepository {
   /** All finds of a user regardless of edition state, newest effective time first. */
   public List<FindRecord> findAllByUserId(String userId) {
     return jdbcTemplate.query(
-        "SELECT * FROM finds WHERE user_id = ? ORDER BY effective_found_at DESC, id DESC",
+        "SELECT * FROM finds WHERE user_id = ? ORDER BY effective_found_at DESC,"
+            + " received_at DESC, id DESC",
         ROW_MAPPER,
         userId);
   }
@@ -210,6 +214,27 @@ public class FindRepository {
             + " ORDER BY f.effective_found_at DESC, f.id",
         PLACE_ROW_MAPPER,
         editionId);
+  }
+
+  /** Finds with place info across the given editions, newest effective time first. */
+  public List<PlaceRow> findPlacesByEditionIdsOrdered(List<String> editionIds) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return Collections.emptyList();
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    return jdbcTemplate.query(
+        "SELECT f.user_id AS user_id, u.display_name AS display_name,"
+            + " f.place_text AS place_text, f.place_country AS place_country,"
+            + " f.effective_found_at AS effective_found_at"
+            + " FROM finds f JOIN users u ON u.id = f.user_id"
+            + " WHERE f.edition_id IN ("
+            + placeholders
+            + ")"
+            + " AND (f.place_text IS NOT NULL OR f.place_country IS NOT NULL)"
+            + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL"
+            + " ORDER BY f.effective_found_at DESC, f.id",
+        PLACE_ROW_MAPPER,
+        editionIds.toArray());
   }
 
   /** Maximum number of bind variables in one {@code IN (...)} query. */
@@ -428,5 +453,164 @@ public class FindRepository {
           chunk.toArray());
     }
     return result;
+  }
+
+  // --- Cluster-wide helpers for merged editions (E3-S3) ---
+
+  /** Edition detail info across a cluster of edition ids: discoverer and title photo. */
+  public record ClusterFindInfo(
+      String discovererFindId,
+      String discovererUserId,
+      String discovererName,
+      Instant discovererEffectiveFoundAt,
+      String titlePhotoId) {}
+
+  /** All finds of the given editions ordered by effective time, then receive time, then id. */
+  public List<FindRecord> findByEditionIdsOrdered(List<String> editionIds) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return Collections.emptyList();
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    return jdbcTemplate.query(
+        "SELECT * FROM finds WHERE edition_id IN ("
+            + placeholders
+            + ") ORDER BY effective_found_at, received_at, id",
+        ROW_MAPPER,
+        editionIds.toArray());
+  }
+
+  /** Cluster-wide edition detail info: earliest cluster find with photo is the discoverer. */
+  public Optional<ClusterFindInfo> findClusterEditionInfo(List<String> editionIds) {
+    List<FindRecord> finds = findByEditionIdsOrdered(editionIds);
+    FindRecord discoverer =
+        finds.stream().filter(f -> f.photoId() != null).findFirst().orElse(null);
+
+    String titlePhotoId = findTitlePhotoIdByEditionIds(editionIds).orElse(null);
+
+    if (discoverer == null) {
+      return Optional.of(new ClusterFindInfo(null, null, null, null, titlePhotoId));
+    }
+    String displayName = findDisplayName(discoverer.userId());
+    return Optional.of(
+        new ClusterFindInfo(
+            discoverer.id(),
+            discoverer.userId(),
+            displayName,
+            discoverer.effectiveFoundAt(),
+            titlePhotoId));
+  }
+
+  /** Clears the title flag on all photos of the given editions. */
+  public void clearTitlePhotosForEditionIds(List<String> editionIds) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return;
+    }
+    for (List<String> chunk : chunkIds(editionIds)) {
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      jdbcTemplate.update(
+          "UPDATE photos SET is_title = 0 WHERE edition_id IN (" + placeholders + ")",
+          chunk.toArray());
+    }
+  }
+
+  /** Id of the title photo across the given editions, if any (lowest id when several). */
+  public Optional<String> findTitlePhotoIdByEditionIds(List<String> editionIds) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return Optional.empty();
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    return Optional.ofNullable(
+        jdbcTemplate.query(
+            "SELECT id FROM photos WHERE edition_id IN ("
+                + placeholders
+                + ") AND is_title = 1 AND deleted_at IS NULL ORDER BY id LIMIT 1",
+            rs -> rs.next() ? rs.getString(1) : null,
+            editionIds.toArray()));
+  }
+
+  /** Active owner rows across the given editions (users not disabled and not deleted). */
+  public List<OwnerRow> findActiveOwnersForEditionIds(
+      List<String> editionIds, String discovererFindId) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return Collections.emptyList();
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    // The is_discoverer placeholder comes first in the SELECT list, so its argument binds first.
+    Object[] args;
+    if (discovererFindId != null) {
+      args = new Object[editionIds.size() + 1];
+      args[0] = discovererFindId;
+      System.arraycopy(editionIds.toArray(), 0, args, 1, editionIds.size());
+    } else {
+      args = editionIds.toArray();
+    }
+    String isDiscovererExpr =
+        discovererFindId != null
+            ? "MAX(CASE WHEN f.id = ? THEN 1 ELSE 0 END) AS is_discoverer"
+            : "0 AS is_discoverer";
+    return jdbcTemplate.query(
+        "SELECT MIN(f.user_id) AS user_id, u.display_name AS display_name,"
+            + isDiscovererExpr
+            + " FROM finds f JOIN users u ON u.id = f.user_id"
+            + " WHERE f.edition_id IN ("
+            + placeholders
+            + ") AND u.disabled_at IS NULL AND u.deleted_at IS NULL"
+            + " GROUP BY f.user_id ORDER BY f.user_id",
+        (rs, rowNum) ->
+            new OwnerRow(
+                rs.getString("user_id"),
+                rs.getString("display_name"),
+                rs.getInt("is_discoverer") == 1),
+        args);
+  }
+
+  /** Number of distinct active owners across the given editions. */
+  public int countActiveOwnersForEditionIds(List<String> editionIds) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return 0;
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(DISTINCT f.user_id) FROM finds f JOIN users u ON u.id = f.user_id"
+                + " WHERE f.edition_id IN ("
+                + placeholders
+                + ") AND u.disabled_at IS NULL AND u.deleted_at IS NULL",
+            Integer.class,
+            editionIds.toArray());
+    return count != null ? count : 0;
+  }
+
+  /** Finds of a user across the given editions ordered by effective time. */
+  public List<FindRecord> findByEditionIdsAndUserOrdered(List<String> editionIds, String userId) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return Collections.emptyList();
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    Object[] args = new Object[editionIds.size() + 1];
+    System.arraycopy(editionIds.toArray(), 0, args, 0, editionIds.size());
+    args[editionIds.size()] = userId;
+    return jdbcTemplate.query(
+        "SELECT * FROM finds WHERE edition_id IN ("
+            + placeholders
+            + ") AND user_id = ? ORDER BY effective_found_at, received_at, id",
+        ROW_MAPPER,
+        args);
+  }
+
+  /** Total number of active photos (not soft-deleted) across the given editions. */
+  public long countPhotosForEditionIds(List<String> editionIds) {
+    if (editionIds == null || editionIds.isEmpty()) {
+      return 0;
+    }
+    String placeholders = String.join(",", Collections.nCopies(editionIds.size(), "?"));
+    Long count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM photos WHERE edition_id IN ("
+                + placeholders
+                + ") AND deleted_at IS NULL",
+            Long.class,
+            editionIds.toArray());
+    return count != null ? count : 0;
   }
 }

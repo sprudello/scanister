@@ -148,11 +148,35 @@ public class BrandRepository {
     return count != null ? count : 0;
   }
 
-  /** Distinct active editions of the brand owned by an active user (finds of that user). */
+  /**
+   * Recursive CTE mapping every edition to its canonical root: base rows are the non-merged
+   * editions, the recursive step follows {@code merged_into_id} chains. No hop cap is needed: merge
+   * validation keeps chains acyclic and bounded, so the recursion terminates on its own.
+   */
+  private static final String CANON_CTE =
+      "WITH RECURSIVE canon(id, root) AS ("
+          + " SELECT id, id FROM editions WHERE merged_into_id IS NULL"
+          + " UNION ALL"
+          + " SELECT e.id, c.root FROM editions e JOIN canon c ON e.merged_into_id = c.id"
+          + ")";
+
+  /**
+   * Distinct canonical active editions of the brand owned by an active user: a find on any
+   * non-deleted edition of a canonical's cluster counts as ownership of the canonical edition
+   * (E3-S3). The {@code canon} CTE has only {@code id, root}, so the deleted-source filter joins
+   * the actual editions row.
+   */
   public int countOwnedEditions(String brandId, String userId) {
     Integer count =
         jdbcTemplate.queryForObject(
-            "SELECT COUNT(DISTINCT e.id) FROM editions e JOIN flavours f ON e.flavour_id = f.id WHERE f.brand_id = ? AND f.deleted_at IS NULL AND e.deleted_at IS NULL AND e.merged_into_id IS NULL AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON fi.user_id = u.id WHERE fi.edition_id = e.id AND fi.user_id = ? AND u.disabled_at IS NULL AND u.deleted_at IS NULL)",
+            CANON_CTE
+                + " SELECT COUNT(DISTINCT e.id) FROM editions e JOIN flavours f ON e.flavour_id ="
+                + " f.id JOIN canon c ON c.id = e.id WHERE f.brand_id = ? AND f.deleted_at IS NULL"
+                + " AND e.deleted_at IS NULL AND e.merged_into_id IS NULL AND EXISTS (SELECT 1"
+                + " FROM finds fi JOIN users u ON u.id = fi.user_id JOIN canon src ON"
+                + " src.id = fi.edition_id JOIN editions se ON se.id = src.id WHERE src.root ="
+                + " c.id AND se.deleted_at IS NULL AND fi.user_id = ? AND u.disabled_at IS NULL"
+                + " AND u.deleted_at IS NULL)",
             Integer.class,
             brandId,
             userId);
@@ -164,24 +188,29 @@ public class BrandRepository {
 
   /**
    * Counts for all active brands in ONE query: active flavours, active editions (not deleted, not
-   * merged) and distinct active editions owned by an active user's finds. Same semantics as {@link
-   * #countActiveFlavours}, {@link #countActiveEditions} and {@link #countOwnedEditions}.
+   * merged) and distinct canonical active editions owned by an active user's finds. Same semantics
+   * as {@link #countActiveFlavours}, {@link #countActiveEditions} and {@link #countOwnedEditions};
+   * ownership is cluster-aware (E3-S3), so a find on a merged alias counts toward the canonical
+   * edition.
    */
   public Map<String, BrandStats> statsForActiveBrands(String userId) {
     List<Map<String, Object>> rows =
         jdbcTemplate.queryForList(
-            "SELECT b.id AS id,"
-                + " (SELECT COUNT(*) FROM flavours f WHERE f.brand_id = b.id AND f.deleted_at IS NULL)"
-                + " AS flavour_count,"
+            CANON_CTE
+                + " SELECT b.id AS id,"
+                + " (SELECT COUNT(*) FROM flavours f WHERE f.brand_id = b.id AND f.deleted_at IS"
+                + " NULL) AS flavour_count,"
                 + " (SELECT COUNT(*) FROM editions e JOIN flavours f ON e.flavour_id = f.id"
                 + " WHERE f.brand_id = b.id AND f.deleted_at IS NULL AND e.deleted_at IS NULL"
                 + " AND e.merged_into_id IS NULL) AS edition_count,"
-                + " (SELECT COUNT(DISTINCT e.id) FROM editions e JOIN flavours f ON e.flavour_id = f.id"
-                + " WHERE f.brand_id = b.id AND f.deleted_at IS NULL AND e.deleted_at IS NULL"
-                + " AND e.merged_into_id IS NULL"
-                + " AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON fi.user_id = u.id"
-                + " WHERE fi.edition_id = e.id AND fi.user_id = ?"
-                + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL)) AS owned_edition_count"
+                + " (SELECT COUNT(DISTINCT e.id) FROM editions e JOIN flavours f ON e.flavour_id ="
+                + " f.id JOIN canon c ON c.id = e.id WHERE f.brand_id = b.id AND f.deleted_at IS"
+                + " NULL AND e.deleted_at IS NULL AND e.merged_into_id IS NULL"
+                + " AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON u.id = fi.user_id"
+                + " JOIN canon src ON src.id = fi.edition_id JOIN editions se ON se.id = src.id"
+                + " WHERE src.root = c.id AND se.deleted_at IS NULL AND fi.user_id = ?"
+                + " AND u.disabled_at IS NULL AND u.deleted_at IS NULL))"
+                + " AS owned_edition_count"
                 + " FROM brands b WHERE b.deleted_at IS NULL",
             userId);
     Map<String, BrandStats> stats = new LinkedHashMap<>();

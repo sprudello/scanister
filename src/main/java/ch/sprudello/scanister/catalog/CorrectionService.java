@@ -24,6 +24,7 @@ public class CorrectionService {
   private final FlavourRepository flavourRepository;
   private final EditionRepository editionRepository;
   private final ContentRevisionRepository revisionRepository;
+  private final CanonicalResolver canonicalResolver;
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
 
@@ -32,12 +33,14 @@ public class CorrectionService {
       FlavourRepository flavourRepository,
       EditionRepository editionRepository,
       ContentRevisionRepository revisionRepository,
+      CanonicalResolver canonicalResolver,
       Clock clock,
       SyncChangeRecorder changeRecorder) {
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
     this.editionRepository = editionRepository;
     this.revisionRepository = revisionRepository;
+    this.canonicalResolver = canonicalResolver;
     this.clock = clock;
     this.changeRecorder = changeRecorder;
   }
@@ -203,12 +206,22 @@ public class CorrectionService {
     return revisionMaps(revisionRepository.findByEntity(SyncChangeRecorder.FLAVOUR, id));
   }
 
+  /**
+   * Revision history of one edition. A merged alias resolves to its canonical edition and returns
+   * the aggregated revision history of the whole merge cluster (canonical plus every non-deleted
+   * alias), newest first; each revision keeps its own {@code entityId} (E3-S3).
+   */
   public List<Map<String, Object>> editionRevisions(String id) {
+    // Own deleted check first: a deleted edition is 404 even if it is also merged.
     EditionRepository.EditionRecord edition = requireActiveEdition(id);
-    if (edition.mergedIntoId() != null) {
-      throw mergedEditionException(resolveCanonicalEditionId(edition));
-    }
-    return revisionMaps(revisionRepository.findByEntity(SyncChangeRecorder.EDITION, id));
+
+    // Merged alias: resolve the canonical edition and serve the cluster history instead of 409.
+    String canonicalId = canonicalResolver.resolveCanonicalId(edition.id());
+    EditionRepository.EditionRecord canonical = requireActiveEdition(canonicalId);
+
+    return revisionMaps(
+        revisionRepository.findEditionClusterRevisions(
+            canonicalResolver.clusterIds(canonical.id())));
   }
 
   // --- Helpers ---

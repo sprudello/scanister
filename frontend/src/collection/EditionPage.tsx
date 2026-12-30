@@ -7,8 +7,10 @@ import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
+import MergeDialog from '../catalog/MergeDialog'
 import NameEditor from '../catalog/NameEditor'
 import RevisionHistory from '../catalog/RevisionHistory'
+import { navigate } from '../app/router'
 import { en } from '../i18n/en'
 import { countryName } from '../lib/countries'
 import { formatDate } from '../lib/formatDate'
@@ -61,6 +63,7 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [showFindForm, setShowFindForm] = useState<boolean>(initialShowFindForm ?? false)
+  const [showMergeDialog, setShowMergeDialog] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -127,15 +130,25 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
       {/* Edition name */}
       <h1 className="m-0 text-2xl font-bold">{edition.name}</h1>
 
-      {/* Edit name (E3-S2) */}
-      <NameEditor
-        currentName={edition.name}
-        inputId="edit-edition-name"
-        onSave={async (name: string) => {
-          await updateEditionName(editionId, name)
-        }}
-        onSaved={retry}
-      />
+      {/* Actions: edit name, merge */}
+      <div className="flex flex-wrap gap-2">
+        {/* Edit name (E3-S2) */}
+        <NameEditor
+          currentName={edition.name}
+          inputId="edit-edition-name"
+          onSave={async (name: string) => {
+            await updateEditionName(edition.id, name)
+          }}
+          onSaved={retry}
+        />
+
+        {/* Merge edition (E3-S3): only for active editions. */}
+        {!edition.mergedIntoId && (
+          <Button variant="secondary" onClick={() => setShowMergeDialog(true)}>
+            {en.merge.action}
+          </Button>
+        )}
+      </div>
 
       {/* Title photo or placeholder */}
       {edition.titlePhotoId ? (
@@ -266,7 +279,19 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
       )}
 
       {/* Revision history (E3-S2) */}
-      <RevisionHistory entityType="EDITION" entityId={editionId} refreshKey={reloadKey} />
+      <RevisionHistory entityType="EDITION" entityId={edition.id} refreshKey={reloadKey} />
+
+      {/* Merge dialog (E3-S3) */}
+      {showMergeDialog && (
+        <MergeDialog
+          edition={edition}
+          onClose={() => setShowMergeDialog(false)}
+          onMerged={(canonicalId: string) => {
+            setShowMergeDialog(false)
+            navigate(`/editions/${encodeURIComponent(canonicalId)}`)
+          }}
+        />
+      )}
     </div>
   )
 }

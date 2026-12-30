@@ -3,6 +3,7 @@ package ch.sprudello.scanister.collection;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.auth.Timestamps;
+import ch.sprudello.scanister.catalog.CanonicalResolver;
 import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.photos.PhotoRepository;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
@@ -24,6 +25,7 @@ public class FindService {
   private final FindRepository findRepository;
   private final PhotoRepository photoRepository;
   private final EditionRepository editionRepository;
+  private final CanonicalResolver canonicalResolver;
   private final EffectiveTimeCalculator effectiveTimeCalculator;
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
@@ -32,12 +34,14 @@ public class FindService {
       FindRepository findRepository,
       PhotoRepository photoRepository,
       EditionRepository editionRepository,
+      CanonicalResolver canonicalResolver,
       EffectiveTimeCalculator effectiveTimeCalculator,
       Clock clock,
       SyncChangeRecorder changeRecorder) {
     this.findRepository = findRepository;
     this.photoRepository = photoRepository;
     this.editionRepository = editionRepository;
+    this.canonicalResolver = canonicalResolver;
     this.effectiveTimeCalculator = effectiveTimeCalculator;
     this.clock = clock;
     this.changeRecorder = changeRecorder;
@@ -82,7 +86,11 @@ public class FindService {
       throw new ApiException(
           HttpStatus.BAD_REQUEST, "PHOTO_EDITION_MISMATCH", "Photo belongs to another edition");
     }
-    if (findRepository.findByEditionAndUser(editionId, authUser.id()).isPresent()) {
+    // Duplicate ownership is cluster-wide (E3-S3): a find on any non-deleted edition of the
+    // canonical's merge cluster counts as an existing find. The edition above is active and not
+    // merged, so it is its own canonical edition.
+    List<String> clusterIds = canonicalResolver.clusterIds(editionId);
+    if (!findRepository.findByEditionIdsAndUserOrdered(clusterIds, authUser.id()).isEmpty()) {
       throw new ApiException(
           HttpStatus.CONFLICT, "FIND_ALREADY_EXISTS", "You already have a find for this edition");
     }
@@ -111,8 +119,8 @@ public class FindService {
               placeCountry);
     } catch (DataIntegrityViolationException e) {
       // Race: a concurrent request inserted the same find or linked this photo first. Re-check
-      // both unique constraints and translate to the proper 409 codes.
-      if (findRepository.findByEditionAndUser(editionId, authUser.id()).isPresent()) {
+      // both unique constraints cluster-wide (E3-S3) and translate to the proper 409 codes.
+      if (!findRepository.findByEditionIdsAndUserOrdered(clusterIds, authUser.id()).isEmpty()) {
         throw new ApiException(
             HttpStatus.CONFLICT, "FIND_ALREADY_EXISTS", "You already have a find for this edition");
       }
@@ -144,22 +152,32 @@ public class FindService {
     return discovererFindId != null && discovererFindId.equals(findId);
   }
 
-  /** Id of the discoverer find of an edition, or null when no find has a photo. */
+  /**
+   * Id of the discoverer find of an edition's merge cluster (E3-S3): the earliest effective find
+   * with a photo across all non-deleted editions in the cluster, or null when no find has a photo.
+   */
   public String discovererFindId(String editionId) {
-    return findRepository.findByEditionIdOrdered(editionId).stream()
+    List<String> clusterIds = canonicalResolver.clusterIds(editionId);
+    return findRepository.findByEditionIdsOrdered(clusterIds).stream()
         .filter(f -> f.photoId() != null)
         .map(FindRepository.FindRecord::id)
         .findFirst()
         .orElse(null);
   }
 
-  /** Recomputes discoverer, title photo and discovery bonuses for an edition. */
+  /**
+   * Recomputes discoverer, title photo and discovery bonuses for an edition's merge cluster
+   * (E3-S3): the earliest effective find with a photo across the cluster is the discoverer, its
+   * photo becomes the title photo, and only it keeps the discovery bonus. Sync changes are not
+   * recorded here; the caller records its own find and edition.
+   */
   private void recomputeEditionDiscoveryState(String editionId) {
-    List<FindRepository.FindRecord> finds = findRepository.findByEditionIdOrdered(editionId);
+    List<String> clusterIds = canonicalResolver.clusterIds(editionId);
+    List<FindRepository.FindRecord> finds = findRepository.findByEditionIdsOrdered(clusterIds);
     FindRepository.FindRecord discoverer =
         finds.stream().filter(f -> f.photoId() != null).findFirst().orElse(null);
 
-    findRepository.clearTitlePhotos(editionId);
+    findRepository.clearTitlePhotosForEditionIds(clusterIds);
     if (discoverer != null) {
       findRepository.setTitlePhoto(discoverer.photoId());
     }

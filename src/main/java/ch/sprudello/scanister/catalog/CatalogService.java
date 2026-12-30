@@ -6,6 +6,7 @@ import ch.sprudello.scanister.collection.FindRepository;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,7 @@ public class CatalogService {
   private final EditionRepository editionRepository;
   private final EanRepository eanRepository;
   private final FindRepository findRepository;
+  private final CanonicalResolver canonicalResolver;
   private final JdbcTemplate jdbcTemplate;
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
@@ -36,6 +38,7 @@ public class CatalogService {
       EditionRepository editionRepository,
       EanRepository eanRepository,
       FindRepository findRepository,
+      CanonicalResolver canonicalResolver,
       JdbcTemplate jdbcTemplate,
       Clock clock,
       SyncChangeRecorder changeRecorder) {
@@ -44,6 +47,7 @@ public class CatalogService {
     this.editionRepository = editionRepository;
     this.eanRepository = eanRepository;
     this.findRepository = findRepository;
+    this.canonicalResolver = canonicalResolver;
     this.jdbcTemplate = jdbcTemplate;
     this.clock = clock;
     this.changeRecorder = changeRecorder;
@@ -224,38 +228,24 @@ public class CatalogService {
 
     List<EditionRepository.EditionRecord> editions = editionRepository.findByFlavourIdActive(id);
     Set<String> ownedIds = editionRepository.findEditionIdsOwnedByUserInFlavour(id, userId);
-    // Batched find info and owner counts (no per-edition queries).
-    List<String> editionIds = editions.stream().map(EditionRepository.EditionRecord::id).toList();
-    Map<String, FindRepository.EditionFindInfo> infosById =
-        findRepository.findEditionInfoByEditionIds(editionIds);
-    Map<String, Integer> ownerCountsById = findRepository.countActiveOwnersByEditionIds(editionIds);
+    // Cluster-aware summaries (E3-S3): each active canonical edition's discoverer, title photo and
+    // owner count describe the whole merge cluster.
     List<Map<String, Object>> editionMaps =
         editions.stream()
-            .map(e ->
-                editionSummaryWithFindInfo(
-                    e,
-                    ownedIds.contains(e.id()),
-                    infosById.get(e.id()),
-                    ownerCountsById.getOrDefault(e.id(), 0)))
+            .map(e -> editionSummaryClusterAware(e, ownedIds.contains(e.id())))
             .toList();
     map.put("editions", editionMaps);
     return map;
   }
 
-  /** Edition summary extended with find info (title photo, discoverer, owner count). */
-  private Map<String, Object> editionSummaryWithFindInfo(
+  /** Edition summary with cluster-wide find info and owner count (E3-S3). */
+  private Map<String, Object> editionSummaryClusterAware(
       EditionRepository.EditionRecord edition, boolean owned) {
-    FindRepository.EditionFindInfo info = findRepository.findEditionInfo(edition.id()).orElse(null);
-    int ownerCount = findRepository.countActiveOwners(edition.id());
-    return editionSummaryWithFindInfo(edition, owned, info, ownerCount);
-  }
+    List<String> clusterIds = canonicalResolver.clusterIds(edition.id());
+    FindRepository.ClusterFindInfo info =
+        findRepository.findClusterEditionInfo(clusterIds).orElse(null);
+    int ownerCount = findRepository.countActiveOwnersForEditionIds(clusterIds);
 
-  /** Edition summary extended with pre-fetched find info and owner count (batched callers). */
-  private Map<String, Object> editionSummaryWithFindInfo(
-      EditionRepository.EditionRecord edition,
-      boolean owned,
-      FindRepository.EditionFindInfo info,
-      int ownerCount) {
     Map<String, Object> map = editionSummaryMap(edition);
     String titlePhotoId = info != null ? info.titlePhotoId() : null;
     String discovererId = info != null ? info.discovererUserId() : null;
@@ -329,9 +319,20 @@ public class CatalogService {
             .orElseThrow(() ->
                 new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
 
+    // A merged edition resolves to its canonical cluster (E3-S3): the response describes the
+    // canonical edition and the union of all finds in the cluster.
+    String canonicalId = canonicalResolver.resolveCanonicalId(id);
+    EditionRepository.EditionRecord canonical =
+        editionRepository
+            .findById(canonicalId)
+            .filter(e -> e.deletedAt() == null)
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+    List<String> clusterIds = canonicalResolver.clusterIds(canonicalId);
+
     FlavourRepository.FlavourRecord flavour =
         flavourRepository
-            .findById(edition.flavourId())
+            .findById(canonical.flavourId())
             .filter(f -> f.deletedAt() == null)
             .orElseThrow(() ->
                 new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
@@ -343,25 +344,32 @@ public class CatalogService {
             .orElseThrow(
                 () -> new ApiException(HttpStatus.NOT_FOUND, "BRAND_NOT_FOUND", "Brand not found"));
 
-    Map<String, Object> map = editionSummaryMap(edition);
+    Map<String, Object> map = editionSummaryMap(canonical);
     map.put("flavourName", flavour.name());
     map.put("brandId", brand.id());
     map.put("brandName", brand.name());
-    map.put("mergedIntoId", edition.mergedIntoId());
-    map.put(
-        "deletedAt", edition.deletedAt() != null ? Timestamps.format(edition.deletedAt()) : null);
+    map.put("mergedIntoId", null);
+    map.put("deletedAt", null);
 
-    // Finds / discoverer / title photo (E1-S7).
-    FindRepository.EditionFindInfo info = findRepository.findEditionInfo(id).orElse(null);
+    // Finds / discoverer / title photo (E1-S7), cluster-wide after merges (E3-S3).
+    FindRepository.ClusterFindInfo info =
+        findRepository.findClusterEditionInfo(clusterIds).orElse(null);
     String titlePhotoId = info != null ? info.titlePhotoId() : null;
     String discovererId = info != null ? info.discovererUserId() : null;
     String discovererName = info != null ? info.discovererName() : null;
     map.put("titlePhotoId", titlePhotoId);
     map.put("discovererId", discovererId);
     map.put("discovererName", discovererName);
+    map.put(
+        "discovererEffectiveFoundAt",
+        info != null && info.discovererEffectiveFoundAt() != null
+            ? Timestamps.format(info.discovererEffectiveFoundAt())
+            : null);
     map.put("discovered", discovererId != null);
 
-    List<FindRepository.OwnerRow> ownerRows = findRepository.findActiveOwners(id);
+    List<FindRepository.OwnerRow> ownerRows =
+        findRepository.findActiveOwnersForEditionIds(
+            clusterIds, info != null ? info.discovererFindId() : null);
     map.put("ownerCount", ownerRows.size());
 
     List<Map<String, Object>> owners = new java.util.ArrayList<>();
@@ -385,7 +393,8 @@ public class CatalogService {
     });
     map.put("owners", owners);
 
-    List<FindRepository.PlaceRow> placeRows = findRepository.findPlacesByEditionId(id);
+    List<FindRepository.PlaceRow> placeRows =
+        findRepository.findPlacesByEditionIdsOrdered(clusterIds);
     List<Map<String, Object>> places = new java.util.ArrayList<>();
     for (FindRepository.PlaceRow row : placeRows) {
       Map<String, Object> place = new LinkedHashMap<>();
@@ -398,18 +407,29 @@ public class CatalogService {
     }
     map.put("places", places);
 
+    // EANs attached to any edition in the cluster (E3-S3), as sorted code strings.
+    List<String> eans = new java.util.ArrayList<>();
+    for (EanRepository.EanRecord ean : eanRepository.findByEditionIds(clusterIds)) {
+      eans.add(ean.code());
+    }
+    Collections.sort(eans);
+    map.put("eans", eans);
+
+    // Total photo count across the cluster (E3-S3).
+    map.put("photoCount", findRepository.countPhotosForEditionIds(clusterIds));
+
     // Current user's find (myFind) or null.
     Map<String, Object> myFind = null;
     if (currentUserId != null) {
-      Optional<FindRepository.FindRecord> myFindOpt =
-          findRepository.findByEditionAndUser(id, currentUserId);
-      if (myFindOpt.isPresent()) {
-        FindRepository.FindRecord f = myFindOpt.get();
+      List<FindRepository.FindRecord> myFinds =
+          findRepository.findByEditionIdsAndUserOrdered(clusterIds, currentUserId);
+      if (!myFinds.isEmpty()) {
+        FindRepository.FindRecord f = myFinds.get(0);
         String discovererFindId = info != null ? info.discovererFindId() : null;
         boolean isDiscoverer = f.id().equals(discovererFindId);
         myFind = new LinkedHashMap<>();
         myFind.put("id", f.id());
-        myFind.put("editionId", f.editionId());
+        myFind.put("editionId", canonicalId);
         myFind.put("userId", f.userId());
         myFind.put("displayName", findRepository.findDisplayName(f.userId()));
         myFind.put("photoId", f.photoId());
@@ -454,17 +474,29 @@ public class CatalogService {
       return eanLookupMap(existing.get(), true);
     }
 
-    // Validate that the target exists.
+    // Validate that the target exists. A merged edition resolves to its canonical edition
+    // (E3-S3): the EAN is attached to the canonical edition id.
     if (hasFlavour) {
       flavourRepository
           .findById(flavourId)
           .orElseThrow(() ->
               new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
     } else {
+      EditionRepository.EditionRecord target =
+          editionRepository
+              .findById(editionId)
+              .filter(e -> e.deletedAt() == null)
+              .orElseThrow(() ->
+                  new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+      // A merged edition resolves to its canonical edition (E3-S3): the EAN is attached to the
+      // canonical edition id.
+      String resolvedId = canonicalResolver.resolveCanonicalId(target.id());
       editionRepository
-          .findById(editionId)
+          .findById(resolvedId)
+          .filter(e -> e.deletedAt() == null)
           .orElseThrow(() ->
               new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
+      editionId = resolvedId;
     }
 
     try {
@@ -544,8 +576,11 @@ public class CatalogService {
   private Map<String, Object> eanLookupMap(EanRepository.EanRecord ean, boolean existing) {
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("code", ean.code());
+    // A merged edition resolves to its canonical edition (E3-S3).
+    String resolvedEditionId =
+        ean.editionId() != null ? canonicalResolver.resolveCanonicalId(ean.editionId()) : null;
     map.put("flavourId", ean.flavourId());
-    map.put("editionId", ean.editionId());
+    map.put("editionId", resolvedEditionId);
     map.put("source", ean.source());
     map.put("createdBy", ean.createdBy());
     map.put("createdAt", Timestamps.format(ean.createdAt()));
@@ -569,9 +604,9 @@ public class CatalogService {
     }
 
     // Nested edition summary if present.
-    if (ean.editionId() != null) {
+    if (resolvedEditionId != null) {
       EditionRepository.EditionRecord edition =
-          editionRepository.findById(ean.editionId()).orElseThrow();
+          editionRepository.findById(resolvedEditionId).orElseThrow();
       FlavourRepository.FlavourRecord flavour =
           flavourRepository.findById(edition.flavourId()).orElseThrow();
       BrandRepository.BrandRecord brand = brandRepository.findById(flavour.brandId()).orElseThrow();

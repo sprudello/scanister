@@ -628,6 +628,35 @@ export const en = {
     exactEditionBlocked:
       'An edition with this name already exists under this flavour or is waiting to sync. Check the outbox for pending items.',
   },
+  merge: {
+    action: 'Merge edition',
+    dialogTitle: 'Merge edition',
+    intro:
+      'Choose another edition of this flavour to merge this edition into. All collectors, photos and barcodes are kept.',
+    loadingCandidates: 'Loading editions…',
+    loadCandidatesFailed: 'Could not load editions for this flavour.',
+    noCandidates: 'There are no other editions of this flavour to merge into.',
+    chooseTargetHint: 'Choose the edition to keep',
+    targetDetailLoading: 'Loading preview…',
+    targetDetailFailed: 'Could not load the target edition preview.',
+    previewHeading: 'What will move',
+    previewCollectors:
+      '{count} collector(s) from this edition will move. Owners already on the target count once.',
+    previewPhotos: '{count} photo(s) will move with the merged edition.',
+    previewEans: '{count} barcode(s) will move: {codes}',
+    previewEansNone: 'No barcodes are attached to this edition.',
+    discovererHeading: 'Discoverer',
+    discovererNone:
+      'No discoverer yet — the earliest effective find after merging will become discoverer.',
+    discovererStays: 'Discoverer stays {name}.',
+    discovererChanges: 'Discoverer will change from {from} to {to}.',
+    discovererBecomes: 'Discoverer will be {name}.',
+    confirm: 'Merge into this edition',
+    merging: 'Merging…',
+    cancel: 'Cancel',
+    close: 'Close',
+    mergeFailed: 'Could not merge the edition. Please try again.',
+  },
   logout: 'Log out',
 } as const
 

@@ -144,6 +144,15 @@ public class EditionRepository {
         id);
   }
 
+  /** Marks an edition as merged into another edition (E3-S3). */
+  public void markMerged(String sourceId, String targetId, Instant now) {
+    jdbcTemplate.update(
+        "UPDATE editions SET merged_into_id = ?, updated_at = ? WHERE id = ?",
+        targetId,
+        Timestamps.format(now),
+        sourceId);
+  }
+
   /**
    * Active edition ids under the given brand (all active flavours of the brand), ordered by id.
    * Deleted and merged-away editions are excluded, and editions under a soft-deleted flavour are
@@ -172,11 +181,27 @@ public class EditionRepository {
         flavourId);
   }
 
-  /** Edition ids of the flavour that have a find by the given user (single query, no N+1). */
+  /**
+   * Canonical edition ids of the flavour owned by the given user (single query, no N+1): a find on
+   * any non-deleted edition of a canonical's cluster counts as ownership of the canonical edition
+   * (E3-S3), so owning a merged alias marks the canonical edition as owned. The {@code canon} CTE
+   * has only {@code id, root}, so the deleted-source filter joins the actual editions row. No hop
+   * cap is needed: merge validation keeps chains acyclic and bounded.
+   */
   public Set<String> findEditionIdsOwnedByUserInFlavour(String flavourId, String userId) {
     List<String> ids =
         jdbcTemplate.queryForList(
-            "SELECT DISTINCT e.id FROM editions e WHERE e.flavour_id = ? AND EXISTS (SELECT 1 FROM finds fi WHERE fi.edition_id = e.id AND fi.user_id = ?)",
+            "WITH RECURSIVE canon(id, root) AS ("
+                + " SELECT id, id FROM editions WHERE merged_into_id IS NULL"
+                + " UNION ALL"
+                + " SELECT e.id, c.root FROM editions e JOIN canon c ON e.merged_into_id = c.id"
+                + ")"
+                + " SELECT DISTINCT e.id FROM editions e JOIN canon c ON c.id = e.id"
+                + " WHERE e.flavour_id = ? AND e.deleted_at IS NULL AND e.merged_into_id IS NULL"
+                + " AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON u.id = fi.user_id JOIN canon"
+                + " src ON src.id = fi.edition_id JOIN editions se ON se.id = src.id WHERE"
+                + " src.root = c.id AND se.deleted_at IS NULL AND fi.user_id = ? AND"
+                + " u.disabled_at IS NULL AND u.deleted_at IS NULL)",
             String.class,
             flavourId,
             userId);

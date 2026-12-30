@@ -104,8 +104,10 @@ class FindIntegrationTest {
             .build();
 
     // Clear tables in FK-safe order. finds.photo_id references photos and photos.find_id
-    // references finds (circular), so unlink first.
+    // references finds (circular), so unlink first. edition_merges references editions, so it is
+    // deleted before them.
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
+    jdbcTemplate.update("DELETE FROM edition_merges");
     jdbcTemplate.update("DELETE FROM finds");
     jdbcTemplate.update("DELETE FROM photos");
     jdbcTemplate.update("DELETE FROM eans");
@@ -1094,6 +1096,277 @@ class FindIntegrationTest {
         .andExpect(jsonPath("$.places.length()").value(0))
         // She is not in the owners list (disabled users excluded).
         .andExpect(jsonPath("$.owners.length()").value(0));
+  }
+
+  // --- Cluster-aware finds and collections (E3-S3) ---
+
+  @Test
+  void duplicateFindOnMergedAliasRejected() throws Exception {
+    String brandId = insertBrand("Cluster Brand");
+    String flavourId = insertFlavour(brandId, "Original");
+    String e1 = insertEdition(flavourId, "250ml");
+    String e3 = insertEdition(flavourId, "Limited Edition");
+
+    // Alice has a find on the alias E3 before the merge.
+    String alicePhotoE3 = uploadPhoto(aliceCookie, e3);
+    createFind(aliceCookie, e3, alicePhotoE3, null);
+
+    // Merge E3 into E1.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    // Alice tries to find the canonical E1: the cluster-wide duplicate check sees her find on the
+    // merged alias and rejects with 409.
+    String alicePhotoE1 = uploadPhoto(aliceCookie, e1);
+    mockMvc
+        .perform(
+            post("/api/finds")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + e1 + "\",\"photoId\":\"" + alicePhotoE1 + "\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("FIND_ALREADY_EXISTS"));
+
+    // Bob has no find in the cluster, so his find on E1 succeeds.
+    String bobPhoto = uploadPhoto(bobCookie, e1);
+    createFind(bobCookie, e1, bobPhoto, null);
+
+    // A merged alias is not a valid find target: createFind rejects it with 404 before the
+    // duplicate check (photo upload on a merged edition is also rejected per E1-S7). Bob's photo
+    // belongs to E1, so the mismatch would surface only if the edition check were skipped.
+    mockMvc
+        .perform(
+            post("/api/finds")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + e3 + "\",\"photoId\":\"" + bobPhoto + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    // The alias still resolves to its canonical cluster in edition detail.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + e3).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(e1));
+  }
+
+  @Test
+  void discovererAndTitleAreClusterWideAfterMerge() throws Exception {
+    String brandId = insertBrand("Discoverer Brand");
+    String flavourId = insertFlavour(brandId, "Original");
+    String e1 = insertEdition(flavourId, "250ml");
+    String e3 = insertEdition(flavourId, "Limited Edition");
+
+    // Alice discovers E1 with a photo; Bob later finds the alias E3 with an earlier effective
+    // time.
+    String alicePhoto = uploadPhoto(aliceCookie, e1);
+    createFindWithBody(
+        aliceCookie,
+        "{\"editionId\":\""
+            + e1
+            + "\",\"photoId\":\""
+            + alicePhoto
+            + "\",\"clientFoundAt\":\"2026-01-01T09:00:00Z\"}");
+    clock.advance(Duration.ofHours(1));
+    String bobPhoto = uploadPhoto(bobCookie, e3);
+    createFindWithBody(
+        bobCookie,
+        "{\"editionId\":\""
+            + e3
+            + "\",\"photoId\":\""
+            + bobPhoto
+            + "\",\"clientFoundAt\":\"2026-01-01T08:30:00Z\"}");
+
+    // Merge E3 into E1 through the real merge endpoint (any member may merge) so the cluster title
+    // photo and bonuses are recomputed; a raw SQL update would skip that recompute.
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + e3 + "/merge")
+                .cookie(carolCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + e1 + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.canonicalEditionId").value(e1));
+
+    // The edition detail of the canonical shows the cluster-wide discoverer and title photo: Bob's
+    // earlier effective find with a photo wins across the cluster.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + e1).cookie(carolCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.discovererId").value(bobId))
+        .andExpect(jsonPath("$.titlePhotoId").value(bobPhoto))
+        .andExpect(jsonPath("$.ownerCount").value(2));
+
+    // A new find on the canonical with an earlier effective time takes over the discoverer role
+    // cluster-wide: Carol becomes discoverer, her photo the title photo, and only she keeps the
+    // discovery bonus.
+    clock.advance(Duration.ofHours(1));
+    String carolPhoto = uploadPhoto(carolCookie, e1);
+    createFindWithBody(
+        carolCookie,
+        "{\"editionId\":\""
+            + e1
+            + "\",\"photoId\":\""
+            + carolPhoto
+            + "\",\"clientFoundAt\":\"2026-01-01T07:00:00Z\"}");
+
+    mockMvc
+        .perform(get("/api/catalog/editions/" + e1).cookie(carolCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.discovererId").value(carolId))
+        .andExpect(jsonPath("$.titlePhotoId").value(carolPhoto));
+
+    // Bonuses: only Carol keeps the discovery bonus across the cluster.
+    Integer aliceBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, aliceId);
+    Integer bobBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, bobId);
+    Integer carolBonus =
+        jdbcTemplate.queryForObject(
+            "SELECT discovery_bonus FROM finds WHERE user_id = ?", Integer.class, carolId);
+    assertThat(aliceBonus).isZero();
+    assertThat(bobBonus).isZero();
+    assertThat(carolBonus).isEqualTo(10);
+
+    // Exactly one title photo across the cluster: Carol's.
+    Integer titleCount =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM photos WHERE is_title = 1", Integer.class);
+    assertThat(titleCount).isEqualTo(1);
+    Integer carolTitle =
+        jdbcTemplate.queryForObject(
+            "SELECT is_title FROM photos WHERE id = ?", Integer.class, carolPhoto);
+    assertThat(carolTitle).isEqualTo(1);
+  }
+
+  @Test
+  void collectionGroupsFindsByCanonicalEdition() throws Exception {
+    String brandId = insertBrand("Collection Brand");
+    String flavourId = insertFlavour(brandId, "Original");
+    String e1 = insertEdition(flavourId, "250ml");
+    String e3 = insertEdition(flavourId, "Limited Edition");
+
+    // Alice finds the canonical E1 first, then the alias E3 later.
+    String alicePhotoE1 = uploadPhoto(aliceCookie, e1);
+    createFindWithBody(
+        aliceCookie,
+        "{\"editionId\":\""
+            + e1
+            + "\",\"photoId\":\""
+            + alicePhotoE1
+            + "\",\"clientFoundAt\":\"2026-01-01T09:00:00Z\"}");
+    clock.advance(Duration.ofHours(1));
+    String alicePhotoE3 = uploadPhoto(aliceCookie, e3);
+    createFindWithBody(
+        aliceCookie,
+        "{\"editionId\":\""
+            + e3
+            + "\",\"photoId\":\""
+            + alicePhotoE3
+            + "\",\"clientFoundAt\":\"2026-01-01T08:00:00Z\"}");
+
+    // Merge E3 into E1.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    // One item per canonical edition: the earliest effective find (E3's, 08:00) is kept and the
+    // item reports the canonical edition id. The item shows the user's earliest find in the
+    // cluster; its photoId is that find's photo.
+    mockMvc
+        .perform(get("/api/collections/me").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].editionId").value(e1))
+        .andExpect(jsonPath("$[0].editionName").value("250ml"))
+        .andExpect(jsonPath("$[0].photoId").value(alicePhotoE3))
+        .andExpect(jsonPath("$[0].effectiveFoundAt").value("2026-01-01T08:00:00.000Z"));
+
+    // The other member's collection of Alice shows the same single cluster item.
+    mockMvc
+        .perform(get("/api/collections/" + aliceId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].editionId").value(e1));
+  }
+
+  @Test
+  void collectionTieBreaksEqualEffectiveByReceivedAt() throws Exception {
+    // Two finds with EQUAL effective_found_at but different received_at: the earlier-received find
+    // wins (tie-break by received_at, then id).
+    String brandId = insertBrand("ReceivedTie Brand");
+    String flavourId = insertFlavour(brandId, "Original");
+    String e1 = insertEdition(flavourId, "250ml");
+    String e3 = insertEdition(flavourId, "Limited Edition");
+
+    // Alice finds E1 first (received at START), then E3 with the SAME clientFoundAt but later
+    // received_at. Both effective_found_at are equal because the same clientFoundAt is within
+    // clamp range for both creates.
+    String alicePhotoE1 = uploadPhoto(aliceCookie, e1);
+    createFindWithBody(
+        aliceCookie,
+        "{\"editionId\":\""
+            + e1
+            + "\",\"photoId\":\""
+            + alicePhotoE1
+            + "\",\"clientFoundAt\":\"2026-01-01T09:00:00Z\"}");
+
+    clock.advance(Duration.ofHours(2)); // E3 find received 2h later.
+    String alicePhotoE3 = uploadPhoto(aliceCookie, e3);
+    createFindWithBody(
+        aliceCookie,
+        "{\"editionId\":\""
+            + e3
+            + "\",\"photoId\":\""
+            + alicePhotoE3
+            + "\",\"clientFoundAt\":\"2026-01-01T09:00:00Z\"}");
+
+    // Both finds have the same effective_found_at (clamped to 09:00). The E1 find has earlier
+    // received_at. Merge E3 into E1.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    // Collection keeps the earlier-received find (E1's), not the later-received one (E3's).
+    mockMvc
+        .perform(get("/api/collections/me").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].editionId").value(e1))
+        .andExpect(jsonPath("$[0].photoId").value(alicePhotoE1));
+
+    // Edition detail myFind also picks the earlier-received find: query the earliest E1 find id
+    // and assert the exact id, edition and photo instead of just a non-empty id.
+    String expectedFindId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM finds WHERE user_id = ? AND edition_id = ?", String.class, aliceId, e1);
+    mockMvc
+        .perform(get("/api/catalog/editions/" + e1).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.myFind.id").value(expectedFindId))
+        .andExpect(jsonPath("$.myFind.editionId").value(e1))
+        .andExpect(jsonPath("$.myFind.photoId").value(alicePhotoE1));
+  }
+
+  @Test
+  void collectionHidesClusterWhenCanonicalDeleted() throws Exception {
+    String brandId = insertBrand("Hidden Cluster Brand");
+    String flavourId = insertFlavour(brandId, "Original");
+    String e1 = insertEdition(flavourId, "250ml");
+    String e3 = insertEdition(flavourId, "Limited Edition");
+
+    // Alice has finds on both editions.
+    String alicePhotoE1 = uploadPhoto(aliceCookie, e1);
+    createFind(aliceCookie, e1, alicePhotoE1, null);
+    String alicePhotoE3 = uploadPhoto(aliceCookie, e3);
+    createFind(aliceCookie, e3, alicePhotoE3, null);
+
+    // Merge E3 into E1, then delete the canonical: the whole cluster disappears from collections.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), e1);
+
+    mockMvc
+        .perform(get("/api/collections/me").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(0));
   }
 
   // --- Helpers ---

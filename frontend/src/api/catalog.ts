@@ -120,6 +120,26 @@ export type EditionDetail = {
   mergedIntoId?: string | null
   /** Soft-delete timestamp; set when the edition has been deleted. */
   deletedAt?: string | null
+  /** EAN codes attached to this edition (E3-S3). */
+  eans?: string[]
+  /** Total photo count across all finds for this edition (E3-S3). */
+  photoCount?: number
+  /** Effective found-at timestamp of the discoverer's find, used in merge preview (E3-S3). */
+  discovererEffectiveFoundAt?: string | null
+}
+
+/** A recorded edition merge (E3-S3). */
+export type MergeRecord = {
+  id: string
+  sourceEditionId: string
+  sourceEditionName: string
+  targetEditionId: string
+  targetEditionName: string
+  canonicalEditionId: string
+  mergedBy: string
+  mergedByName: string
+  mergedAt: string
+  undoneAt: string | null
 }
 
 export type FlavourDetail = Flavour & {
@@ -262,6 +282,25 @@ export function getEditionRevisions(id: string): Promise<ContentRevision[]> {
 /** Look up an EAN code. Returns the mapping with target details. */
 export function lookupEan(code: string): Promise<EanLookup> {
   return apiFetch<EanLookup>(`/api/eans/${encodeURIComponent(code)}`)
+}
+
+/** Merge a source edition into a target edition (E3-S3). Returns the merge record. */
+export function mergeEditions(
+  sourceEditionId: string,
+  targetEditionId: string,
+): Promise<MergeRecord> {
+  return apiJson<MergeRecord>(
+    `/api/catalog/editions/${encodeURIComponent(sourceEditionId)}/merge`,
+    {
+      method: 'POST',
+      body: { targetEditionId },
+    },
+  )
+}
+
+/** List all recorded merges (E3-S3). */
+export function getMerges(): Promise<MergeRecord[]> {
+  return apiFetch<MergeRecord[]>('/api/catalog/merges')
 }
 
 /**

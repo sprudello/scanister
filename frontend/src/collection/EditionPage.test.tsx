@@ -5,6 +5,9 @@ import type { ContentRevision, EditionDetail } from '../api/catalog'
 import { en } from '../i18n/en'
 
 vi.mock('../api/catalog')
+vi.mock('../app/router', () => ({
+  navigate: vi.fn(),
+}))
 
 const mockEdition: EditionDetail = {
   id: 'e1',
@@ -453,6 +456,77 @@ describe('EditionPage', () => {
       expect(within(history).getAllByText('330ml')).toHaveLength(2)
       expect(within(history).getByText('500ml')).toBeInTheDocument()
       expect(within(history).getByText('Original')).toBeInTheDocument()
+    })
+  })
+
+  it('shows Merge edition button for active editions', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: 'Merge edition' })
+    expect(button).toBeInTheDocument()
+  })
+
+  it('does not show Merge edition button for merged editions', async () => {
+    const mergedEdition: EditionDetail = {
+      ...mockEdition,
+      mergedIntoId: 'e2',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mergedEdition)
+    render(<EditionPage editionId="e1" />)
+
+    await screen.findByRole('heading', { name: '330ml' })
+    expect(screen.queryByRole('button', { name: 'Merge edition' })).not.toBeInTheDocument()
+  })
+
+  it('opens merge dialog when Merge edition button is clicked', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    // Mock getFlavour for the dialog.
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue({
+      id: 'f1',
+      brandId: 'b1',
+      name: 'Original',
+      normalizedName: 'original',
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      brandName: 'Red Bull',
+      editions: [mockEdition],
+    })
+
+    render(<EditionPage editionId="e1" />)
+
+    const mergeButton = await screen.findByRole('button', { name: 'Merge edition' })
+    fireEvent.click(mergeButton)
+
+    // Dialog should appear.
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+    })
+  })
+
+  it('uses canonical edition id for updateEditionName when prop is an alias', async () => {
+    const canonicalEdition: EditionDetail = {
+      ...mockEdition,
+      id: 'canonical-id',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(canonicalEdition)
+    render(<EditionPage editionId="alias-id" />)
+
+    await screen.findByRole('button', { name: 'Edit name' })
+    screen.getByRole('button', { name: 'Edit name' }).click()
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '500ml' } })
+    screen.getByRole('button', { name: 'Save' }).click()
+
+    // Saved with the canonical id, not the alias prop.
+    await waitFor(() => {
+      expect(catalogApi.updateEditionName).toHaveBeenCalledWith('canonical-id', '500ml')
+    })
+    // Revision history fetched with the canonical id too.
+    await waitFor(() => {
+      expect(catalogApi.getEditionRevisions).toHaveBeenCalledWith('canonical-id')
     })
   })
 })

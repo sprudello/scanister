@@ -710,12 +710,12 @@ class CorrectionIntegrationTest {
             jsonPath("$.error.message").value("Edition has been merged into another edition"))
         .andExpect(jsonPath("$.error.canonicalEditionId").value(canonicalId));
 
-    // GET revisions on the merged alias: same 409.
+    // GET revisions on the merged alias: resolves to the canonical cluster history (E3-S3), so it
+    // is 200 with an empty list (no corrections recorded yet) instead of 409.
     mockMvc
         .perform(get("/api/catalog/editions/" + sourceId + "/revisions").cookie(aliceCookie))
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.error.code").value("EDITION_MERGED"))
-        .andExpect(jsonPath("$.error.canonicalEditionId").value(canonicalId));
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(0));
 
     // No revision, no change row; source name unchanged.
     Integer revisions =
@@ -812,6 +812,110 @@ class CorrectionIntegrationTest {
   private long revisionCount() {
     Long count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM content_revisions", Long.class);
     return count != null ? count : 0L;
+  }
+
+  @Test
+  void mergedAliasRevisionsResolveToCanonicalClusterHistory() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String sourceId = createEdition(bobCookie, flavourId, "Source Old");
+    String targetId = createEdition(bobCookie, flavourId, "Target Old");
+
+    // Rename the target first, then the source: distinct changed_at values make the cluster order
+    // deterministic (newest first) without relying on rowid tie-breaks.
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            patch("/api/catalog/editions/" + targetId)
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Target New\"}"))
+        .andExpect(status().isOk());
+
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            patch("/api/catalog/editions/" + sourceId)
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Source New\"}"))
+        .andExpect(status().isOk());
+
+    // Merge source into target.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", targetId, sourceId);
+
+    // The canonical (target) edition serves the whole cluster history, newest first: the source
+    // rename is newest, then the target rename. Each revision keeps its own entityId.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + targetId + "/revisions").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(2))
+        .andExpect(jsonPath("$[0].entityType").value("EDITION"))
+        .andExpect(jsonPath("$[0].entityId").value(sourceId))
+        .andExpect(jsonPath("$[0].fieldName").value("name"))
+        .andExpect(jsonPath("$[0].oldValue").value("Source Old"))
+        .andExpect(jsonPath("$[0].newValue").value("Source New"))
+        .andExpect(jsonPath("$[0].changedBy").value(bobId))
+        .andExpect(jsonPath("$[0].changedByName").value("Bob"))
+        .andExpect(
+            jsonPath("$[0].changedAt").value(Timestamps.format(START.plus(Duration.ofHours(2)))))
+        .andExpect(jsonPath("$[1].entityType").value("EDITION"))
+        .andExpect(jsonPath("$[1].entityId").value(targetId))
+        .andExpect(jsonPath("$[1].fieldName").value("name"))
+        .andExpect(jsonPath("$[1].oldValue").value("Target Old"))
+        .andExpect(jsonPath("$[1].newValue").value("Target New"))
+        .andExpect(jsonPath("$[1].changedBy").value(aliceId))
+        .andExpect(jsonPath("$[1].changedByName").value("Alice"))
+        .andExpect(
+            jsonPath("$[1].changedAt").value(Timestamps.format(START.plus(Duration.ofHours(1)))));
+
+    // The merged alias serves the same cluster history.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + sourceId + "/revisions").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(2))
+        .andExpect(jsonPath("$[0].entityId").value(sourceId))
+        .andExpect(jsonPath("$[0].oldValue").value("Source Old"))
+        .andExpect(jsonPath("$[0].newValue").value("Source New"))
+        .andExpect(jsonPath("$[1].entityId").value(targetId))
+        .andExpect(jsonPath("$[1].oldValue").value("Target Old"))
+        .andExpect(jsonPath("$[1].newValue").value("Target New"));
+
+    // PATCH on the merged alias still returns 409 with the canonical edition id.
+    mockMvc
+        .perform(
+            patch("/api/catalog/editions/" + sourceId)
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Renamed Again\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("EDITION_MERGED"))
+        .andExpect(jsonPath("$.error.canonicalEditionId").value(targetId));
+
+    // A deleted alias is still 404 on GET revisions (own deleted check first).
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        sourceId);
+    mockMvc
+        .perform(get("/api/catalog/editions/" + sourceId + "/revisions").cookie(aliceCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    // Restore the alias, then delete the flavour: both alias and canonical GET revisions are 404.
+    jdbcTemplate.update("UPDATE editions SET deleted_at = NULL WHERE id = ?", sourceId);
+    jdbcTemplate.update(
+        "UPDATE flavours SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        flavourId);
+    mockMvc
+        .perform(get("/api/catalog/editions/" + sourceId + "/revisions").cookie(aliceCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+    mockMvc
+        .perform(get("/api/catalog/editions/" + targetId + "/revisions").cookie(aliceCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
   }
 
   // --- Deleted entities ---

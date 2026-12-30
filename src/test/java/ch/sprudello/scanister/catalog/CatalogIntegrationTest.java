@@ -88,8 +88,9 @@ class CatalogIntegrationTest {
 
     // Clear catalogue tables in FK-safe order. photos.find_id references finds(id), so unlink
     // first; then delete finds before editions (finds.edition_id), and photos before editions
-    // (photos.edition_id).
+    // (photos.edition_id). edition_merges references editions, so it is deleted before them.
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
+    jdbcTemplate.update("DELETE FROM edition_merges");
     jdbcTemplate.update("DELETE FROM eans");
     jdbcTemplate.update("DELETE FROM finds");
     jdbcTemplate.update("DELETE FROM photos");
@@ -352,6 +353,111 @@ class CatalogIntegrationTest {
         .andExpect(jsonPath("$.editions[0].id").value(e1));
   }
 
+  // --- Cluster-aware owned counts and flavour summaries (E3-S3) ---
+
+  @Test
+  void findOnMergedAliasCountsTowardCanonicalOwnedCount() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    String e3 = createEdition(bobCookie, flavourId, "Limited Edition");
+
+    // Bob has a find only on the merged alias E3.
+    insertFind(e3, bobId);
+
+    // Merge E3 into E1.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    // The find on the alias counts toward canonical E1 ownership everywhere.
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(1));
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(1));
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.editions.length()").value(1))
+        .andExpect(jsonPath("$.editions[0].id").value(e1))
+        .andExpect(jsonPath("$.editions[0].owned").value(true));
+
+    // Alice owns nothing: ownership is scoped to the requester.
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(0))
+        .andExpect(jsonPath("$.editions[0].owned").value(false));
+  }
+
+  @Test
+  void findOnDeletedClusterMemberDoesNotCountTowardOwnedCount() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    String e3 = createEdition(bobCookie, flavourId, "Limited Edition");
+
+    // Bob has a find only on E3, which is then deleted.
+    insertFind(e3, bobId);
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), e3);
+
+    // Merge E3 into E1: the cluster exists but its only find sits on a deleted edition.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    mockMvc
+        .perform(get("/api/catalog/brands").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].ownedEditionCount").value(0));
+
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(0))
+        .andExpect(jsonPath("$.editions[0].owned").value(false));
+  }
+
+  @Test
+  void flavourEditionSummaryIsClusterAwareAfterMerge() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String e1 = createEdition(bobCookie, flavourId, "250ml");
+    String e3 = createEdition(bobCookie, flavourId, "Limited Edition");
+
+    // Alice discovers E1 with a photo; Bob later finds the alias E3 with a photo.
+    insertFindWithPhoto(e1, aliceId);
+    clock.advance(java.time.Duration.ofHours(1));
+    insertFindWithPhoto(e3, bobId);
+
+    // Merge E3 into E1.
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", e1, e3);
+
+    // The flavour summary describes the whole cluster: one edition entry, Alice still the
+    // discoverer (earliest effective find with photo), owner count covers both users.
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + flavourId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.editions.length()").value(1))
+        .andExpect(jsonPath("$.editions[0].id").value(e1))
+        .andExpect(jsonPath("$.editions[0].discovered").value(true))
+        .andExpect(jsonPath("$.editions[0].discovererId").value(aliceId))
+        .andExpect(jsonPath("$.editions[0].ownerCount").value(2));
+
+    // The edition detail of the alias resolves to the same cluster view.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + e3).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(e1))
+        .andExpect(jsonPath("$.discovererId").value(aliceId))
+        .andExpect(jsonPath("$.ownerCount").value(2));
+  }
+
   // --- Helpers ---
 
   private void insertFind(String editionId, String userId) {
@@ -365,6 +471,34 @@ class CatalogIntegrationTest {
         Timestamps.format(now),
         Timestamps.format(now),
         Timestamps.format(now));
+  }
+
+  /** Inserts a find with a photo for the user; the photo becomes the discoverer's title photo. */
+  private void insertFindWithPhoto(String editionId, String userId) {
+    String findId = UUID.randomUUID().toString();
+    String photoId = UUID.randomUUID().toString();
+    Instant now = clock.instant();
+    jdbcTemplate.update(
+        "INSERT INTO photos (id, edition_id, user_id, file_key, preview_key, bytes,"
+            + " preview_bytes, width, height, is_title, created_at) VALUES (?, ?, ?, ?, ?, 1000,"
+            + " 500, 800, 600, 0, ?)",
+        photoId,
+        editionId,
+        userId,
+        UUID.randomUUID().toString(),
+        UUID.randomUUID().toString(),
+        Timestamps.format(now));
+    jdbcTemplate.update(
+        "INSERT INTO finds (id, edition_id, user_id, photo_id, effective_found_at, received_at,"
+            + " created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        findId,
+        editionId,
+        userId,
+        photoId,
+        Timestamps.format(now),
+        Timestamps.format(now),
+        Timestamps.format(now));
+    jdbcTemplate.update("UPDATE photos SET find_id = ? WHERE id = ?", findId, photoId);
   }
 
   @AfterAll

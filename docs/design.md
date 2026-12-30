@@ -88,7 +88,7 @@ Brand list → flavour list → edition list navigation on the catalogue tab (`/
 
 - **Progress:** each brand, flavour and edition level shows progress text "{owned} of {total}" (my owned editions out of known editions), optionally with a progress bar.
 - **Tappable rows:** brand and flavour rows are full-width buttons ≥44px tall with accessible labels ("Open brand {name}", "Open flavour {name}").
-- **Back navigation:** back button top-left on the brand, flavour, and edition pages.
+- **Back navigation:** back button top-left on the brand, flavour, and edition pages. The edition page uses the canonical `edition.id` for name edits and revision history when a merged alias resolves to canonical detail (E3-S3).
 - **Placeholder cards:** editions without a title photo use the grey placeholder card (can outline); editions owned by someone else still show their title photo.
 - **"Yours" button:** omitted on editions the current user already owns (per-edition `owned` flag) — they open the edition page via the card, which shows "I have it".
 - **States:** loading, error with retry, and empty states at every level; the flavour page's empty state uses neutral text ("No editions yet for this flavour.") because adding happens from the create wizard/scan flow.
@@ -290,9 +290,35 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 └───────────────────────────────────────┘
 ```
 
-- **Inline form (`NameEditor`):** an "Edit name" button toggles a prefilled input labelled "New name" with Save/Cancel; client-side empty validation and a ≤120 Unicode code points check (counted in code points, not via HTML `maxLength`, so no UTF-16 mismatch) with the message "Name must be at most 120 characters." when exceeded, saving state on the button, and an error alert showing the server message (e.g. duplicate or merged conflict — including the server's merged-alias message) or a generic fallback. On success the page reloads entity and history. Canonical-link/detail UI for merged aliases is deferred to E3-S3.
-- **History card (`RevisionHistory`):** lists revisions newest first — editor display name, date DD.MM.YYYY, field "Name", old name → new name; loading, error+retry and empty states; the loading state shows again whenever the entity or a refresh changes. Merged-alias handling is deferred to E3-S3.
+- **Inline form (`NameEditor`):** an "Edit name" button toggles a prefilled input labelled "New name" with Save/Cancel; client-side empty validation and a ≤120 Unicode code points check (counted in code points, not via HTML `maxLength`, so no UTF-16 mismatch) with the message "Name must be at most 120 characters." when exceeded, saving state on the button, and an error alert showing the server message (e.g. duplicate or merged conflict — including the server's merged-alias message) or a generic fallback. On success the page reloads entity and history. Since E3-S3 the edition page uses the canonical `edition.id` for name edits when a merged alias resolves to canonical detail.
+- **History card (`RevisionHistory`):** lists revisions newest first — editor display name, date DD.MM.YYYY, field "Name", old name → new name; loading, error+retry and empty states; the loading state shows again whenever the entity or a refresh changes. Since E3-S3 merged-alias handling is implemented: on the edition page it loads history with the canonical `edition.id` when a merged alias resolves to canonical detail (the server returns cluster history).
 - **Tokens:** standard card tokens (`--color-card`, radius 8px), gold primary Save button, tap targets ≥44px, all strings under the `corrections` i18n block; shown on edition, flavour and brand detail pages.
+
+### Merge dialog (E3-S3)
+
+```
+┌───────────────────────────────────────┐
+│ Merge edition                    [×]  │  ← dialog title + close (disabled while merging; Escape also closes unless merging)
+│                                       │
+│ Merge into                            │  ← candidate list (same flavour, current excluded)
+│ ┌───────────────────────────────────┐ │
+│ │ Summer Edition            Owned 3 │ │  ← ≥44px rows; loading / error+retry / empty states
+│ └───────────────────────────────────┘ │
+│                                       │
+│ Preview                               │  ← after selecting a target (loading / error+retry)
+│ Collectors moving: 3                  │
+│ Photos moving: 5                      │
+│ EAN codes: 4006381…, … (or none)      │
+│ Discoverer: stays Jane Doe            │  ← none / becomes / stays / changes
+│                                       │
+│ [Cancel]              [Merge edition] │  ← secondary + primary, ≥44px tall
+│ ⚠ Could not merge…                    │  ← error alert (server message or generic)
+└───────────────────────────────────────┘
+```
+
+- **Entry point:** a secondary "Merge edition" button on the edition page for active editions (hidden when the edition is merged away); opens `MergeDialog` as a bottom sheet/centered modal with backdrop, `role="dialog"` + `aria-modal`, following the sheets-and-modals rules.
+- **Flow:** candidates load via `getFlavour` (same flavour, current edition excluded) with loading/error+retry/empty states; selecting a target loads the `getEdition` detail preview (loading/error+retry) showing collectors moving (`ownerCount`), photos moving (`photoCount`), EAN codes (`eans`) or none, and the discoverer change (none/becomes/stays/changes) computed from source/target discoverer names and `discovererEffectiveFoundAt`. The preview compares discoverer effective timestamps only; on exact effective-time ties the server recomputes using `received_at`/id, so the preview is best-effort in that rare case. Confirm stays disabled until the preview loaded; confirming shows a merging state and calls `mergeEditions(source, target)`; on success the page navigates to the returned `canonicalEditionId` (fallback: target id). Server errors show in an alert and the dialog stays open; Cancel closes; close button and Escape also close unless merging (both disabled while merging).
+- **Tokens:** standard card tokens (`--color-card`, radius 12px sheet / 8px modal), gold primary confirm button, tap targets ≥44px, all strings under the `merge` i18n block. The merge-history list UI on the edition page lands with E3-S4.
 
 ### Points chip
 
