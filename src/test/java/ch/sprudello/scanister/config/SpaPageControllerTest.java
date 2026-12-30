@@ -27,13 +27,21 @@ class SpaPageControllerTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
+        "/about",
         "/admin",
         "/admin/users",
+        "/collection",
+        "/create",
         "/device-check",
         "/device-check/scan",
         "/settings/device-check",
         "/settings/device-check/scan",
-        "/install-guide"
+        "/install-guide",
+        "/scan",
+        "/editions/abc-123",
+        "/catalog",
+        "/catalog/brands/abc-123",
+        "/catalog/flavours/abc-123"
       })
   void spaPagesServeIndexHtmlForBrowserNavigation(String path) throws Exception {
     mockMvc

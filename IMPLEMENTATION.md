@@ -4,7 +4,7 @@
 
 ## Status overview
 
-Epic 0 is complete and archived; Epic 1 is next; all other stories below are `[ ]` todo.
+Epic 0 and Epic 1 are complete and archived; Epic 2 and later stories below are `[ ]` todo.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -23,16 +23,16 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E0-S11 | Install guide and onboarding polish | `[x]` done |
 | E0-S12 | Fix Compose env passthrough and default runtime image | `[x]` done |
 | E0-S13 | Fix Epic 0 reachability, bottom nav, passkey UX and date formatting | `[x]` done |
-| E1-S1 | Catalogue schema and creation APIs (brands, flavours, editions, EANs) | `[ ]` todo |
-| E1-S2 | Photo storage, validation and authenticated delivery | `[ ]` todo |
-| E1-S3 | Client photo capture, compression and preview | `[ ]` todo |
-| E1-S4 | Scanner screen and manual EAN entry | `[ ]` todo |
-| E1-S5 | EAN lookup, Open Food Facts and source attribution | `[ ]` todo |
-| E1-S6 | Known editions, placeholders and edition creation with existing-editions-first | `[ ]` todo |
-| E1-S7 | Finds, discoverer, title photo, place and edition page | `[ ]` todo |
-| E1-S8 | Catalogue browse with progress and edition pages | `[ ]` todo |
-| E1-S9 | My collection view | `[ ]` todo |
-| E1-S10 | Backup and restore command with tested restore | `[ ]` todo |
+| E1-S1 | Catalogue schema and creation APIs (brands, flavours, editions, EANs) | `[x]` done |
+| E1-S2 | Photo storage, validation and authenticated delivery | `[x]` done |
+| E1-S3 | Client photo capture, compression and preview | `[x]` done |
+| E1-S4 | Scanner screen and manual EAN entry | `[x]` done |
+| E1-S5 | EAN lookup, Open Food Facts and source attribution | `[x]` done |
+| E1-S6 | Known editions, placeholders and edition creation with existing-editions-first | `[x]` done |
+| E1-S7 | Finds, discoverer, title photo, place and edition page | `[x]` done |
+| E1-S8 | Catalogue browse with progress and edition pages | `[x]` done |
+| E1-S9 | My collection view | `[x]` done |
+| E1-S10 | Backup and restore command with tested restore | `[x]` done |
 | E2-S1 | Catalogue change log and snapshot/delta sync API | `[ ]` todo |
 | E2-S2 | Client catalogue store and sync lifecycle | `[ ]` todo |
 | E2-S3 | Offline outbox, photo queue and idempotent mutation sync | `[ ]` todo |
@@ -410,310 +410,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 ### Epic 1 — Core catalogue, scanning and collection (M1)
 
-**Goal:** Usable for friends: log in, scan, choose or create edition with photo, own EANs, my collection, catalogue browse.
-
-#### E1-S1 — Catalogue schema and creation APIs (brands, flavours, editions, EANs) — `[ ]` todo
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E0-S4/E0-S5/E0-S7  
-
-**Goal:** Create the catalogue data model (brands, flavours, editions, EANs) with normalized names, source tracking, and creation APIs so users can build the shared catalogue.
-
-**Design:**
-- Migration V4 creates tables: `brands`, `flavours`, `editions`, `eans` per data model spec; include `merged_into_id` and `deleted_at` fields now to avoid rebuild in E3 (document decision).
-- Normalized names: lowercase, trim whitespace, remove punctuation for duplicate detection; exact normalized duplicates rejected with 409 CONFLICT; similar names allowed (no fuzzy matching yet).
-- Source tracking: `OURS` or `OPEN_FOOD_FACTS`; `created_by` FK to users for attribution.
-- EANs: unique code PK; maps to exactly one target (flavour_id OR edition_id, CHECK constraint); conflict returns existing target instead of error.
-- Endpoints: `GET /api/catalog/brands`, `POST /api/catalog/brands`, `GET /api/catalog/flavours/{id}`, `POST /api/catalog/flavours`, `GET /api/catalog/editions/{id}`, `POST /api/catalog/editions`, `GET /api/eans/{code}`, `POST /api/eans`.
-- All members can create (no admin-only restriction); DTOs for request/response; validation for required fields.
-
-**Areas and files:** Migration V4 SQL, `src/main/java/ch/sprudello/scanister/catalog/` (controllers, services, repositories), `frontend/src/api/client.ts` (catalogue API functions), focused tests, docs.
-
-**Shared contracts:** Catalogue endpoints (`/api/catalog/*`, `/api/eans/*`); normalized name algorithm; source enum OURS/OPEN_FOOD_FACTS; EAN target constraint.
-
-**Acceptance criteria:** Migration V4 creates all catalogue tables with correct fields and constraints; normalized names computed on create (lowercase, trim, remove punctuation); exact duplicates rejected 409; similar names allowed; source tracking works; created_by attribution stored; EAN lookup returns existing target on conflict; all endpoints work for any member; DTOs validate required fields; tests cover validation/duplicates/EAN targets/permissions/attribution.
-
-**Edge cases:** Empty name rejected; very long name truncated or rejected with clear error; EAN code format validated (13 digits); flavour created under non-existent brand fails; edition created under non-existent flavour fails.
-
-**Tests:** Temp SQLite file per test context; test normalized duplicate detection; test EAN conflict returns existing target; test permissions (any member can create); test attribution stored correctly.
-
-**Docs:** docs/features.md catalogue section, docs/architecture.md data model and API sections.
-
-**Parallel notes:** Depends on E0-S4 database, E0-S5 auth, E0-S7 shell; first Epic 1 story.
-
-#### E1-S2 — Photo storage, validation and authenticated delivery — `[ ]` todo
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E1-S1  
-
-**Goal:** Implement secure photo upload with strict validation (JPEG only, size limits, dimension checks, no location metadata) and authenticated delivery so photos are private to logged-in users.
-
-**Design:**
-- Migration V5 creates `photos` table per data model spec (id, edition_id, user_id, find_id nullable, file_key random UUID name, preview_key, bytes, preview_bytes, width, height, is_title, created_at, deleted_at).
-- Files stored under `DATA_DIR/photos` with random UUID filenames; never trust client filename or Content-Type header.
-- `POST /api/photos` multipart upload: validate JPEG magic bytes (FFD8FF), full size ≤300KB, preview ≤30KB, dimensions 64–2048px both axes, decode with ImageIO to verify integrity, reject EXIF/XMP/GPS/location metadata (including APP segments).
-- `GET /api/photos/{id}` and `GET /api/photos/{id}/preview` require session cookie; private cache headers (`Cache-Control: private`); no static file serving; path safety (prevent directory traversal).
-- Tests cover crafted GPS/oversized/fake/corrupt images, auth 401 for unauthenticated requests, temp data dir for isolation.
-
-**Areas and files:** Migration V5 SQL, `src/main/java/ch/sprudello/scanister/photos/` (controller, service, repository), `frontend/src/api/client.ts` (photo upload function), focused tests, docs.
-
-**Shared contracts:** Photo endpoints (`POST /api/photos`, `GET /api/photos/{id}`, `GET /api/photos/{id}/preview`); JPEG magic bytes validation; size/dimension limits; metadata rejection logic.
-
-**Acceptance criteria:** Migration V5 creates photos table; files stored with random UUID names under DATA_DIR/photos; JPEG magic bytes validated (FFD8FF); full ≤300KB and preview ≤30KB enforced; dimensions 64–2048px checked; ImageIO decode verifies integrity; EXIF/XMP/GPS/location metadata rejected; client filename/Content-Type never trusted; GET endpoints require session; private cache headers set; no static serving; path safety prevents directory traversal; tests cover crafted GPS/oversized/fake/corrupt images and auth 401.
-
-**Edge cases:** PNG or GIF upload rejected (not JPEG); image with EXIF GPS data rejected; oversized image rejected with clear error; corrupt image fails ImageIO decode; unauthenticated GET returns 401; path traversal attempt blocked.
-
-**Tests:** Temp data dir per test context; craft test images with GPS metadata, oversized dimensions, fake JPEG headers, corrupt data; mock session for authenticated tests; no real filesystem pollution.
-
-**Docs:** docs/features.md photos section, ADR-008 if needed, docs/architecture.md API section.
-
-**Parallel notes:** Depends on E1-S1 catalogue; can run in parallel with E1-S3 after E1-S1 completes.
-
-#### E1-S3 — Client photo capture, compression and preview — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E0-S7 (parallel with E1-S2)  
-
-**Goal:** Implement client-side photo capture with canvas resize and JPEG compression to ensure photos meet server limits (≤300KB full, ≤30KB preview, 64–2048px dimensions) before upload.
-
-**Design:**
-- Frontend photos module/component: file input with `accept=image/* capture=environment` for camera access on mobile.
-- Decode via `createImageBitmap`, canvas resize longest edge to 1024px (maintain aspect ratio), adaptive JPEG quality aiming ~100KB and always ≤300KB (loop decreasing quality until size target met).
-- Preview: resize to 200px longest edge, JPEG quality targeting ≤30KB.
-- Re-encode strips EXIF/GPS metadata automatically (canvas does not preserve metadata).
-- Object URLs revoked after upload to prevent memory leaks.
-- Loading states during capture/resize/compress; error states for invalid images or compression failures.
-- UI preview with retake button before confirming upload.
-- Unit tests mock canvas/bitmap APIs, test size fallback logic (quality decrease loop), verify metadata stripping.
-
-**Areas and files:** `frontend/src/photos/CapturePhoto.tsx`, `frontend/src/photos/compressImage.ts`, `frontend/src/photos/usePhotoCapture.ts`, focused tests, docs.
-
-**Shared contracts:** Photo capture component API; compression function signature; size targets (300KB full, 30KB preview); dimension limits (64–2048px).
-
-**Acceptance criteria:** File input accepts image/* with capture=environment; createImageBitmap decodes successfully; canvas resize maintains aspect ratio and targets longest edge 1024px; adaptive JPEG quality loop aims ~100KB and always ≤300KB; preview resized to 200px and ≤30KB; re-encode strips EXIF/GPS; object URLs revoked after upload; loading/error states implemented; UI preview with retake button works; unit tests mock canvas/bitmap and test size fallback.
-
-**Edge cases:** Image already smaller than limits (no resize needed); image too small (<64px) shows error; compression fails after max quality decrease attempts shows error; camera permission denied shows clear message; user cancels capture returns to previous state.
-
-**Tests:** Mock `createImageBitmap`, canvas `toBlob`, and `File` API; test quality decrease loop with various input sizes; verify metadata stripped by checking output has no EXIF; test object URL revocation.
-
-**Docs:** docs/features.md photos section, docs/design.md UI patterns.
-
-**Parallel notes:** Depends on E0-S7 shell; can run in parallel with E1-S2 after E0-S7 completes.
-
-#### E1-S4 — Scanner screen and manual EAN entry — `[ ]` todo
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E0-S10/E1-S1  
-
-**Goal:** Build the full-screen scanner route using the scanner module from E0-S10, with manual EAN-8/EAN-13 entry fallback and search link for users who cannot scan.
-
-**Design:**
-- Full-screen scan route (`/scan`) using scanner module from E0-S10; torch toggle only when supported (check `track.getCapabilities().torch`).
-- Manual EAN-8/EAN-13 entry: text input with validation (digits only, correct length); submit button triggers EAN lookup.
-- Search fallback link to catalogue search for users who prefer browsing or cannot scan.
-- Permission denied/no camera/error states show clear messages with retry button.
-- Stop camera on leave/background (`visibilitychange` event) to save battery and privacy.
-- One-hand UI: primary actions at bottom (thumb reach), big tap targets ≥44px.
-- Tests mock `getUserMedia`, BarcodeDetector, and manual entry validation.
-
-**Areas and files:** `frontend/src/scanner/ScanScreen.tsx`, `frontend/src/scanner/ManualEntry.tsx`, focused tests, docs.
-
-**Shared contracts:** Scan route path `/scan`; manual EAN validation rules (EAN-8: 8 digits, EAN-13: 13 digits); torch toggle visibility logic.
-
-**Acceptance criteria:** Full-screen scan route uses scanner module; torch toggle appears only when supported; manual EAN-8/EAN-13 entry validates digits and length; search fallback link works; permission denied/no camera/error states show clear messages with retry; camera stops on leave/background; one-hand UI with bottom actions and ≥44px targets; tests mock getUserMedia/detector/entry.
-
-**Edge cases:** Camera permission denied shows retry button; EAN entry with wrong length shows error; EAN entry with non-digits rejected; scanner finds multiple barcodes (pick first or show picker); user switches app to background (camera stops).
-
-**Tests:** Mock `getUserMedia` and BarcodeDetector API; test manual entry validation with valid/invalid EANs; test camera stop on visibilitychange; no real camera in automated tests.
-
-**Docs:** docs/features.md scanning section, docs/design.md mobile-first rules.
-
-**Parallel notes:** Depends on E0-S10 scanner module and E1-S1 catalogue; can run after both complete.
-
-#### E1-S5 — EAN lookup, Open Food Facts and source attribution — `[ ]` todo
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E1-S1/E1-S4  
-
-**Goal:** Implement local EAN lookup first, then Open Food Facts v3 API direct from phone with rate limiting, caching, and source attribution so users can quickly identify products.
-
-**Design:**
-- Local EAN lookup first: `GET /api/eans/{code}` checks database; if found, return flavour or edition immediately.
-- If unknown, fetch OFF v3 direct from phone: `https://world.openfoodfacts.org/api/v3/product/{ean}.json?fields=...` with query params `app_name=Scanister&app_version=...&app_uuid=<random install uuid>`.
-- No typing search; client-side rate limiter ≤15 product requests/min/IP (queue/drop with message); cache responses locally (IndexedDB or localStorage, TTL e.g., 7 days).
-- Handle 404/429/5xx/offline gracefully: show error message, allow manual entry fallback.
-- Prefill brand/flavour from OFF product name/brands fields; user confirms or creates new entries.
-- Persist scanned EAN mapping (flavour or edition) with source OURS or OPEN_FOOD_FACTS.
-- Source badge shown in UI (OURS vs OPEN_FOOD_FACTS); ODbL/CC BY-SA attribution page/About section; remote OFF image hotlink only with attribution, never stored locally.
-- If OFF doesn't know EAN, user enters brand/flavour manually and EAN saved with source OURS; second EAN of existing flavour allowed.
-- App fully works when OFF down (local catalogue + manual entry).
-- Tests mock fetch, rate limiter, source tracking, fallback behavior; verify no server OFF calls.
-
-**Areas and files:** `frontend/src/scanner/EanLookup.ts`, `frontend/src/offline/eanCache.ts`, `frontend/src/lib/rateLimiter.ts`, `frontend/src/app/About.tsx` (attribution), focused tests, docs.
-
-**Shared contracts:** OFF API endpoint and query params; rate limit 15 req/min/IP; cache TTL; source enum OURS/OPEN_FOOD_FACTS; attribution text.
-
-**Acceptance criteria:** Local EAN lookup checked first; OFF v3 fetched directly from phone with app_name/app_version/app_uuid params; no typing search; client-side rate limiter ≤15 req/min/IP with queue/drop message; responses cached locally with TTL; 404/429/5xx/offline handled gracefully; brand/flavour prefilled from OFF product name/brands; user confirms/creates entries; EAN mapping persisted with source; source badge shown in UI; ODbL/CC BY-SA attribution page present; remote OFF image hotlinked with attribution never stored; manual entry works when OFF unknown; second EAN of existing flavour allowed; app works when OFF down; tests mock fetch/rate limiter/source/fallback and verify no server OFF calls.
-
-**Edge cases:** OFF returns 404 (product not found); OFF returns 429 (rate limited, show message and wait); OFF returns 5xx (server error, fallback to manual); offline (show cached data if available, else manual entry); rate limit exceeded (queue or drop with message); cache expired (refetch).
-
-**Tests:** Mock `fetch` for OFF API; test rate limiter with rapid requests; test cache TTL expiration; test source tracking (OURS vs OPEN_FOOD_FACTS); test fallback to manual entry; verify no server-side OFF calls in backend tests.
-
-**Docs:** docs/features.md scanning and Open Food Facts sections, ADR-006 if needed, docs/architecture.md API section.
-
-**Parallel notes:** Depends on E1-S1 catalogue and E1-S4 scanner screen; can run after both complete.
-
-#### E1-S6 — Known editions, placeholders and edition creation with existing-editions-first — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S1/E1-S5  
-
-**Goal:** Show all known editions of a flavour first (with photos), allow creating stub editions without owning them, and prevent exact duplicates when users add new editions.
-
-**Design:**
-- Create edition without owning (stub) from scan or manual entry; grey placeholder card with can outline until first find.
-- Show all known editions of flavour with photos first (existing-editions-first UI); user taps "Yours" or "Add new" with photo/name.
-- Exact duplicate detection: normalized name match within same flavour prevents creation and redirects to existing edition.
-- API/UI: `POST /api/catalog/editions` checks for exact normalized duplicate before creating; returns 409 CONFLICT with existing edition ID if duplicate found.
-- Placeholder card UI: grey background, can outline icon, "Not yet found by anyone" text until first find.
-
-**Areas and files:** `src/main/java/ch/sprudello/scanister/catalog/EditionService.java` (duplicate check), `frontend/src/catalog/EditionList.tsx`, `frontend/src/catalog/PlaceholderCard.tsx`, focused tests, docs.
-
-**Shared contracts:** Edition creation endpoint with duplicate check; placeholder card component; normalized name comparison logic.
-
-**Acceptance criteria:** Stub editions can be created without owning; grey placeholder card with can outline shown until first find; all known editions of flavour shown with photos first; user can tap "Yours" or "Add new"; exact duplicate redirects/prevented with 409 CONFLICT and existing edition ID; API/UI works for any member; tests cover duplicate detection and placeholder rendering.
-
-**Edge cases:** User tries to create exact duplicate (redirected to existing); user creates similar but not exact name (allowed); placeholder card shown for editions with no finds; edition list sorted by photo availability or alphabetical.
-
-**Tests:** Test normalized duplicate detection (exact match rejected, similar allowed); test placeholder card renders correctly; test edition list shows known editions first.
-
-**Docs:** docs/features.md editions section, docs/design.md placeholder card design.
-
-**Parallel notes:** Depends on E1-S1 catalogue and E1-S5 EAN lookup; can run after both complete.
-
-#### E1-S7 — Finds, discoverer, title photo, place and edition page — `[ ]` todo
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E1-S1/E1-S2/E1-S3/E1-S4/E1-S6  
-
-**Goal:** Implement finds (users claiming ownership of editions), discoverer logic (earliest effective find with photo), title photo selection, optional place tracking, and the edition detail page showing all information.
-
-**Design:**
-- Migration adds `finds` table link to photos; `POST /api/finds` requires edition_id + photo_id + optional place_text (≤100 chars) + place_country (ISO 3166-1 alpha-2 from fixed list) + client_found_at.
-- Effective time calculation in E2-S4; initial use server received time if no client_found_at provided.
-- One active find per user/edition (UNIQUE constraint on edition_id + user_id for active finds; note former member/cluster handling).
-- Discoverer = earliest effective find with photo; title photo = discoverer's first photo.
-- Others add own find/photo to same edition; edition DTO/page shows title photo or placeholder, discoverer name, owners list, places visited, whether "I have it", source attribution.
-- Non-owners see everything (public within group); `GET /api/collections/me` for own collection (E1-S9).
-- Place optional: free text + country code; no GPS.
-
-**Areas and files:** Migration for finds/photos link, `src/main/java/ch/sprudello/scanister/collection/FindService.java`, `FindController.java`, `frontend/src/collection/EditionPage.tsx`, `frontend/src/collection/FindForm.tsx`, focused tests, docs.
-
-**Shared contracts:** Find endpoints (`POST /api/finds`, `GET /api/collections/me`); discoverer logic; title photo selection; place_text/place_country validation.
-
-**Acceptance criteria:** Migration links finds to photos; POST /api/finds requires edition + photo + optional place; one active find per user/edition enforced; discoverer = earliest effective find with photo; title photo = discoverer's first photo; others can add own find/photo; edition page shows title photo or placeholder, discoverer, owners, places, "I have it" status, source; non-owners see everything; place_text ≤100 chars; place_country ISO 3166-1 alpha-2 validated; tests cover discoverer/title/places/validation/duplicate find/non-owner view.
-
-**Edge cases:** User tries to create second find for same edition (rejected or updates existing); place_text too long rejected; invalid country code rejected; edition with no finds shows placeholder; former member's finds kept as "Former member".
-
-**Tests:** Temp SQLite file per test context; test discoverer logic with multiple finds at different times; test title photo selection; test place validation; test duplicate find rejection; test non-owner view.
-
-**Docs:** docs/features.md editions and finds sections, ADR-014 if needed, docs/architecture.md data model section.
-
-**Parallel notes:** Depends on E1-S1/S2/S3/S4/S6; central Epic 1 story connecting catalogue, photos, and collection.
-
-#### E1-S8 — Catalogue browse with progress and edition pages — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S6/E1-S7  
-
-**Goal:** Build the catalogue browse UI (brand list → flavour list → edition list) with progress indicators showing "34 of 52" owned editions, grey placeholders for unowned editions, and edition detail pages.
-
-**Design:**
-- UI navigation: brand list → flavour list → edition list; progress "34 of 52" = my owned distinct editions of known editions (brand aggregates unique editions across flavours).
-- Grey placeholder cards for editions not yet found by anyone or not owned by current user.
-- Edition page route (`/editions/{id}`) with all details: title photo or placeholder, discoverer, owners list, places visited, source attribution, "I have it" status, add find button.
-- Empty/loading/error states for each level; pagination or infinite scroll if catalogue grows large.
-- Tests verify counts update after find is created.
-
-**Areas and files:** `frontend/src/catalog/BrandList.tsx`, `frontend/src/catalog/FlavourList.tsx`, `frontend/src/catalog/EditionList.tsx`, `frontend/src/collection/EditionPage.tsx`, focused tests, docs.
-
-**Shared contracts:** Catalogue navigation routes; progress calculation logic; edition page route `/editions/{id}`.
-
-**Acceptance criteria:** Brand list → flavour list → edition list navigation works; progress "34 of 52" shows owned distinct editions (brand aggregates unique editions across flavours); grey placeholders shown for unowned editions; edition page route shows all details (title photo, discoverer, owners, places, source, "I have it", add find button); empty/loading/error states implemented; tests verify counts update after find.
-
-**Edge cases:** Brand with no flavours shows empty state; flavour with no editions shows empty state; edition with no finds shows placeholder; progress count updates immediately after find creation.
-
-**Tests:** Test navigation between levels; test progress calculation with various owned/unowned combinations; test edition page renders all details; test counts update after find.
-
-**Docs:** docs/features.md catalogue browse section, docs/design.md navigation patterns.
-
-**Parallel notes:** Depends on E1-S6 known editions and E1-S7 finds; can run after both complete.
-
-#### E1-S9 — My collection view — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S7  
-
-**Goal:** Build the "My collection" route showing a grid of editions the user owns, with preview images, brand/flavour/edition names, found date, and place; tap to navigate to edition page.
-
-**Design:**
-- My collection route (`/collection` or `/me/collection`) with grid layout; each card shows preview image, brand/flavour/edition name, found date, place (if provided).
-- Tap card navigates to edition page (`/editions/{id}`).
-- Empty state when user owns no editions ("Scan your first can to start your collection").
-- API: `GET /api/collections/me` returns list of user's finds with edition details.
-- Loading/error states; pagination or infinite scroll if collection grows large.
-
-**Areas and files:** `frontend/src/collection/MyCollection.tsx`, `frontend/src/api/client.ts` (fetchCollectionsMe function), focused tests, docs.
-
-**Shared contracts:** Collection route path; API endpoint `GET /api/collections/me`; card component props.
-
-**Acceptance criteria:** My collection route shows grid of owned editions; each card shows preview, brand/flavour/edition name, found date, place; tap navigates to edition page; empty state shown when no editions owned; API GET /api/collections/me works; loading/error states implemented; tests verify rendering and navigation.
-
-**Edge cases:** User owns many editions (pagination/infinite scroll); edition deleted after find (show "Edition removed" or hide); place not provided (hide place field); preview image fails to load (show placeholder).
-
-**Tests:** Mock API response; test grid rendering with various data; test navigation to edition page; test empty state.
-
-**Docs:** docs/features.md collection section, docs/design.md grid layout.
-
-**Parallel notes:** Depends on E1-S7 finds; can run after E1-S7 completes.
-
-#### E1-S10 — Backup and restore command with tested restore — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S2/E1-S7/E0-S4  
-
-**Goal:** Create a backup script that captures a consistent SQLite copy and photos directory, document the restore procedure, and verify restore works by comparing known DB row and photo hash.
-
-**Design:**
-- `scripts/backup.sh` creating one timestamped archive of consistent SQLite copy + photos (stop app or use SQLite backup API/VACUUM INTO; documented one command).
-- Restore steps in docs/operations.md: stop app, replace DB file and photos directory, restart app.
-- Verify restore into temp data dir/throwaway container and compare known DB row + photo hash; document validation procedure.
-- No data loss: backup includes all tables and photos; restore is atomic (all or nothing).
-- Backup excludes `.env` (document copy separately); archive format tar.gz or zip.
-
-**Areas and files:** `scripts/backup.sh`, docs/operations.md (backup/restore section), test verification script or manual procedure, docs.
-
-**Shared contracts:** Backup script path and usage; archive format; restore procedure steps.
-
-**Acceptance criteria:** `scripts/backup.sh` creates timestamped archive of SQLite + photos; restore steps documented in docs/operations.md; restore verified into temp data dir/throwaway container with known DB row and photo hash comparison; no data loss (all tables and photos included); backup excludes `.env` (documented separately); validation procedure documented.
-
-**Edge cases:** App running during backup (use SQLite backup API or stop app); disk full during backup (clear error message); restore to different host (path adjustments documented); corrupted backup archive (validation fails clearly).
-
-**Tests:** Manual verification recorded in Done notes: create backup, restore into temp dir, compare known DB row and photo hash; no automated tests for shell script (manual procedure).
-
-**Docs:** docs/operations.md backup/restore section, README.md quickstart mention.
-
-**Parallel notes:** Depends on E1-S2 photos, E1-S7 finds, E0-S4 database; final Epic 1 story.
+Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-epics).
 
 ### Epic 2 — Offline-first (Milestone M2)
 
@@ -978,7 +675,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Acceptance criteria:** Migration creates edition_merges table; POST /api/catalog/editions/{id}/merge works for any member with body {targetEditionId}; validation rejects self/cycles/target merged/deleted/cross-flavour; no-op if already merged; sets source.merged_into_id=target and inserts merge row; canonical resolution helper used by all queries; all finds/photos/EANs kept attached; owner count distinct active users across cluster; discoverer/title = earliest effective find across cluster; **discoverer bonus reallocation:** after merge only the earliest effective find in the canonical merged cluster keeps the +10 discovery bonus, other finders' bonuses in that cluster are suspended while merged; EAN lookup/attribution resolves canonical; sync change entries for source/target/finds included; merge history endpoint works; UI merge action with confirmation preview shows collectors/photos/EANs that move and discoverer change; tests cover merge data preservation, duplicate owners (same user owns both clusters) counted once, discoverer/title update, bonus reallocation on merge, EAN canonical, disallow cycles/self/cross-flavour/deleted, permissions, history.
 
-**Edge cases:** Same user owns both source and target (counted once); source has no finds (merge still works); target already merged (reject); cross-flavour merge attempted (reject with clear error); merge during active sync (transactional consistency).
+**Edge cases:** Same user owns both source and target (counted once); source has no finds (merge still works); target already merged (reject); cross-flavour merge attempted (reject with clear error); merge during active sync (transactional consistency). Finds on merged-away editions must resolve to the canonical edition in ownership counts, points, discoverer/title and collection queries (see architecture owned-count note).
 
 **Tests:** Temp SQLite file per test context; test merge preserves all data/finds/photos/EANs; test duplicate owner counted once; test discoverer/title update across cluster; test EAN canonical resolution; test disallow cycles/self/cross-flavour/deleted; test permissions (any member); test history.
 

@@ -3,6 +3,7 @@ package ch.sprudello.scanister.config;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
 /** Serves the SPA index page for client-side routes that have no API handler. */
@@ -16,15 +17,35 @@ public class PageController {
   }
 
   @GetMapping({
+    "/about",
     "/admin",
     "/admin/users",
+    "/collection",
+    "/create",
     "/device-check",
     "/device-check/scan",
     "/settings/device-check",
     "/settings/device-check/scan",
-    "/install-guide"
+    "/install-guide",
+    "/scan",
+    "/catalog"
   })
   public ResponseEntity<Resource> page() {
+    return spaPageService.index();
+  }
+
+  @GetMapping("/editions/{id}")
+  public ResponseEntity<Resource> editionPage(@PathVariable String id) {
+    return spaPageService.index();
+  }
+
+  @GetMapping("/catalog/brands/{id}")
+  public ResponseEntity<Resource> brandPage(@PathVariable String id) {
+    return spaPageService.index();
+  }
+
+  @GetMapping("/catalog/flavours/{id}")
+  public ResponseEntity<Resource> flavourPage(@PathVariable String id) {
     return spaPageService.index();
   }
 }

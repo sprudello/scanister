@@ -10,6 +10,7 @@ import {
 } from './auth/authCache'
 import { isNetworkError, userFacingError } from './lib/errors'
 import AuthScreen from './auth/AuthScreen'
+import About from './app/About'
 import AdminUsers from './app/AdminUsers'
 import BottomNav from './app/BottomNav'
 import type { NavTab } from './app/BottomNav'
@@ -18,6 +19,13 @@ import InstallGuide from './app/InstallGuide'
 import Onboarding from './app/Onboarding'
 import RecoveryComplete from './app/RecoveryComplete'
 import ScannerTestPage from './app/ScannerTestPage'
+import ScanScreen from './scanner/ScanScreen'
+import EditionPage from './collection/EditionPage'
+import MyCollection from './collection/MyCollection'
+import BrandList from './catalog/BrandList'
+import FlavourList from './catalog/FlavourList'
+import FlavourPage from './catalog/FlavourPage'
+import CreateEditionFlow from './catalog/CreateEditionFlow'
 import PasskeyList from './components/settings/PasskeyList'
 import Button from './components/ui/Button'
 import Card from './components/ui/Card'
@@ -27,6 +35,7 @@ import OfflineBanner from './components/ui/OfflineBanner'
 import UpdateBanner from './components/ui/UpdateBanner'
 import { onServiceWorkerUpdate } from './pwa/registerServiceWorker'
 import { initInstallPrompt, onInstallPromptChange, promptInstall } from './pwa/installPrompt'
+import { navigate, usePath } from './app/router'
 import { en } from './i18n/en'
 import { applyTheme, getStoredTheme, setStoredTheme, toggleTheme } from './theme/theme'
 import type { Theme } from './theme/theme'
@@ -95,19 +104,28 @@ function Placeholder({ title, message }: { title: string; message: string }) {
   )
 }
 
+/** Decode a URI component, falling back to the raw value on malformed input. */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 export default function App() {
   const [loading, setLoading] = useState(true)
   const [statusError, setStatusError] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
-  const [tab, setTab] = useState<NavTab>('scan')
+  const [tab, setTab] = useState<NavTab>('catalogue')
   const [theme, setTheme] = useState<Theme>(() => getStoredTheme())
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [installPromptAvailable, setInstallPromptAvailable] = useState(false)
   const [offline, setOffline] = useState(false)
 
-  // Determine initial path once for routing (invite/recovery flows)
-  const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/'
+  // Use the router hook to track current path for routing
+  const path = usePath()
 
   useEffect(() => {
     applyTheme(theme)
@@ -171,7 +189,7 @@ export default function App() {
       setOffline(false)
       setStatusError(null)
       setShowOnboarding(false)
-      setTab('scan')
+      setTab('catalogue')
     }
 
     window.addEventListener('online', handleOnline)
@@ -296,21 +314,26 @@ export default function App() {
       clearCachedUser()
       setUser(null)
       setOffline(false)
-      setTab('scan')
+      setTab('catalogue')
     }
   }
 
   const handleNavigate = (next: NavTab) => {
     if (next === 'scan') {
-      window.location.assign('/device-check/scan')
+      navigate('/scan')
       return
     }
+    // Non-scan tabs live at '/'; navigate there so usePath updates, then set tab.
+    navigate('/')
     setTab(next)
   }
 
+  // Derive the active tab: /catalog always shows catalogue regardless of tab state.
+  const activeTab: NavTab = path === '/catalog' ? 'catalogue' : tab
+
   // Route-based rendering for /invite/{token} and /recover/{token}
-  if (initialPath.startsWith('/invite/')) {
-    const token = decodeURIComponent(initialPath.slice('/invite/'.length).split('/')[0])
+  if (path.startsWith('/invite/')) {
+    const token = safeDecode(path.slice('/invite/'.length).split('/')[0])
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
@@ -320,8 +343,8 @@ export default function App() {
     )
   }
 
-  if (initialPath.startsWith('/recover/')) {
-    const token = decodeURIComponent(initialPath.slice('/recover/'.length).split('/')[0])
+  if (path.startsWith('/recover/')) {
+    const token = safeDecode(path.slice('/recover/'.length).split('/')[0])
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
@@ -331,12 +354,9 @@ export default function App() {
     )
   }
 
-  // Scanner test route: full-screen live camera (reachable from the Scan button).
+  // Scanner test route: full-screen live camera (reachable from the Device Check page).
   // The offline hint is rendered inside ScannerTestPage's bottom panel, not here.
-  if (
-    initialPath === '/device-check/scan' ||
-    initialPath.startsWith('/settings/device-check/scan')
-  ) {
+  if (path === '/device-check/scan' || path.startsWith('/settings/device-check/scan')) {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
@@ -346,7 +366,7 @@ export default function App() {
   }
 
   // Device check route: capability diagnostics, reachable from the Me tab.
-  if (initialPath === '/device-check' || initialPath.startsWith('/settings/device-check')) {
+  if (path === '/device-check' || path.startsWith('/settings/device-check')) {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
@@ -357,12 +377,12 @@ export default function App() {
   }
 
   // Install guide route: re-accessible from the Me tab.
-  if (initialPath === '/install-guide') {
+  if (path === '/install-guide') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
-        <InstallGuide onDismiss={() => window.location.assign('/')} />
+        <InstallGuide onDismiss={() => navigate('/')} />
       </div>
     )
   }
@@ -412,7 +432,7 @@ export default function App() {
   }
 
   // Admin routes: only accessible to authenticated ADMIN users.
-  if (initialPath === '/admin' || initialPath === '/admin/users') {
+  if (path === '/admin' || path === '/admin/users') {
     if (user.role !== 'ADMIN') {
       return (
         <div className="min-h-dvh bg-canvas text-text">
@@ -433,34 +453,166 @@ export default function App() {
     )
   }
 
+  // About & attribution route: reachable from the Me tab and the scan screen.
+  if (path === '/about') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <About onBack={() => navigate('/')} />
+      </div>
+    )
+  }
+
+  // Scan route: full-screen scanner with camera and manual entry.
+  if (path === '/scan') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <ScanScreen onClose={() => navigate('/catalog')} />
+      </div>
+    )
+  }
+
+  // Create-edition route: /create with optional scan context query params (E1-S6).
+  if (path === '/create') {
+    const params = new URLSearchParams(window.location.search)
+    const ean = params.get('ean') ?? undefined
+    const name = params.get('name') ?? undefined
+    const brandsParam = params.get('brands')
+    const prefilledBrand = brandsParam ? brandsParam.split(',')[0] || undefined : undefined
+    const sourceParam = params.get('source')
+    const source =
+      sourceParam === 'OPEN_FOOD_FACTS' || sourceParam === 'OURS' ? sourceParam : undefined
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto max-w-[480px] p-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
+          <CreateEditionFlow
+            ean={ean}
+            prefilledName={name}
+            prefilledBrand={prefilledBrand}
+            source={source}
+          />
+        </main>
+      </div>
+    )
+  }
+
+  // Edition detail route: /editions/{id} (E1-S7).
+  if (path.startsWith('/editions/')) {
+    const editionId = safeDecode(path.slice('/editions/'.length).split('/')[0])
+    const addFind = new URLSearchParams(window.location.search).get('addFind') === '1'
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/catalog')}
+              aria-label={en.editionPage.back}
+            >
+              ← {en.editionPage.back}
+            </Button>
+          </header>
+          <EditionPage key={editionId} editionId={editionId} initialShowFindForm={addFind} />
+        </main>
+      </div>
+    )
+  }
+
+  // My collection route: /collection (E1-S9).
+  if (path === '/collection') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button variant="ghost" onClick={() => navigate('/')} aria-label={en.collection.back}>
+              ← {en.collection.back}
+            </Button>
+          </header>
+          <MyCollection />
+        </main>
+      </div>
+    )
+  }
+
+  // Catalogue browse routes (E1-S8): brand -> flavour -> editions.
+  if (path.startsWith('/catalog/brands/')) {
+    const brandId = safeDecode(path.slice('/catalog/brands/'.length).split('/')[0])
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/catalog')}
+              aria-label={en.catalogBrowse.back}
+            >
+              ← {en.catalogBrowse.back}
+            </Button>
+          </header>
+          <FlavourList key={brandId} brandId={brandId} />
+        </main>
+      </div>
+    )
+  }
+
+  if (path.startsWith('/catalog/flavours/')) {
+    const flavourId = safeDecode(path.slice('/catalog/flavours/'.length).split('/')[0])
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/catalog')}
+              aria-label={en.catalogBrowse.back}
+            >
+              ← {en.catalogBrowse.back}
+            </Button>
+          </header>
+          <FlavourPage key={flavourId} flavourId={flavourId} />
+        </main>
+      </div>
+    )
+  }
+
   const tabContent: Record<NavTab, ReactNode> = {
-    scan: (
-      <Card className="flex flex-col gap-2">
-        <h2 className="m-0 text-xl font-bold">{en.shell.scanTestTitle}</h2>
-        <p className="text-text-muted">{en.shell.scanTestMessage}</p>
-        <Button onClick={() => window.location.assign('/device-check/scan')}>
-          {en.shell.openScanTest}
-        </Button>
-      </Card>
-    ),
-    catalogue: <Placeholder title={en.nav.catalogue} message={en.shell.catalogueEmpty} />,
+    scan: null, // Scan is now a route (/scan), not a tab
+    catalogue: <BrandList />,
     feed: <Placeholder title={en.nav.feed} message={en.shell.feedEmpty} />,
     me: (
       <div className="flex flex-col gap-4">
         <p>
           {en.shell.signedInAs} <span data-testid="signed-in-name">{user.displayName}</span>
         </p>
+        <Button variant="secondary" onClick={() => navigate('/collection')}>
+          {en.collection.title}
+        </Button>
         <PasskeyList />
         {user.role === 'ADMIN' && (
-          <Button variant="secondary" onClick={() => window.location.assign('/admin')}>
+          <Button variant="secondary" onClick={() => navigate('/admin')}>
             {en.me.admin}
           </Button>
         )}
-        <Button variant="secondary" onClick={() => window.location.assign('/device-check')}>
+        <Button variant="secondary" onClick={() => navigate('/device-check')}>
           {en.me.deviceCheck}
         </Button>
-        <Button variant="secondary" onClick={() => window.location.assign('/install-guide')}>
+        <Button variant="secondary" onClick={() => navigate('/install-guide')}>
           {en.me.installGuide}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/about')}>
+          {en.me.about}
         </Button>
         {installPromptAvailable && (
           <Button
@@ -491,9 +643,9 @@ export default function App() {
         <ThemeToggle theme={theme} onToggle={handleThemeToggle} />
       </header>
       <main className="shell pt-4">
-        <section aria-label={en.nav[tab]}>{tabContent[tab]}</section>
+        <section aria-label={en.nav[activeTab]}>{tabContent[activeTab]}</section>
       </main>
-      <BottomNav active={tab} onNavigate={handleNavigate} />
+      <BottomNav active={activeTab} onNavigate={handleNavigate} />
     </div>
   )
 }

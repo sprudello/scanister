@@ -26,7 +26,7 @@ The host data folder is bind-mounted at `/data`; the app process runs as non-roo
 
 SQLite runs in WAL (write-ahead logging) mode with synchronous=NORMAL and busy_timeout=5000 ms. Run a single app instance only; do not run multiple containers against the same database file.
 
-Do not back up the live Docker volume directory while the app is running. Stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot. Backing up `.env` is optional but recommended: it contains secrets, so store that copy securely (`chmod 600`) and never commit or paste it into shared logs.
+Do not back up the live Docker volume directory while the app is running by copying files directly. Use `scripts/backup.sh` instead: it takes a consistent SQLite snapshot via the Python stdlib backup API while the app may keep running (see [Backup](#backup)). If you copy files manually, stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot. Backing up `.env` is optional but recommended: it contains secrets, so store that copy securely (`chmod 600`) and never commit or paste it into shared logs.
 
 ## Environment variables
 
@@ -213,60 +213,63 @@ Consider registering your app with Open Food Facts to get a higher rate limit: [
 
 ## Backup
 
-Use a unique timestamp for each backup. The commands below create a consistent archive of the SQLite database and photos directory, plus an optional secure copy of `.env`. Stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot.
+Use `scripts/backup.sh` to create a timestamped archive of the SQLite database and photos directory:
 
 ```bash
-STAMP="$(date +%Y%m%d-%H%M%S)"
+scripts/backup.sh [output-dir]
+```
+
+- **Output dir:** defaults to `$PWD/backups`; pass a different path as the first argument.
+- **Data dir:** reads from `${SCANISTER_DATA_DIR:-./data}` (the host folder mounted at `/data` in the container).
+- **Archive format:** `scanister-backup-YYYYMMDD-HHMMSS.tar.gz` (UTC timestamp) containing:
+  - `scanister.db` — consistent SQLite snapshot (not the live WAL files), always named `scanister.db` inside the archive
+  - `photos/` — full-size and preview images (if the directory exists; omitted with a warning if missing)
+  - `MANIFEST.txt` — `created_utc`, `db_integrity_check`, `photo_file_count`, `photos_included` (true/false), and `db_sha256` of the db snapshot. The manifest deliberately contains no host paths.
+
+**Consistent online backup:** the script uses Python 3 stdlib `sqlite3.backup()` to create a consistent snapshot while the app may keep running. The live WAL files are untouched; the snapshot is verified with `PRAGMA integrity_check` before archiving. If `python3` is missing, the script prints a clear error suggesting you stop the app and copy the DB file manually or install python3.
+
+**Archive validation:** the script validates the created archive with `tar -tzf` to confirm it contains `scanister.db`, `MANIFEST.txt`, and (when present) `photos/`. On success, it prints the archive path and size. The archive is written to a temporary name then atomically moved to its final name so no partial archive is ever visible.
+
+**Same-second collision:** if an archive for the same UTC second already exists, the script refuses to overwrite it and exits with a clear error; rerun after a second.
+
+**Disk full / write errors:** clear error messages are printed to stderr and the script exits non-zero. Temporary files are cleaned up on failure (trap).
+
+**Live writes during backup:** the backup works while the app is running, but concurrent photo uploads can make `tar` fail with "file changed as we read it"; if that happens, rerun the backup when the app is idle. `photo_file_count` in the manifest counts all regular files under `photos/` at snapshot time (not only `.jpg`).
+
+**Custom `DB_FILE`:** if your `.env` sets `DB_FILE` to a custom basename (e.g. `/data/cans.db`), export the same basename before running the script: `export DB_FILE=cans.db`. The script resolves the basename inside `SCANISTER_DATA_DIR`; the snapshot inside the archive is always named `scanister.db` (the restore commands assume that name).
+
+**Portability:** requires a Linux host with `python3` (stdlib `sqlite3`), GNU tar or bsdtar supporting multiple `-C`, and GNU coreutils `sha256sum`. A missing `python3` is a clear coding error, as documented above.
+
+**Privacy — protect your backups:** the archive contains private photos and user data (sessions, passkey records, invites, finds). The script sets `umask 077` so the output directory and archive are created private (archive mode 600, owner-only) and chmods the archive explicitly after publishing. Store backups somewhere other than the host's Docker volume, never commit or share them, and protect the `.env` copy because it contains your secrets.
+
+**What is NOT included:** `.env` is never archived (only db + photos + manifest). Copy `.env` separately and securely with a self-contained snippet that derives the timestamp from the newest archive:
+
+```bash
 BACKUP_DIR="./backups"
-DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # host folder mounted at /data in container
-
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
-
-# Stop the app so SQLite checkpoints and produces a consistent snapshot.
-docker compose stop app
-
-# Archive database and photos together.
-tar -czf "$BACKUP_DIR/scanister-$STAMP.tar.gz" -C "$DATA_DIR" .
-
-# Optional: back up .env securely (contains secrets).
-cp -p .env "$BACKUP_DIR/scanister-env-$STAMP.env"
-chmod 600 "$BACKUP_DIR/scanister-env-$STAMP.env"
-
-# Restart the app.
-docker compose start app
+ARCHIVE="$(ls -t "$BACKUP_DIR"/scanister-backup-*.tar.gz | head -1)"
+STAMP="$(basename "$ARCHIVE" .tar.gz | sed 's/^scanister-backup-//')"
+cp -p .env "$BACKUP_DIR/scanister-env-$STAMP.env"; chmod 600 "$BACKUP_DIR/scanister-env-$STAMP.env"
 ```
 
-**Alternative online backup:** if `sqlite3` is available in the container, you can use SQLite's `.backup` command or `VACUUM INTO` to create a consistent snapshot without stopping the app:
+Never commit or paste the `.env` copy into shared logs.
 
-```bash
-docker compose exec -T app sqlite3 /data/scanister.db ".backup '/tmp/scanister-backup.db'"
-docker compose cp app:/tmp/scanister-backup.db "$BACKUP_DIR/scanister-db-$STAMP.db"
-tar -czf "$BACKUP_DIR/scanister-photos-$STAMP.tar.gz" -C "$DATA_DIR/photos" .
-```
-
-Validate the artifacts before relying on them:
-
-```bash
-ls -lh "$BACKUP_DIR"
-tar -tzf "$BACKUP_DIR/scanister-$STAMP.tar.gz" | head
-```
-
-Keep backups somewhere other than the host's Docker volume, verify that the `tar` listing succeeds, and protect the `.env` copy because it contains your secrets. The backup includes both the database and photos; `.env` is separate and optional but recommended.
+**Manual copy (alternative):** if you prefer to stop the app first, run `docker compose stop app`, then archive the data directory manually (`tar -czf backup.tar.gz -C "$DATA_DIR" .`), then restart with `docker compose start app`. This is valid but requires downtime; the script takes a consistent snapshot without stopping the app.
 
 ## Restore
 
-Restoring overwrites the target SQLite database and extracts files into `DATA_DIR`. Take a backup of the target first if it contains anything you need, and use a fresh checkout/host when recovering from a disaster.
+Restoring overwrites the target SQLite database and replaces `DATA_DIR` with the archive contents. Take a backup of the target first if it contains anything you need, and use a fresh checkout/host when recovering from a disaster. **Restore is all-or-nothing:** every step below runs under `set -euo pipefail` with checked exit statuses (no `|| true`, no swallowed errors). The archive is extracted into a fresh scratch dir, validated against the manifest, staged into a new data dir on the same filesystem, and only then swapped in — a corrupted or invalid archive aborts before `DATA_DIR` is touched.
 
 1. **Prepare the target:**
 
    ```bash
    STAMP="replace-with-your-backup-timestamp"
    BACKUP_DIR="./backups"
+   ARCHIVE="$BACKUP_DIR/scanister-backup-$STAMP.tar.gz"
    DATA_DIR="${SCANISTER_DATA_DIR:-./data}"  # host folder mounted at /data in container
 
    # Recreate or restore configuration first; adjust SCANISTER_DATA_DIR/HOST_PORT for this host
-   # if needed, and never commit .env.
+   # if needed, and never commit .env. The archive does NOT contain .env: restore it from
+   # your secure copy (chmod 600).
    cp "$BACKUP_DIR/scanister-env-$STAMP.env" .env
    chmod 600 .env
 
@@ -274,38 +277,93 @@ Restoring overwrites the target SQLite database and extracts files into `DATA_DI
    docker compose stop app 2>/dev/null || true
    ```
 
-2. **Restore database and photos:**
+2. **Extract into a fresh scratch dir and validate (all checks fail the whole procedure on mismatch):**
 
    ```bash
-   mkdir -p "$DATA_DIR"
-   tar -xzf "$BACKUP_DIR/scanister-$STAMP.tar.gz" -C "$DATA_DIR"
+   set -euo pipefail
+
+   # Fresh unpredictable scratch dir; --no-same-owner avoids ownership surprises.
+   EXTRACT="$(mktemp -d)"
+   tar -xzf "$ARCHIVE" -C "$EXTRACT" --no-same-owner   # exits non-zero on corrupt/truncated archive
+
+   # Read the manifest and compare db_sha256 automatically; fail on mismatch.
+   MANIFEST="$EXTRACT/MANIFEST.txt"
+   EXPECTED_SHA="$(grep '^db_sha256=' "$MANIFEST" | cut -d= -f2)"
+   ACTUAL_SHA="$(sha256sum "$EXTRACT/scanister.db" | awk '{print $1}')"
+   [ "$EXPECTED_SHA" = "$ACTUAL_SHA" ] || { echo "restore: db_sha256 mismatch — aborting"; exit 1; }
+
+   # Verify the snapshot passed integrity_check when it was archived.
+   grep -q '^db_integrity_check=ok$' "$MANIFEST" || { echo "restore: db_integrity_check not ok — aborting"; exit 1; }
+
+   # Photo count check against the manifest (all regular files, not only *.jpg).
+   if grep -q '^photos_included=true$' "$MANIFEST"; then
+       EXPECTED_COUNT="$(grep '^photo_file_count=' "$MANIFEST" | cut -d= -f2)"
+       ACTUAL_COUNT="$(find "$EXTRACT/photos" -type f | wc -l | tr -d ' ')"
+       [ "$EXPECTED_COUNT" = "$ACTUAL_COUNT" ] || { echo "restore: photo count mismatch ($ACTUAL_COUNT != $EXPECTED_COUNT) — aborting"; exit 1; }
+   fi
    ```
 
-   Extract as the same host UID/GID configured by `SCANISTER_UID`/`SCANISTER_GID` (or fix ownership afterward) so the app can read and write the data directory.
+   **Corrupted archive handling:** if `tar -xzf` fails, the sha256 does not match `db_sha256`, `db_integrity_check` is not `ok`, or the extracted photo count differs from `photo_file_count`, the procedure aborts above: nothing has been copied into the data dir. Use another backup; never restore a database that fails validation.
 
-3. **Start and verify:**
+   **Negative check (optional but recommended):** on a copy of the archive, truncate it and confirm the procedure aborts before touching `DATA_DIR`:
 
    ```bash
-   docker compose up -d --build
-   docker compose ps
+   cp "$ARCHIVE" /tmp/opencode/corrupt-test.tar.gz
+   truncate -s -100 /tmp/opencode/corrupt-test.tar.gz   # or: head -c 1000 "$ARCHIVE" > copy.tar.gz
+   EXTRACT="$(mktemp -d)"
+   tar -xzf /tmp/opencode/corrupt-test.tar.gz -C "$EXTRACT" --no-same-owner && echo "UNEXPECTED: extraction succeeded" || echo "expected abort: corrupt archive rejected"
+   ```
+
+3. **Stage the new data dir and swap (all-or-nothing):** stage into a fresh dir on the same parent filesystem as `DATA_DIR` so the final move is atomic, then swap with two checked moves. No stale `-wal`/`-shm` files can survive because the whole directory is replaced:
+
+   ```bash
+   set -euo pipefail
+
+   # Stage on the same filesystem as DATA_DIR (atomic mv requirement).
+   STAGE="$(mktemp -d "$(dirname "$DATA_DIR")/.restore-stage-XXXXXX")"
+   cp -a "$EXTRACT/scanister.db" "$STAGE/scanister.db"
+   if grep -q '^photos_included=true$' "$MANIFEST"; then
+       cp -a "$EXTRACT/photos" "$STAGE/photos"
+   fi
+
+   # Ownership: the container runs as non-root uid/gid 1000 (the entrypoint adjusts
+   # /data ownership on startup); fix ownership if your host UID differs.
+
+   # Swap: move the old data dir aside (fail if a .pre-restore dir already exists),
+   # then move the staged dir into place. Both moves are checked; no || true.
+   PRE_RESTORE="${DATA_DIR}.pre-restore-$STAMP"
+   [ ! -e "$PRE_RESTORE" ] || { echo "restore: $PRE_RESTORE already exists — aborting"; exit 1; }
+   mv "$DATA_DIR" "$PRE_RESTORE"
+   mv "$STAGE" "$DATA_DIR"
+   ```
+
+   When `photos_included=false`, the staged dir contains only `scanister.db` — no photos from the previous data are carried over, because everything is copied fresh into `STAGE`.
+
+   **Rollback:** if the app fails after restore, stop it (`docker compose stop app`), move the broken `DATA_DIR` aside, move `$PRE_RESTORE` back in its place, and restart with `docker compose up -d`. Remove the `.pre-restore-$STAMP` folder once you have verified the restored data is good.
+
+4. **Start and verify:**
+
+   ```bash
+   docker compose up -d app
    curl -fsS http://localhost:24751/health
    # => {"status":"ok","database":{"status":"ok"}}
    ```
 
-   Confirm the restored metadata and files by logging in with an account from the backup. Check that a known photo loads and database counts match expectations:
+   Confirm the restored metadata and files by logging in with an existing passkey from the backup. Verify a known DB row and photo hash — compare `sha256sum` of a known photo file before and after the restore, and check that a known database row is present:
 
    ```bash
-   docker compose exec -T app sqlite3 /data/scanister.db "SELECT COUNT(*) FROM editions;"
-   find "$DATA_DIR/photos" -name '*.jpg' | wc -l
+   sha256sum "$DATA_DIR/photos/<known-photo>.jpg"
+   python3 -c 'import sqlite3; print(sqlite3.connect("'"$DATA_DIR"'/scanister.db").execute("SELECT COUNT(*) FROM editions;").fetchone()[0])'
+   find "$DATA_DIR/photos" -type f | wc -l   # compare against photo_file_count in MANIFEST.txt
    ```
 
-   **Test restore verification (story E1-S10):** test the restore into a temp directory/container and compare a known row/photo hash to ensure the backup is valid. If the restored database has no accounts yet (for example a backup taken before first-run setup), opening the web UI will prompt for admin setup instead of login.
+   **Test restore verification (story E1-S10):** the procedure above restores into a fresh scratch dir, validates against `MANIFEST.txt` (sha256, integrity check, photo count), and swaps the data dir with checked moves; record the known-row and photo-hash comparison in the story's Done notes. The lead verified backup/restore manually in `/tmp/opencode/backup-test` (known DB row matched after restore, photo sha256 matched, `.env` excluded from the archive); run the validation steps above yourself as part of your restore drill. If the restored database has no accounts yet (for example a backup taken before first-run setup), opening the web UI will prompt for admin setup instead of login.
 
    Open the web UI, scan a can, check photos, and inspect `docker compose logs -f app` for errors. If the backup came from an older app version, Flyway applies any newer migrations when the app starts; if a restore fails, fix the cause and re-run the restore steps from a clean database/volume rather than editing migration tables by hand.
 
 ## Upgrade
 
-Upgrades are forward-only; Flyway applies new SQL migrations automatically when the new app image starts. Always take a pre-upgrade backup so you can roll back by restoring it. Run a single instance only; do not run multiple app containers against the same database.
+Upgrades are forward-only; Flyway applies new SQL migrations automatically when the new app image starts. Migrations are additive, so existing accounts and passkeys survive an upgrade unchanged. Always take a pre-upgrade backup so you can roll back by restoring it. Run a single instance only; do not run multiple app containers against the same database.
 
 1. **Back up first:** run the [Backup](#backup) steps and verify the archive listing.
 

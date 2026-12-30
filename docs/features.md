@@ -7,6 +7,7 @@ Detailed behavior of each feature. Update the relevant section whenever a story 
 - [Product model](#product-model)
 - [Scanning](#scanning)
 - [Editions and finds](#editions-and-finds)
+- [Photos](#photos)
 - [Duplicates, corrections, merges, delete](#duplicates-corrections-merges-delete)
 - [Offline and sync](#offline-and-sync)
 - [Catalogue, search, wish list, compare](#catalogue-search-wish-list-compare)
@@ -33,7 +34,15 @@ Scanister is a web app for a group of friends who collect drink cans, like spott
 - Torch control shown if supported by the device; hidden otherwise.
 - Full-screen camera view with minimal chrome; close button top corner.
 - Works offline after first load (WASM and scanner assets cached by service worker).
-- **Temporary test page:** until E1-S4, the scanner is a clearly marked `TEST PAGE: Scanner test` accessible from the central Scan tab or Device check → Live scanner test card (`/device-check/scan`). The full scanner screen with product lookup arrives in E1-S4.
+- **Full scanner screen:** the centre Scan button opens `/scan`, a full-screen camera route using the E0-S10 scanner module. Torch control appears only when supported by the device. Camera-only notice "The camera is only used to read the barcode. Nothing is recorded." is shown in the bottom panel while the camera/manual controls are visible (the camera is stopped whenever a result/error panel is shown or the Manual entry tab is selected). Camera stops automatically on background/leave (visibilitychange) and when navigating away; restarting happens on return or "Scan another".
+- **Manual EAN entry:** tab/button switch between camera and manual entry. Manual entry validates digits only with length 8, 12, or 13 (EAN-8, UPC-A, EAN-13); inline error messages for non-digits or wrong length. Submit triggers EAN lookup.
+- **Result panel:** on successful lookup, shows source badge (OURS/OPEN_FOOD_FACTS) and target info (brand/flavour/edition names from nested `edition` or `flavour`). Actions: if edition target → "Open edition" navigates to `/editions/{id}`; if flavour target → "Choose edition" navigates to `/flavours/{id}`; "Scan another" resets and restarts camera.
+- **Unknown EAN fallback:** on 404 EAN_NOT_FOUND, shows unknown-EAN message with buttons "Enter manually" (navigates to `/create?ean={code}`) and "Search catalogue" → `/catalog`. Other errors show clear error message with Retry button.
+- **Camera management:** when result panel is shown, camera stops (Scanner active=false) to save battery; restarts on "Scan another". The camera is stopped as soon as a lookup starts. Duplicate camera detections are ignored while a lookup is in flight; a new user-initiated lookup supersedes and aborts the previous one; stale results from superseded lookups are ignored. The Close button stays reachable above the loading overlay (the overlay renders below the header).
+- **Search fallback link:** bottom of scan screen shows "Search or browse catalogue" link navigating to `/catalog` (E5-S2 will point it to /search later).
+- **One-hand UI:** primary actions at bottom (thumb reach), big tap targets ≥44px using Button component, safe-area padding bottom. Camera full-screen with overlays; mobile-first design.
+- **Diagnostic test page:** the `/device-check/scan` test page remains available for diagnostics, reachable from Device check → Live scanner test card. It is clearly marked as `TEST PAGE: Scanner test` and shows debug values (video size, readyState, paused, track state, open streams, frames decoded, last error, mode).
+- **SPA routing:** the scanner route `/scan` is served by the SPA PageController; all routes are client-side rendered.
 - **Live preview on first open:** the `<video>` element is always rendered from the first render (loading/error overlays on top), so the camera picture appears immediately on first open — no black preview requiring a background switch. A single stable start function handles first open, return from background, and "Try again"; stale camera promises/timers are cancelled via run-id generation.
 - **Debug panel (test page only):** `/device-check/scan` shows small debug values: Video size, readyState, Paused, Track state, Open streams, Frames decoded, Last error, and Mode (Installed app / Browser tab).
 - **Frame timeout:** if no video frame arrives within 3 seconds after the camera starts, the scanner stops the camera and shows a clear message with a `Try again` button; play() rejections are recorded as the debug "Last error".
@@ -50,17 +59,40 @@ If scanning fails, users can search the catalogue by brand, flavour, or edition 
 
 ### Lookup order
 
-1. **Local EAN data first:** check the phone's IndexedDB catalogue copy for a matching EAN.
-2. **Open Food Facts v3 direct from phone:** if not found locally, the phone sends a request directly to Open Food Facts (never through the app server). Identification via `app_name`, `app_version`, and `app_uuid` query params. Respect 15 requests/min/IP rate limit; cache responses locally; no retry storm. Exception: optional member-initiated contributions are proxied through the server per [Optional contributions](#optional-contributions-to-open-food-facts) (ADR-016).
-3. **Show source + attribution:** display whether the data came from Scanister's own catalogue (`OURS`) or Open Food Facts (`OPEN_FOOD_FACTS`). Show ODbL/CC BY-SA attribution. Never store OFF photos on the server; hotlink remote images with attribution or show placeholder.
+Implemented in E1-S5 by `frontend/src/scanner/EanLookup.ts` (`resolveEan`), the local OFF cache (`frontend/src/offline/eanCache.ts`) and the client-side rate limiter (`frontend/src/lib/rateLimiter.ts`). The server never calls Open Food Facts for lookups.
+
+1. **Local EAN lookup first:** `GET /api/eans/{code}` checks the app server's catalogue. On success the result panel shows the source badge (`OURS` or `OPEN_FOOD_FACTS`) and the mapped flavour/edition with actions "Open edition" (`/editions/{id}`) or "Choose edition" (`/flavours/{id}`).
+2. **Local OFF cache:** on 404 `EAN_NOT_FOUND` (unknown locally), the phone checks its cached Open Food Facts responses in localStorage under key `scanister.eanCache.v1`. Entries expire after a 7-day TTL; expired entries are pruned. Cached entries are re-validated on read (shape, EAN format, image URL sanitized) and malformed ones are dropped; the cache is capped at 200 entries with soonest-expiring evicted first. A cache hit is served immediately with a "From cache" flag shown in the result panel.
+3. **Open Food Facts v3 direct from phone:** if no fresh cache entry exists, the phone calls Open Food Facts directly (never through the app server): `{OPEN_FOOD_FACTS_BASE_URL}/api/v3/product/{ean}.json` with query params `app_name=Scanister`, `app_version`, `app_uuid` (a random per-install UUID persisted in localStorage under `scanister.appUuid`), and `fields=product_name,brands,quantity,image_front_url,image_front_small_url,code`. The base URL defaults to `https://world.openfoodfacts.org` and can be overridden at frontend build time via `VITE_OPEN_FOOD_FACTS_BASE_URL`; when the app image is built, docker compose maps `OPEN_FOOD_FACTS_BASE_URL` → `VITE_OPEN_FOOD_FACTS_BASE_URL` and `OPEN_FOOD_FACTS_APP_VERSION` → `VITE_APP_VERSION` (Dockerfile defaults: `https://world.openfoodfacts.org` and `1.0`), so the override is effective in the container image. The fetch has a 10 s timeout (`OFF_FETCH_TIMEOUT_MS`) and is aborted on an external signal, cancel or a new lookup; timeout/abort maps to the error state with retry. Invalid EAN codes are rejected before any local lookup, cache access or OFF request. No retries are made on failure (OFF usage policy).
+4. **Client-side rate limit:** a sliding-window limiter allows at most 15 OFF requests per minute (`DEFAULT_OFF_RATE_LIMIT` in `lib/rateLimiter.ts`). The limiter persists accepted timestamps and any cooldown in localStorage under `scanister.offRateLimit.v1`, so a page reload or another tab on the same origin shares the same budget. When the budget is exhausted the request is dropped before it is sent and a rate-limit message with the remaining wait time is shown instead, with "Try again" and manual-entry fallback buttons. A 429 response sets a cooldown in the limiter from its `Retry-After` header (delta-seconds or HTTP-date; falls back to 60 s when missing or invalid); while the cooldown is active further lookups short-circuit as rate-limited without calling OFF until it expires.
+5. **Show source + attribution:** display whether the data came from Scanister's own catalogue (`OURS`) or Open Food Facts (`OPEN_FOOD_FACTS`). Show ODbL/CC BY-SA attribution. Never store OFF photos on the server; hotlink remote images with attribution or show placeholder. Exception: optional member-initiated contributions are proxied through the server per [Optional contributions](#optional-contributions-to-open-food-facts) (ADR-016).
 
 ### Unknown EAN
 
-If an EAN is not found in local data or Open Food Facts:
+If an EAN is not found in local data or Open Food Facts, the scan screen shows an "Unknown barcode" panel with two actions:
 
-- User enters brand and flavour manually.
-- Scanned EAN is saved as a new EAN mapping for that flavour.
-- Works when Open Food Facts is down (offline-first design).
+- **"Enter manually"** navigates to `/create?ean={code}` so the user can create brand/flavour entries by hand; the scanned EAN is then saved as a new EAN mapping for that flavour (source `OURS`). A second EAN of an existing flavour is allowed.
+- **"Search catalogue"** navigates to `/catalog` as a fallback.
+
+Error handling per failure mode:
+
+- **OFF 404** (or a response without usable name/brand): treated as unknown EAN — the manual-entry/search-catalogue fallback above.
+- **OFF 429:** rate-limited message with the wait time (from `Retry-After` — delta-seconds or HTTP-date — otherwise a 60 s fallback), plus "Try again" and manual entry. The cooldown is enforced by the persisted limiter: further lookups are refused without calling OFF until it expires.
+- **OFF 5xx / malformed response:** error message with "Try again" and manual entry.
+- **Offline or network error:** if a cached OFF product exists it is served (with the "From cache" flag); otherwise an offline message is shown with manual-entry fallback. The same applies when the app server itself is unreachable during the local lookup.
+
+Works when Open Food Facts is down: the local catalogue, the local cache and manual entry keep the app fully usable (offline-first design).
+
+### Open Food Facts result panel
+
+When OFF (or its local cache) has the product, the scan screen shows an OFF product panel:
+
+- **Source badge** "Open Food Facts" (the `OPEN_FOOD_FACTS` source).
+- **Product info:** name, brands and quantity from the OFF response.
+- **Remote image:** hotlinked directly from Open Food Facts with `referrerPolicy="no-referrer"`; the image is never downloaded, uploaded or stored on the Scanister server. OFF image URLs are only accepted when they are https and hosted on an Open Food Facts host (`openfoodfacts.org` or a subdomain); invalid URLs are dropped and no image is shown.
+- **Attribution line:** "Data and photo from Open Food Facts (ODbL / CC BY-SA)" with a link to the `/about` page.
+- **"From cache" flag** when the product was served from the local OFF cache instead of a fresh request.
+- **Primary action "Add to catalogue":** navigates to `/create` with `ean`, `name`, `brands` and `source=OPEN_FOOD_FACTS` prefilled so the user confirms or edits before creating entries; "Scan another" resets and restarts the camera.
 
 ### Optional contributions to Open Food Facts
 
@@ -79,37 +111,68 @@ Planned optional feature (Epic 10, backlog after M3; ADR-016). Contributions are
 
 ### Showing existing editions
 
-When a user scans an EAN that maps to a flavour, show existing editions of that flavour with photos first. The user can:
+Creating an edition from a scan, manual entry, or an Open Food Facts result enters the `/create` wizard (E1-S6). The wizard runs step by step: **brand → flavour → edition**.
 
-- **Tap "Yours":** add their own find for an existing edition.
-- **Add new:** create a new edition with photo and name.
+- **Brand and flavour steps:** existing brands and flavours are listed as tappable rows and can be chosen directly; new ones can be created inline. Names are validated (trimmed, non-empty, ≤120 characters) and stored with the normalized form used for duplicate detection, exactly like other catalogue entries. Brand/flavour rows show their edition totals as "{count} editions" (i18n `editionsCount`). Choosing a different brand or flavour ignores stale in-flight responses from the previous selection.
+- **EAN attach:** when the flow was started from a scan, the scanned EAN is attached to the chosen or newly created flavour with the selected source (`OURS` or `OPEN_FOOD_FACTS`). Attaching is remembered per flavour and happens once; if it fails (e.g. invalid code), a non-blocking warning is shown, the user can still continue, and the attach is retried for that flavour later (a successful attach is not retried).
+- **Existing editions first:** when a flavour is selected, all its known editions are shown before offering the new-edition form: editions with a title photo come first (photo preview of the title photo), then alphabetical by name; editions without a photo get the grey placeholder card. Each card shows the edition name, owner count ("Owned by {count}") and the source badge (`OURS` or `Open Food Facts`).
+- **"Yours"** opens the edition page with the add-find form pre-opened (`/editions/{id}?addFind=1`) so the user can add their find there; its accessible name includes the edition name. The button is hidden on editions the current user already owns (per-edition `owned` flag); they open the edition page via the card, which shows "I have it".
+- **"Add new edition"** opens a name + optional photo step (photo compressed on the phone, upload failure is non-blocking).
+- **Stub creation without owning:** creating an edition only creates the catalogue stub; no find is created automatically. The user adds a find later via "Add to my collection" on the edition page. This works from both scan and manual entry.
+- **Exact duplicates:** if the normalized name already exists under the same flavour, `POST /api/catalog/editions` returns 409 `DUPLICATE_EDITION` with details `{existingEditionId}`; the app redirects to the existing edition instead of creating a duplicate. Similar (non-exact) names are allowed.
+- **After creation:** an optional photo is uploaded if one was captured, then the app opens `/editions/{id}`. If the photo upload fails after the stub was created, a non-blocking warning is shown with a "Continue to edition" button instead of navigating immediately.
+- **Back navigation:** from the new-edition form on an existing flavour, back closes the form and returns to the known editions list (resetting name/photo); from the new-edition form after creating a new flavour, back returns to the flavour step. Creating a new flavour clears any previously loaded editions before entering the edition step.
 
 ### Known editions without owner
 
-Known editions may exist in the catalogue without any owner (grey placeholder card with can outline). This happens when an edition is created but nobody has found it yet, or when a previous owner deleted their account.
+Known editions may exist in the catalogue without any owner. They are shown as a grey placeholder card with a can outline and the muted text "Not discovered yet" until the first find; this happens when an edition is created but nobody has found it yet, or when a previous owner deleted their account. The same placeholder card is also used for editions that have owners but no title photo.
 
 ### Discoverer
 
-- **Discoverer = earliest effective find with photo.** The first person to find an edition and upload a photo becomes the discoverer.
-- Their first photo is the title photo for the edition.
-- Others can add their own photos but do not become discoverers.
+- **Discoverer = earliest effective find with photo.** A find requires a photo; the first person to find an edition and upload a photo becomes the discoverer.
+- Tie-break: `effective_found_at`, then `received_at`, then `id`.
+- Their first photo is the title photo for the edition (`photos.is_title`).
+- Others can add their own photo/find and see the whole page (no ownership required).
 
 ### Place
 
-- Optional free text (e.g. "Berlin, Germany") + ISO country code.
+- Optional free text up to 100 characters, trimmed.
+- ISO 3166-1 alpha-2 country code from the fixed list (stored uppercase; lowercase input normalized).
 - No GPS; location is never tracked automatically.
 
 ### Edition page
 
 The edition page shows:
 
-- Title photo (discoverer's first photo) or placeholder if none.
+- Title photo (discoverer's first photo) or grey placeholder with can outline "Not discovered yet".
+- Brand, flavour, and edition name.
+- Source badge (`OURS` or `Open Food Facts`).
 - Discoverer name and profile link.
-- All owners (members who have this edition in their collection).
-- Places where it was found (optional free text + country).
+- Owner count and owners list with discoverer marker.
+- Places visited with finder name. Only active members' places are listed: disabled or deleted members' places are hidden. Discoverer attribution for a deleted member shows "Former member" (title photo and attribution kept).
+- "I have it" section showing found date (DD.MM.YYYY), place, and discoverer bonus marker.
+- "Add to my collection" button for non-owners.
 - Points (rarity + discoverer bonus if applicable).
-- Whether "I have it" (current user's status).
 - Visible to non-owners (any signed-in member can view any edition page).
+
+### Adding a find
+
+Creating a find uploads a compressed photo first (`POST /api/photos`), then `POST /api/finds {editionId, photoId, clientFoundAt?, placeText?, placeCountry?}`. One active find per user/edition (409 `FIND_ALREADY_EXISTS`). The photo must be owned by the caller (403 `PHOTO_NOT_OWNED`), belong to the same edition (400 `PHOTO_EDITION_MISMATCH`), and not already used (409 `PHOTO_ALREADY_USED`). If `client_found_at` is absent, it defaults to `received_at` and is clamped per effective time formula. The discoverer gets `discovery_bonus` 10 (recorded on find); others get 0. Title photo is set only for the discoverer. Former member keeps discovery attribution.
+
+### My collection
+
+Implemented in E1-S9 (`frontend/src/collection/MyCollection.tsx`). The "My collection" button on the Me tab opens the `/collection` route, which loads the user's collection via `GET /api/collections/me` (`getMyCollection`) and renders it as a two-column grid of tappable cards.
+
+- **Item fields:** each collection item has `findId`, `editionId`, `editionName`, `brandId`, `brandName`, `flavourId`, `flavourName`, `photoId`, `titlePhotoId`, `effectiveFoundAt`, `placeText`, `placeCountry`, `isDiscoverer`, and `deleted`.
+- **Card content:** preview image (see below), brand · flavour line, edition name, found date formatted DD.MM.YYYY from `effectiveFoundAt`, a place line only when `placeText` or `placeCountry` is present (country shown via the fixed country name list), and a discoverer badge when `isDiscoverer`.
+- **Preview image:** `titlePhotoId` is preferred over the user's own `photoId`; both are loaded through the private authenticated photo endpoint. When there is no photo or the image fails to load, a grey placeholder with the can outline is shown instead.
+- **Navigation:** tapping a card opens the edition page `/editions/{id}`.
+- **Deleted editions:** the backend omits deleted or merged editions from `GET /api/collections/me`, so they are hidden. The frontend still renders any item with `deleted: true` defensively as a non-tappable card labelled "Edition removed" (the flag is currently always false).
+- **Empty state:** "Scan your first can to start your collection" with a Scan button navigating to `/scan`.
+- **States:** loading state while fetching; error state whose retry reloads the collection with loading/error handling.
+- **Large collections:** the first 20 items are rendered; when the collection is larger, a "Load more" button at the bottom reveals the next 20.
+
+**Routes:** `/collection` is a client-side route served the SPA index by `PageController` and auth-gated (like other app routes).
 
 ### Multiple EANs per flavour
 
@@ -123,11 +186,58 @@ Some editions have their own EAN distinct from the normal can's EAN. Scanning th
 
 Each catalogue entry stores its source: `OURS` (created in Scanister) or `OPEN_FOOD_FACTS` (imported from Open Food Facts). The source badge is shown in the UI.
 
+## Photos
+
+### Capture and compression on the phone
+
+The phone compresses every photo before upload (E1-S3): canvas re-encode to JPEG, longest edge 1024 px for the full photo (hard cap 300 KiB) and a separate preview (longest edge 200 px, ≤30 KiB). Canvas re-encoding strips EXIF/GPS metadata. The server never resizes; it only validates and stores what the phone sends.
+
+### Phone-side capture and compression
+
+Implemented in E1-S3 by `compressImage.ts` (`compressPhoto`), the `usePhotoCapture` hook, and the `CapturePhoto` component used by the find flow:
+
+- **Input:** a file input with `accept="image/*"` and `capture="environment"` opens the camera or the photo library; choosing the same file again still fires change because the input value is reset after each selection.
+- **Decode:** the selected file is decoded with `createImageBitmap`; decode failures map to a friendly error message.
+- **Full photo:** the image is resized on a canvas so the longest edge is 1024 px, maintaining aspect ratio; small images are never upscaled. JPEG encoding uses an adaptive quality loop starting at 0.85 and targeting ~100 KB; if that target cannot be reached, a hard rescue loop keeps decreasing quality down to 0.1 so the result always stays ≤300 KB (the server limit). If even quality 0.1 exceeds 300 KB, compression fails with an error state instead of uploading.
+- **Preview:** a second canvas resize produces a preview with longest edge 200 px and ≤30 KB, encoded with the same decreasing-quality approach.
+- **Metadata:** because both images are re-encoded through a canvas, EXIF/GPS metadata is stripped client-side before upload; the server still validates independently.
+- **Object URLs:** the preview object URL is revoked on reset (Retake), when a new photo is selected, and on unmount; confirming hands the compressed blobs to the parent flow, which owns upload.
+- **States:** a loading state is shown while compressing; invalid files, images smaller than 64 px on either axis, decode failures, and compression/preview failures each show an inline error with retry (the file input stays available so another photo can be chosen).
+- **Result view:** the preview image (with alt text) plus its dimensions are shown with primary Confirm and secondary Retake buttons at the bottom for thumb reach.
+
+### Server-side validation
+
+Every upload is validated from its raw bytes; client filenames and Content-Type headers are never trusted:
+
+- **Type:** JPEG magic bytes `FF D8 FF` required; anything else (PNG, GIF, HEIC, …) is rejected with `PHOTO_INVALID_TYPE`.
+- **Size:** full photo ≤300 KiB (`scanister.photos.max-bytes`, default 307200), preview ≤30 KiB (`scanister.photos.preview-max-bytes`, default 30720); oversized uploads are rejected with `PHOTO_TOO_LARGE` before any parsing. Empty files return `VALIDATION_ERROR`.
+- **Metadata:** JPEG segment walk rejects any APP1, APP3..APP15 or COM segment (EXIF/XMP/GPS/location metadata) with `PHOTO_METADATA_REJECTED`; APP0 (JFIF) is allowed and APP2 (`0xE2`) is allowed ONLY when its payload starts with the 12-byte `ICC_PROFILE\0` signature (the standard color profile segment emitted by browser canvas JPEG encoders, e.g. Chromium); any other APP2 is rejected as metadata. This was verified with a real Chromium canvas JPEG upload. Malformed segment structure is rejected with `PHOTO_INVALID_IMAGE`.
+- **Integrity:** both images must decode via ImageIO; undecodable data is rejected with `PHOTO_INVALID_IMAGE`.
+- **Dimensions:** full photo 64–2048 px on both axes (`scanister.photos.min-dimension`/`max-dimension`); preview 1–2048 px. Out-of-range dimensions are rejected with `PHOTO_DIMENSION_INVALID`.
+
+Uploads require an existing, active edition (not soft-deleted, not merged away); otherwise `EDITION_NOT_FOUND`. Missing form fields return `VALIDATION_ERROR`.
+
+### Storage
+
+- Files are stored under `DATA_DIR/photos` (default `/data/photos`) with random UUID filenames (`<uuid>.jpg`, `preview_<uuid>.jpg`); the client filename is discarded.
+- Both full and preview bytes are written before the database row; if the row insert fails, the written files are deleted so no orphans remain.
+- Photos back up automatically with the data dir.
+
+### Authenticated delivery
+
+- `GET /api/photos/{id}` and `GET /api/photos/{id}/preview` require a session; unauthenticated requests get 401. There are no public photo endpoints and no static file serving.
+- Responses carry `Cache-Control: private, max-age=300` and `X-Content-Type-Options: nosniff`.
+- Missing, soft-deleted, or unreadable photos return `PHOTO_NOT_FOUND`. Stored keys are validated for path safety (no `/`, `\`, or `..`; resolved path must stay inside the photos dir), so directory traversal is impossible.
+
+### Open Food Facts photos
+
+OFF photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown (ADR-006, ADR-016).
+
 ## Duplicates, corrections, merges, delete
 
 ### Existing editions first
 
-When adding a new edition, show existing editions of the same flavour first to avoid duplicates.
+When adding a new edition, all known editions of the same flavour are shown first to avoid duplicates: editions with photos come first (title photo preview), then alphabetical by name. The user can tap an edition card to open its page, tap "Yours" to add their find for it, or tap "Add new edition" to create a new one. Creation is never blocked except for an exact normalized duplicate within the same flavour (409 `DUPLICATE_EDITION` with `existingEditionId`, which redirects to the existing edition); similar names are allowed.
 
 ### Similar-name warning
 
@@ -221,7 +331,35 @@ Install instructions are shown during onboarding and in the in-app InstallGuide 
 
 ### Browse catalogue
 
-Browse brand → flavour → edition with progress indicator "34 of 52" (my owned editions out of known editions). Brand pages aggregate unique editions across all their flavours.
+Implemented in E1-S8 (`frontend/src/catalog/BrandList.tsx`, `FlavourList.tsx`, `FlavourPage.tsx`, `EditionList.tsx`). The Catalogue tab shows the brand list, and tapping down through brand → flavour → edition navigates with progress at every level.
+
+- **Brand list (Catalogue tab):** loaded from `GET /api/catalog/brands`. Each brand row shows the brand name, a progress text "{owned} of {total}" where owned = `ownedEditionCount` (distinct editions of that brand the current user owns) and total = `editionCount` (unique editions across the brand's flavours), plus the flavour count. Tapping a brand opens `/catalog/brands/{id}`.
+- **Brand detail (`/catalog/brands/{id}`, FlavourList):** shows the brand name with the aggregate brand progress ("{owned} of {total}" over all its flavours) and one row per flavour with that flavour's own progress (per-flavour `editionCount` / `ownedEditionCount`). Tapping a flavour opens `/catalog/flavours/{id}`.
+- **Flavour detail (`/catalog/flavours/{id}`, FlavourPage):** shows brand name, flavour name and the flavour's progress, then the flavour's known editions via the existing edition list (E1-S6): photos first — grey placeholder cards are shown for editions without a title photo (undiscovered), while editions owned by someone else still show their title photo — owner count ("Owned by {count}") and source badge. Tapping an edition opens `/editions/{id}`; "Yours" opens `/editions/{id}?addFind=1` with the add-find form pre-opened. The per-edition `owned` flag hides the "Yours" button on editions the current user already owns — they open the edition page via the card, which shows "I have it".
+- **Edition page:** tapping an edition opens `/editions/{id}` (E1-S7 edition detail page).
+- **States:** each level has its own loading state, error state with retry button, and empty state (brand with no flavours, flavour with no editions). The flavour page's empty copy is neutral ("No editions yet for this flavour.") because adding happens from the create wizard/scan flow.
+- **Freshness:** progress counts reflect the current user's owned editions and are refetched when a level is reopened, so they update after adding a find.
+
+API fields: `GET /api/catalog/brands` includes `ownedEditionCount`; brand detail (`GET /api/catalog/brands/{id}`) includes `ownedEditionCount` and per-flavour `editionCount`/`ownedEditionCount`; flavour detail (`GET /api/catalog/flavours/{id}`) includes `ownedEditionCount` and a per-edition `owned` flag.
+
+**Routes:** `/catalog`, `/catalog/brands/{id}`, and `/catalog/flavours/{id}` are client-side routes served the SPA index by `PageController` and auth-gated (like other app routes).
+
+### Catalogue entries
+
+Catalogue entries are brands, flavours, and editions. Each entry has:
+
+- **Name:** stripped, non-empty, at most 120 Unicode code points, and must contain at least one letter or digit after normalization (e.g. "!!!" or only whitespace/punctuation is rejected with 400). Names are normalized for duplicate detection: Unicode NFD decomposition removes accents (e.g., "Crème" → "creme"), all non-letter/digit characters become spaces, whitespace collapses, and the result is lowercased and trimmed. The normalization keeps Unicode letters (Lu/Ll/Lt/Lm/Lo) and decimal digits (Nd) only; fraction characters like ½ and Roman numerals like Ⅳ are dropped. Exact normalized duplicates within the same parent (brand name globally, flavour name per brand, edition name per flavour) are rejected with 409; similar names (e.g., "Red Bull" vs "Red Bull Summer") are allowed.
+- **Source:** `OURS` (default) or `OPEN_FOOD_FACTS`. Tracks whether the entry was created manually by a member or imported from Open Food Facts.
+- **Attribution:** `created_by` stores the user ID of the member who created the entry.
+
+### EANs
+
+EANs map product barcodes to catalogue entries:
+
+- **Format:** digits only, length 8, 12, or 13. Invalid format is rejected with 400.
+- **Target:** exactly one of `flavourId` or `editionId` must be provided. If both or neither are given, the request is rejected with 400. The target must exist (404 if not).
+- **Conflict handling:** if an EAN code already exists, the existing mapping is returned unchanged with `existing: true` in the response; no error is thrown. This allows clients to safely attempt creating an EAN without checking first.
+- **Lookup:** `GET /api/eans/{code}` returns the EAN mapping with nested summaries of the target flavour and edition (if present), including brand name, flavour name, and normalized names. Unknown EANs return 404.
 
 ### Edition page
 
@@ -401,5 +539,12 @@ See [`docs/operations.md`](operations.md#backup) and [`docs/operations.md`](oper
 ## Attribution
 
 Scanister uses [Open Food Facts](https://world.openfoodfacts.org/) product data (ODbL license) and photos (CC BY-SA license). Source attribution is shown in the app **About/attribution** page and per-entry source badge (`OURS` or `OPEN_FOOD_FACTS`). Open Food Facts photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown. Optional opt-in contributions to Open Food Facts (planned, Epic 10) publish contributed product data — and any consented front photo — publicly on Open Food Facts under CC BY-SA; see [Optional contributions to Open Food Facts](#optional-contributions-to-open-food-facts).
+
+**In-app `/about` page ("About & attribution"):** implemented in E1-S5 (`frontend/src/app/About.tsx`), reachable from the scan screen (attribution link) and the Me tab. It shows:
+
+- The Open Database License (ODbL) attribution for product data from Open Food Facts, the free collaborative food products database, with a direct link to the ODbL 1.0 license page (external link, `rel="noopener noreferrer"`).
+- The CC BY-SA attribution for product photos, with a statement that photos are loaded directly from Open Food Facts with attribution and are never stored on Scanister servers, and a direct link to the CC BY-SA 4.0 license page (external link, `rel="noopener noreferrer"`).
+- A link to [openfoodfacts.org](https://world.openfoodfacts.org) (external link, `rel="noopener noreferrer"`).
+- A statement that Scanister itself is free and open source software, licensed under the MIT License.
 
 Scanister itself is MIT licensed; see [`LICENSE`](../LICENSE).

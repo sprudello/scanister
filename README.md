@@ -152,9 +152,7 @@ start it; `docker compose run` can still run it directly.
 
 ## Backup
 
-See [`docs/operations.md`](docs/operations.md#backup) for backup and restore procedures. Backups include
-the SQLite database and photos directory. Stop the app container before copying to ensure a consistent
-snapshot.
+See [`docs/operations.md`](docs/operations.md#backup) for backup and restore procedures. Use `scripts/backup.sh` to create a timestamped archive of the SQLite database and photos directory. The script takes a consistent snapshot via Python 3 stdlib sqlite3 backup API while the app may keep running (no downtime required). Backups include the database, photos, and a manifest with integrity check results. See [`docs/operations.md`](docs/operations.md#restore) for restore steps.
 
 ## Configuration
 

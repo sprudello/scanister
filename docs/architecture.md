@@ -123,6 +123,8 @@ graph LR
 | Web Push | — | Push notifications for iOS home-screen apps; opt-in per category, bundled with cooldown. |
 | Docker Compose | v2 | Single-container deployment; port 24751 exposed to host. |
 
+**Frontend build args:** when the app image is built, the frontend-build stage accepts `VITE_OPEN_FOOD_FACTS_BASE_URL` (default `https://world.openfoodfacts.org`) and `VITE_APP_VERSION` (default `1.0`) as Docker ARG/ENV values baked into the Vite bundle. Docker Compose maps the environment variables `OPEN_FOOD_FACTS_BASE_URL` → `VITE_OPEN_FOOD_FACTS_BASE_URL` and `OPEN_FOOD_FACTS_APP_VERSION` → `VITE_APP_VERSION` in the app service build args, so overrides set in `.env` are effective in the container image.
+
 ---
 
 ## 6. Data model
@@ -210,14 +212,16 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 | Column | Type | Notes |
 |---|---|---|
 | id | TEXT (UUID) | Primary key |
-| name | TEXT | Display name |
-| normalized_name | TEXT | Lowercase, trimmed for duplicate detection; exact normalized duplicates rejected |
-| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| name | TEXT | Display name; trimmed, non-empty, ≤120 characters |
+| normalized_name | TEXT | Lowercase, accent-free, punctuation replaced with spaces for duplicate detection; exact normalized duplicates rejected within active entries (`WHERE deleted_at IS NULL`) |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS`; defaults to `OURS` |
 | created_by | TEXT | Foreign key to `users.id` |
 | deleted_at | TEXT | Nullable; set when admin soft-deletes (admin-only) |
 | deleted_by | TEXT | Nullable; foreign key to `users.id` who deleted |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 | updated_at | TEXT | ISO-8601 UTC timestamp |
+
+**Index:** partial unique index on `normalized_name WHERE deleted_at IS NULL`.
 
 ### flavours
 
@@ -225,14 +229,16 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 |---|---|---|
 | id | TEXT (UUID) | Primary key |
 | brand_id | TEXT | Foreign key to `brands.id` |
-| name | TEXT | Display name; multiple flavours can have same name under different brands |
-| normalized_name | TEXT | Lowercase, trimmed for duplicate detection within brand; exact normalized duplicates rejected |
-| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| name | TEXT | Display name; trimmed, non-empty, ≤120 characters; multiple flavours can have same name under different brands |
+| normalized_name | TEXT | Lowercase, accent-free, punctuation replaced with spaces for duplicate detection within brand; exact normalized duplicates rejected within active entries (`WHERE deleted_at IS NULL`) |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS`; defaults to `OURS` |
 | created_by | TEXT | Foreign key to `users.id` |
 | deleted_at | TEXT | Nullable; set when admin soft-deletes (admin-only) |
 | deleted_by | TEXT | Nullable; foreign key to `users.id` who deleted |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 | updated_at | TEXT | ISO-8601 UTC timestamp |
+
+**Index:** partial unique index on `(brand_id, normalized_name) WHERE deleted_at IS NULL`.
 
 ### editions
 
@@ -240,28 +246,32 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 |---|---|---|
 | id | TEXT (UUID) | Primary key |
 | flavour_id | TEXT | Foreign key to `flavours.id` |
-| name | TEXT | Display name; multiple editions can have same name under different flavours |
-| normalized_name | TEXT | Lowercase, trimmed for duplicate detection within flavour; exact normalized duplicates rejected |
+| name | TEXT | Display name; trimmed, non-empty, ≤120 characters; multiple editions can have same name under different flavours |
+| normalized_name | TEXT | Lowercase, accent-free, punctuation replaced with spaces for duplicate detection within flavour; exact normalized duplicates rejected within active entries (`WHERE deleted_at IS NULL`) |
 | merged_into_id | TEXT | Nullable; foreign key to `editions.id` when this edition was merged into another |
-| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS`; defaults to `OURS` |
 | created_by | TEXT | Foreign key to `users.id` |
 | deleted_at | TEXT | Nullable; set when admin soft-deletes (admin-only) |
 | deleted_by | TEXT | Nullable; foreign key to `users.id` who deleted |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 | updated_at | TEXT | ISO-8601 UTC timestamp |
 
+**Index:** partial unique index on `(flavour_id, normalized_name) WHERE deleted_at IS NULL`.
+
+**Note (owned counts):** the `ownedEditionCount` fields and per-edition `owned` flag currently count active, non-merged editions only. When edition merges land (E3-S3), finds on merged-away editions must map to the canonical (surviving) edition so ownership and points count the canonical cluster (cross-story requirement).
+
 ### eans
 
 | Column | Type | Notes |
 |---|---|---|
-| code | TEXT | Primary key; EAN string (e.g. "4006381333931") |
+| code | TEXT | Primary key; EAN string (e.g. "4006381333931"); digits only, length 8, 12, or 13 |
 | flavour_id | TEXT | Foreign key to `flavours.id`; nullable if EAN maps directly to edition |
 | edition_id | TEXT | Foreign key to `editions.id`; nullable if EAN maps to flavour |
-| source | TEXT | `OURS` or `OPEN_FOOD_FACTS` |
+| source | TEXT | `OURS` or `OPEN_FOOD_FACTS`; defaults to `OURS` |
 | created_by | TEXT | Foreign key to `users.id` |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 
-**Constraint:** exactly one of `flavour_id` or `edition_id` must be set.
+**Constraint:** exactly one of `flavour_id` or `edition_id` must be set (CHECK constraint). Code format validated with CHECK: 8, 12, or 13 digits only.
 
 ### content_revisions
 
@@ -294,18 +304,18 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 | id | TEXT (UUID) | Primary key |
 | edition_id | TEXT | Foreign key to `editions.id` |
 | user_id | TEXT | Foreign key to `users.id` (uploader) |
-| find_id | TEXT | Nullable; foreign key to `finds.id` when photo is attached to a specific find |
 | file_key | TEXT | Random UUID filename on disk; never trust client filename |
 | preview_key | TEXT | Random UUID filename for preview thumbnail |
 | bytes | INTEGER | File size in bytes (JPEG only, max PHOTO_MAX_BYTES) |
 | preview_bytes | INTEGER | Preview thumbnail size in bytes (max PHOTO_PREVIEW_MAX_BYTES) |
 | width | INTEGER | Image width in pixels (max PHOTO_MAX_DIMENSION) |
 | height | INTEGER | Image height in pixels (max PHOTO_MAX_DIMENSION) |
-| is_title_photo | INTEGER (0/1) | 1 if this is the discoverer's first photo (title photo for edition) |
+| is_title | INTEGER (0/1) | 1 if this is the discoverer's first photo (title photo for edition); set when a find is created and the user becomes discoverer |
+| find_id | TEXT | Nullable; foreign key to `finds.id` (added in V7); links the photo to its find |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 | deleted_at | TEXT | Nullable; set when photo is soft-deleted |
 
-**Note:** Open Food Facts photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown. JPEG only; limits enforced by PHOTO_MAX_BYTES, PHOTO_PREVIEW_MAX_BYTES, and PHOTO_MAX_DIMENSION.
+**Note:** Created by migration V6 (`V6__photos.sql`); the `find_id` column is added in migration V7 (E1-S7). Open Food Facts photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown. JPEG only; limits enforced by PHOTO_MAX_BYTES, PHOTO_PREVIEW_MAX_BYTES, and PHOTO_MAX_DIMENSION.
 
 ### finds
 
@@ -315,17 +325,21 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 | edition_id | TEXT | Foreign key to `editions.id` |
 | user_id | TEXT | Foreign key to `users.id` |
 | photo_id | TEXT | Nullable; foreign key to `photos.id` for the primary photo of this find |
-| client_found_at | TEXT | ISO-8601 UTC timestamp from phone (may be wrong clock) |
+| client_found_at | TEXT | Nullable; ISO-8601 UTC timestamp from phone (may be wrong clock); when the client omits it, `received_at` is stored — never null in API responses |
 | effective_found_at | TEXT | ISO-8601 UTC timestamp clamped against server time |
 | received_at | TEXT | ISO-8601 UTC timestamp (server time when mutation arrived) |
-| place_text | TEXT | Nullable; optional free text (e.g. "Berlin, Germany") |
-| place_country | TEXT | Nullable; ISO 3166-1 alpha-2 country code (e.g. "DE") |
+| place_text | TEXT | Nullable; optional free text up to 100 characters, trimmed (e.g. "Berlin, Germany") |
+| place_country | TEXT | Nullable; ISO 3166-1 alpha-2 country code from fixed list, stored uppercase (e.g. "DE"); lowercase input normalized |
 | discovery_bonus | INTEGER | Default 0; set to 10 when this find awarded the discoverer bonus (earliest effective find with photo). On merge only earliest effective find in canonical cluster keeps it; other cluster bonuses suspended while merged. Undo restores all original bonuses. Account deletion removes from active ranking. |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 
-**Unique constraint:** active finds (`edition_id`, `user_id`) — one active find per user per edition. Idempotency is handled by `client_mutations` table, not stored in finds.
+**Unique constraint:** (`edition_id`, `user_id`) — one active find per user per edition (enforced by UNIQUE constraint, not partial index). Idempotency is handled by `client_mutations` table, not stored in finds.
 
-**Effective time clamp:** `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS, received_at)`.
+**Indexes:** `idx_finds_edition_id` on `finds(edition_id)`, `idx_finds_user_id` on `finds(user_id)`.
+
+**Partial unique indexes (V7):** migration V7 adds partial unique indexes enforcing one title photo per edition (`photos(edition_id) WHERE is_title = 1`) and at most one photo per find (`photos(find_id) WHERE find_id IS NOT NULL`).
+
+**Effective time clamp:** `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS days, received_at)` (inclusive bounds). Default `SCAN_MAX_BACKDATE_DAYS=30`; configured via `scanister.scan.max-backdate-days` property or `SCAN_MAX_BACKDATE_DAYS` environment variable. A missing `client_found_at` defaults to `received_at`.
 
 ### wishlist_items
 
@@ -446,7 +460,7 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 
 ## 7. API summary
 
-All endpoints return JSON. Error responses use the shape `{"error":{"code":"...","message":"..."}}`. Public endpoints are marked with 🔓; all others require a session cookie or passkey authentication.
+All endpoints return JSON. Error responses use the shape `{"error":{"code":"...","message":"..."}}`. Public endpoints are marked with 🔓; all others require a session cookie or passkey authentication. Unauthenticated requests to non-public endpoints return 401 `UNAUTHENTICATED`.
 
 ### Auth
 
@@ -490,14 +504,14 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/catalog/brands` | List all brands with edition counts |
-| GET | `/api/catalog/brands/{id}` | Get brand details with flavours |
+| GET | `/api/catalog/brands` | List all brands with flavour and edition counts, plus `ownedEditionCount` (editions of the brand owned by the caller) |
+| GET | `/api/catalog/brands/{id}` | Get brand details with flavours; the brand itself includes a brand-level `ownedEditionCount`, and each flavour includes `editionCount` and `ownedEditionCount` |
 | POST | `/api/catalog/brands` | Create brand (any member) |
 | PATCH | `/api/catalog/brands/{id}` | Correct brand name (creates content revision) |
-| GET | `/api/catalog/flavours/{id}` | Get flavour details with editions |
+| GET | `/api/catalog/flavours/{id}` | Get flavour details with editions. Each edition summary includes `titlePhotoId`, `ownerCount`, `discovererId`, `discovererName`, `discovered`, and `owned` (true when the current active user has a find on the edition; the frontend uses it to hide the "Yours" action on already-owned editions). The flavour itself includes `ownedEditionCount`. |
 | POST | `/api/catalog/flavours` | Create flavour (any member) |
 | PATCH | `/api/catalog/flavours/{id}` | Correct flavour name (creates content revision) |
-| GET | `/api/catalog/editions/{id}` | Get edition details (photo, discoverer, owners, places, points) |
+| GET | `/api/catalog/editions/{id}` | Get edition details. Response includes `id`, `name`, `brandId`, `flavourId`, `source`, `mergedIntoId` and `deletedAt` (both null for an active edition), plus `titlePhotoId`, `discovererId`, `discovererName`, `discovered`, `ownerCount`, `owners: [{userId, displayName, isDiscoverer}]`, `places: [{userId, displayName, placeText, placeCountry, foundAt}]`, `myFind` (find DTO or null). The `places` list only includes active (non-disabled, non-deleted) users; `discovererName` returns "Former member" once the discoverer's account is deleted (`deleted_at` set). Flavour detail editions summaries include `titlePhotoId`, `ownerCount`, discoverer info, `discovered`, and the per-edition `owned` flag. Points fields (`rarity`, `ownerCount`, `activeMembers`, `discovererBonus`, `activeBonus`) arrive with E4-S1; E1-S7 does not include points yet. |
 | POST | `/api/catalog/editions` | Create edition (any member) |
 | PATCH | `/api/catalog/editions/{id}` | Correct edition name (creates content revision) |
 | GET | `/api/catalog/editions/{id}/revisions` | Get revision history for edition |
@@ -525,17 +539,17 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| POST | `/api/photos` | Upload photo (multipart/form-data); validates type, size, dimensions, no location metadata |
-| GET | `/api/photos/{id}` | Get full-size photo (authenticated only) |
-| GET | `/api/photos/{id}/preview` | Get preview thumbnail (authenticated only) |
+| POST | `/api/photos` | Upload photo (multipart/form-data with fields `editionId`, `file` (full JPEG), `preview` (preview JPEG)); requires session; validates JPEG magic bytes, size limits (full ≤300 KiB, preview ≤30 KiB), dimensions (64–2048 px full, 1–2048 px preview), decodes via ImageIO, rejects EXIF/XMP/GPS metadata (APP1, other APP segments, COM; APP0 JFIF and APP2 with ICC_PROFILE signature are allowed); returns `{id, editionId, userId, bytes, previewBytes, width, height, isTitle, createdAt}`; error codes `VALIDATION_ERROR` 400 (missing fields), `EDITION_NOT_FOUND` 404, `PHOTO_TOO_LARGE`/`PHOTO_INVALID_TYPE`/`PHOTO_METADATA_REJECTED`/`PHOTO_INVALID_IMAGE`/`PHOTO_DIMENSION_INVALID` 400, `PHOTO_STORAGE_FAILED` 500 |
+| GET | `/api/photos/{id}` | Get full-size photo (authenticated only); returns `image/jpeg` bytes with `Cache-Control: private, max-age=300` and `X-Content-Type-Options: nosniff`; 404 `PHOTO_NOT_FOUND` if missing/deleted/unreadable |
+| GET | `/api/photos/{id}/preview` | Get preview thumbnail (authenticated only); same headers as full photo |
 
 ### Collections / finds
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| POST | `/api/finds` | Create find (edition_id, client_found_at, place_text?, place_country?) |
-| GET | `/api/collections/me` | Get own collection (editions I own) |
-| GET | `/api/collections/{userId}` | Get user's collection |
+| POST | `/api/finds` | Create find. Body `{editionId, photoId, clientFoundAt?, placeText?, placeCountry?}`. Returns find DTO `{id, editionId, userId, displayName, photoId, clientFoundAt, effectiveFoundAt, receivedAt, placeText, placeCountry, discoveryBonus, isDiscoverer, createdAt}`. Errors: 400 `VALIDATION_ERROR` (invalid timestamp/place), 403 `PHOTO_NOT_OWNED`, 404 `EDITION_NOT_FOUND`/`PHOTO_NOT_FOUND`, 409 `FIND_ALREADY_EXISTS`/`PHOTO_ALREADY_USED`, 400 `PHOTO_EDITION_MISMATCH`. |
+| GET | `/api/collections/me` | Get own collection (editions I own). Returns array of `{findId, editionId, editionName, brandId, brandName, flavourId, flavourName, photoId, titlePhotoId, effectiveFoundAt, placeText, placeCountry, isDiscoverer, deleted}`. Deleted or merged editions are omitted from the response (the `deleted` flag is currently always false). Used by the My collection view (`/collection`, E1-S9). |
+| GET | `/api/collections/{userId}` | Get user's collection. Same item shape as `/me`. Former member returns `[]` 200; disabled/unknown user returns 404 `USER_NOT_FOUND`. |
 
 ### Sync
 
@@ -613,7 +627,7 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 | GET | `/recover/{token}` | 🔓 Validates recovery token; returns user display name plus WebAuthn creation options (`publicKey`) or error if expired/used. Browser navigation (Accept: text/html) serves the SPA page; JSON is returned for fetch/API requests. |
 | POST | `/recover/{token}/complete` | 🔓 Accepts `{credential}`; registers new passkey, revokes old passkeys and sessions, marks token used, creates session |
 
-Client routes `/admin`, `/admin/users`, `/device-check`, `/settings/device-check`, `/device-check/scan`, `/settings/device-check/scan`, and `/install-guide` are served the SPA `index.html` by `PageController`. Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path.
+Client routes `/admin`, `/admin/users`, `/device-check`, `/settings/device-check`, `/device-check/scan`, `/settings/device-check/scan`, `/install-guide`, `/about`, `/scan`, `/create`, `/catalog`, `/catalog/brands/{id}`, `/catalog/flavours/{id}`, `/collection`, and `/editions/{id}` are served the SPA `index.html` by `PageController`. Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path.
 
 **Offline startup:** after one successful sign-in, the app caches the last known user in localStorage (`scanister.lastUser`). If the startup status request fails due to network, the app starts offline with that cached user and an offline hint; the server still requires a valid session cookie (401 clears the cache). The `/device-check/scan` test page is accessible offline via service worker shell.
 
@@ -674,6 +688,22 @@ All error responses use the JSON shape:
 }
 ```
 
+The `error` object may include additional keys beyond `code` and `message` when the server provides context-specific details. For example, a duplicate edition conflict returns:
+
+```json
+{
+  "error": {
+    "code": "DUPLICATE_EDITION",
+    "message": "Edition with this name already exists under this flavour",
+    "existingEditionId": "def-456"
+  }
+}
+```
+
+Clients should ignore unknown keys in the `error` object to remain forward-compatible.
+
+Framework-level errors (unknown route, unsupported method) may use Spring's default error body without stack traces while application errors use the documented JSON shape above.
+
 ### Testing
 
 - **Backend tests:** temp SQLite file per test context; no shared database state between tests.
@@ -695,7 +725,7 @@ All error responses use the JSON shape:
 
 ### Backups
 
-- **Backup includes DB and photos:** stop app container before copying to ensure consistent snapshot.
+- **Backup includes DB and photos:** `scripts/backup.sh` takes an online consistent SQLite snapshot via the SQLite backup API and archives it with photos while the app may keep running; the archive is created private (file mode 600). Manual file copy still requires stopping the app container first.
 - **Restore procedure:** documented in [`docs/operations.md`](operations.md#restore); test restore into temp dir/container and compare known row/photo hash.
 - **Single instance only:** do not run multiple app containers against the same database.
 
@@ -709,7 +739,7 @@ All error responses use the JSON shape:
 - **Low host resources:** target host has <1 GiB free RAM; memory limit 256 MiB enforced in Compose.
 - **HTTPS required in production:** WebAuthn passkeys, camera access, and push notifications require HTTPS.
 - **iOS home-screen PWA primary target:** most users have iPhones and install the app on the home screen; Android support is best-effort but not a priority.
-- **Open Food Facts rate limit:** 15 requests/min/IP respected by caching responses locally on the phone and avoiding retry storms.
+- **Open Food Facts rate limit:** 15 requests/min/IP respected by a client-side sliding-window limiter persisted in localStorage (`scanister.offRateLimit.v1`) so reloads and other tabs on the same origin share the budget (client-side best effort; OFF's own per-IP limit remains authoritative), plus caching responses locally on the phone and avoiding retry storms. A 429 sets a cooldown enforced with its `Retry-After` header (delta-seconds or HTTP-date, 60 s fallback); lookups have a 10 s fetch timeout and are never retried automatically. OFF image URLs are restricted to https Open Food Facts hosts; the local cache is capped at 200 entries (soonest-expiring evicted first). The OFF base URL defaults to `https://world.openfoodfacts.org` and can be overridden at frontend build time via `VITE_OPEN_FOOD_FACTS_BASE_URL`. Normal lookups are always phone-direct: the app server is never called for Open Food Facts except the local EAN lookup (`GET /api/eans/{code}`) and optional ADR-016 contributions; there are no server-side OFF calls for lookups.
 - **Open Food Facts contribution exception (ADR-016):** normal lookups stay phone-direct; only opt-in, member-initiated contributions are proxied through the server. App account credentials env-only (`OPEN_FOOD_FACTS_WRITE_USER_ID`/`OPEN_FOOD_FACTS_WRITE_PASSWORD`, optional `OPEN_FOOD_FACTS_WRITE_BASE_URL`), never logged or stored in DB; payload whitelisted fields only (EAN, brand, product name, size, optional one front photo); photo requires owner check + explicit CC BY-SA consent and metadata stripping; create-only, never overwrite existing products; disabled without credentials; manual checks against staging `https://world.openfoodfacts.net` only, never production.
 - **Group time zone for Wrapped year boundaries:** configurable via `GROUP_TIME_ZONE` (default `Europe/Zurich`, IANA zone validated); all timestamps stored/transported as UTC instants; year boundaries computed in group time zone (DST-aware via ZoneId); no per-request timezone parameter.
 

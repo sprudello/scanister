@@ -82,12 +82,44 @@ Light theme overrides these tokens when the user toggles themes (remembered per 
 - Other nav items: icon + label, 44px tap targets.
 - Background: `--color-card` with top border or shadow for separation.
 
+### Catalogue browse (E1-S8)
+
+Brand list → flavour list → edition list navigation on the catalogue tab (`/catalog` is the catalogue landing route).
+
+- **Progress:** each brand, flavour and edition level shows progress text "{owned} of {total}" (my owned editions out of known editions), optionally with a progress bar.
+- **Tappable rows:** brand and flavour rows are full-width buttons ≥44px tall with accessible labels ("Open brand {name}", "Open flavour {name}").
+- **Back navigation:** back button top-left on the brand, flavour, and edition pages.
+- **Placeholder cards:** editions without a title photo use the grey placeholder card (can outline); editions owned by someone else still show their title photo.
+- **"Yours" button:** omitted on editions the current user already owns (per-edition `owned` flag) — they open the edition page via the card, which shows "I have it".
+- **States:** loading, error with retry, and empty states at every level; the flavour page's empty state uses neutral text ("No editions yet for this flavour.") because adding happens from the create wizard/scan flow.
+- **Bottom nav:** stays reachable on the catalogue tab.
+
+### My collection (E1-S9)
+
+Two-column grid of the user's owned editions on `/collection` (opened from the Me tab).
+
+- **Grid:** mobile-first 2-column card grid; each card is a tappable button ≥44px tall with an accessible label ("Open {edition name}").
+- **Thumbnails:** square preview image filling the card top; grey placeholder card with can outline when there is no photo or the image fails to load.
+- **Text hierarchy:** brand · flavour muted and small, edition name bold, found date and place secondary/muted; discoverer badge in gold accent.
+- **Back navigation:** back button top-left ("← Back") returning home.
+- **Load more:** "Load more" button at the bottom of the grid when more than 20 items exist.
+- **Empty state:** centered message with a primary Scan action navigating to `/scan`.
+- **Deleted editions:** the backend omits deleted/merged editions from `GET /api/collections/me`, so they are hidden; any item with `deleted: true` is still rendered defensively as a non-tappable "Edition removed" card (grey placeholder, no tap target).
+
 ### Sheets and modals
 
 - Mobile-style bottom sheets that slide up from the bottom edge.
 - Modal dialogs centered with backdrop overlay (50% black).
 - Border radius: 12px top corners for sheets, 8px for modals.
 - Safe-area insets respected at bottom.
+
+### Photo capture
+
+- **Preview card:** the compressed preview image (with alt text) and its dimensions are shown in a card.
+- **Actions at bottom:** primary gold Confirm above secondary Retake, both ≥44px tap targets in thumb reach; optional ghost Cancel below them.
+- **Loading:** spinner with "Compressing photo…" message while the phone compresses.
+- **Errors:** inline error message with retry that reopens the file picker; the hidden file input stays available so another photo can be chosen.
+- **Strings:** every label, button, and error message comes from the i18n module (`photoCapture` keys).
 
 ### Safe-area insets
 
@@ -104,6 +136,7 @@ All interactive elements must be accessible via tap. Hover states are optional e
 - **Primary actions at bottom:** most-used buttons (Scan, Add to collection) in thumb reach zone (bottom third of screen).
 - **Thumb reach:** avoid placing critical actions in the top corners (hard to reach on large phones).
 - **Camera scanner full screen:** scanner view takes the entire viewport with minimal chrome; close button top-left or top-right.
+- **Scan screen layout:** full-screen camera with overlays; close/back button top-left ≥44px and kept reachable above the loading overlay (the overlay renders below the header); primary actions (manual entry submit, result panel actions, scan another) at bottom in thumb reach; camera/manual tabs large ≥44px tap targets; camera-only notice shown in the bottom panel while the camera/manual controls are visible (the camera is stopped whenever a result/error panel is shown or the Manual entry tab is selected); the camera stops as soon as a lookup starts to save battery; loading/error overlays with retry buttons.
 - **Big tap targets:** ≥44px for all interactive elements (buttons, list items, checkboxes).
 - **Swipe cards for Wrapped:** yearly Wrapped uses horizontal swipe gestures between cards (native-like transitions).
 
@@ -186,6 +219,17 @@ Background: `--color-card`, border-radius 8px, padding 16px. Icon: 32px gold tro
 ```
 
 Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`), 64px. Used for known editions without owner or photo.
+
+### Edition list and create-edition wizard (E1-S6)
+
+- **Step-by-step mobile layout:** the `/create` wizard shows one step at a time (brand → flavour → edition) with a back button top-left; the header also shows the scanned EAN context and the source badge.
+- **Existing items as tappable rows:** brands and flavours are listed as full-width card rows ≥44px tall, each showing the name and a "{count} editions" hint; the create-new form sits below the list.
+- **Edition cards:** photo (title photo preview) or grey placeholder card, edition name, owner count ("Owned by {count}"), source badge; tapping the card opens the edition page.
+- **Actions at bottom:** per-card "Yours" secondary button with an accessible name that includes the edition name; omitted on editions the current user already owns (per-edition `owned` flag) — they open the edition page via the card, which shows "I have it". "Add new edition" primary full-width button at the bottom of the list in thumb reach.
+- **Photo-upload failure:** when a captured photo fails to upload after the edition stub was created, a non-blocking warning is shown with a primary "Continue to edition" button in thumb reach instead of navigating immediately.
+- **Back behavior:** from the new-edition form on an existing flavour, back closes the form and returns to the known editions list (resetting name/photo); from the new-edition form after creating a new flavour, back returns to the flavour step. Creating a new flavour clears any previously loaded editions; choosing a different brand/flavour ignores stale in-flight responses.
+- **Duplicate outcome:** an exact normalized duplicate is not shown as a dead end — the app redirects to the existing edition so the outcome is clear.
+- **Strings:** every label, hint, warning, and error message comes from the i18n module (`createEdition` keys).
 
 ### Points chip
 

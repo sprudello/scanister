@@ -35,8 +35,71 @@ vi.mock('./app/InstallGuide', () => ({
 vi.mock('./app/AdminUsers', () => ({
   default: () => <div data-testid="admin-users">admin-users</div>,
 }))
+vi.mock('./app/About', () => ({
+  default: ({ onBack }: { onBack?: () => void }) => (
+    <div data-testid="about-page">
+      about-page{onBack ? ' with-back' : ''}
+      {onBack && <button onClick={onBack}>back</button>}
+    </div>
+  ),
+}))
 vi.mock('./app/ScannerTestPage', () => ({
   default: () => <div data-testid="scanner-test-page">scanner-test-page</div>,
+}))
+vi.mock('./scanner/ScanScreen', () => ({
+  default: ({ onClose }: { onClose: () => void }) => (
+    <div data-testid="scan-screen">
+      scan-screen
+      <button onClick={onClose}>close</button>
+    </div>
+  ),
+}))
+vi.mock('./collection/EditionPage', () => ({
+  default: ({
+    editionId,
+    initialShowFindForm,
+  }: {
+    editionId: string
+    initialShowFindForm?: boolean
+  }) => (
+    <div data-testid="edition-page">
+      edition-page:{editionId}:addFind={initialShowFindForm ? 'true' : 'false'}
+    </div>
+  ),
+}))
+vi.mock('./collection/MyCollection', () => ({
+  default: () => <div data-testid="my-collection">my-collection</div>,
+}))
+vi.mock('./catalog/BrandList', () => ({
+  default: () => <div data-testid="brand-list">brand-list</div>,
+}))
+vi.mock('./catalog/FlavourList', () => ({
+  default: ({ brandId }: { brandId: string }) => (
+    <div data-testid="flavour-list">flavour-list:{brandId}</div>
+  ),
+}))
+vi.mock('./catalog/FlavourPage', () => ({
+  default: ({ flavourId }: { flavourId: string }) => (
+    <div data-testid="flavour-page">flavour-page:{flavourId}</div>
+  ),
+}))
+vi.mock('./catalog/CreateEditionFlow', () => ({
+  default: ({
+    ean,
+    prefilledName,
+    prefilledBrand,
+    source,
+  }: {
+    ean?: string
+    prefilledName?: string
+    prefilledBrand?: string
+    source?: string
+  }) => (
+    <div data-testid="create-edition-flow">
+      create-edition-flow:{ean ?? 'none'}:{prefilledName ?? 'none'}:{prefilledBrand ?? 'none'}:
+      {source ?? 'none'}
+    </div>
+  ),
 }))
 vi.mock('./pwa/installPrompt', () => ({
   initInstallPrompt: vi.fn(() => () => {}),
@@ -110,7 +173,7 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Catalogue' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Feed' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
-    // Default tab is Scan; switch to Me for account content
+    // Default tab is Catalogue; switch to Me for account content
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
     expect(await screen.findByText(/Signed in as/)).toBeInTheDocument()
     expect(screen.getByTestId('signed-in-name')).toHaveTextContent('Alice')
@@ -130,16 +193,12 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Feed' })).toBeInTheDocument()
     })
-    // Default tab shows the scanner test card (E0-S10/E0-S11 central scan button).
-    expect(screen.getByText('Scanner test')).toBeInTheDocument()
-    expect(screen.getByText(/The full scanner screen arrives in E1-S4/)).toBeInTheDocument()
+    // Default tab is Catalogue (scan is now a route, not a tab)
+    expect(screen.getByTestId('brand-list')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Feed' }))
     expect(await screen.findByText('Feed coming in a later step.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Feed' })).toHaveAttribute('aria-current', 'page')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Catalogue' }))
-    expect(await screen.findByText('Catalogue coming in a later step.')).toBeInTheDocument()
   })
 
   it('toggles theme and persists it to localStorage', async () => {
@@ -278,13 +337,6 @@ describe('App', () => {
     })
     vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
 
-    const assign = vi.fn()
-    Object.defineProperty(window, 'location', {
-      value: { ...window.location, pathname: '/', assign },
-      writable: true,
-      configurable: true,
-    })
-
     render(<App />)
 
     await waitFor(() => {
@@ -295,7 +347,9 @@ describe('App', () => {
     const deviceCheckButton = await screen.findByRole('button', { name: 'Device check' })
     fireEvent.click(deviceCheckButton)
 
-    expect(assign).toHaveBeenCalledWith('/device-check')
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/device-check')
+    })
   })
 
   it('shows an install guide link in the Me tab that navigates to /install-guide', async () => {
@@ -305,13 +359,6 @@ describe('App', () => {
       user: { ...authenticatedUser },
     })
     vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
-
-    const assign = vi.fn()
-    Object.defineProperty(window, 'location', {
-      value: { ...window.location, pathname: '/', assign },
-      writable: true,
-      configurable: true,
-    })
 
     render(<App />)
 
@@ -323,7 +370,9 @@ describe('App', () => {
     const installGuideButton = await screen.findByRole('button', { name: 'Install guide' })
     fireEvent.click(installGuideButton)
 
-    expect(assign).toHaveBeenCalledWith('/install-guide')
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/install-guide')
+    })
   })
 
   it('renders InstallGuide when path is /install-guide', () => {
@@ -365,13 +414,6 @@ describe('App', () => {
     })
     vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
 
-    const assign = vi.fn()
-    Object.defineProperty(window, 'location', {
-      value: { ...window.location, pathname: '/', assign },
-      writable: true,
-      configurable: true,
-    })
-
     render(<App />)
 
     await waitFor(() => {
@@ -382,7 +424,9 @@ describe('App', () => {
     const adminButton = await screen.findByRole('button', { name: 'Admin' })
     fireEvent.click(adminButton)
 
-    expect(assign).toHaveBeenCalledWith('/admin')
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/admin')
+    })
   })
 
   it('does not show Admin button in Me tab for MEMBER user', async () => {
@@ -486,7 +530,7 @@ describe('App', () => {
     })
   })
 
-  it('Scan button navigates to /device-check/scan and does not show placeholder', async () => {
+  it('Scan button navigates to /scan route', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -494,27 +538,22 @@ describe('App', () => {
     })
     vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
 
-    const assign = vi.fn()
-    Object.defineProperty(window, 'location', {
-      value: { ...window.location, pathname: '/', assign },
-      writable: true,
-      configurable: true,
-    })
-
     render(<App />)
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument()
     })
 
-    // Should show scanner test card, not placeholder
-    expect(screen.getByText('Scanner test')).toBeInTheDocument()
-    expect(screen.queryByText('Scanner coming in a later step.')).not.toBeInTheDocument()
+    // Default tab is Catalogue, not Scan (scan is now a route)
+    expect(screen.getByTestId('brand-list')).toBeInTheDocument()
 
     const scanButton = screen.getByRole('button', { name: 'Scan' })
     fireEvent.click(scanButton)
 
-    expect(assign).toHaveBeenCalledWith('/device-check/scan')
+    // Should navigate to /scan and render ScanScreen
+    await waitFor(() => {
+      expect(screen.getByTestId('scan-screen')).toBeInTheDocument()
+    })
   })
 
   it('UNAUTHORIZED_EVENT clears user and cache and shows AuthScreen', async () => {
@@ -593,6 +632,45 @@ describe('App', () => {
     expect(loadCachedUser()).toBeNull()
   })
 
+  it('renders About when path is /about', async () => {
+    window.history.replaceState({}, '', '/about')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('about-page')).toBeInTheDocument()
+    })
+  })
+
+  it('shows an About & attribution link in the Me tab that navigates to /about', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const aboutButton = await screen.findByRole('button', { name: 'About & attribution' })
+    fireEvent.click(aboutButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/about')
+    })
+  })
+
   it('renders ScannerTestPage when path is /device-check/scan', () => {
     window.history.replaceState({}, '', '/device-check/scan')
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
@@ -604,5 +682,366 @@ describe('App', () => {
     render(<App />)
 
     expect(screen.getByTestId('scanner-test-page')).toBeInTheDocument()
+  })
+
+  it('renders EditionPage when path is /editions/{id}', async () => {
+    window.history.replaceState({}, '', '/editions/abc-123')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edition-page')).toBeInTheDocument()
+    })
+    // No addFind query param -> initialShowFindForm is false.
+    expect(screen.getByTestId('edition-page')).toHaveTextContent(
+      'edition-page:abc-123:addFind=false',
+    )
+  })
+
+  it('passes initialShowFindForm=true to EditionPage when ?addFind=1', async () => {
+    window.history.replaceState({}, '', '/editions/abc-123?addFind=1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edition-page')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('edition-page')).toHaveTextContent(
+      'edition-page:abc-123:addFind=true',
+    )
+  })
+
+  it('renders EditionPage with raw segment when path has malformed percent encoding', async () => {
+    // Malformed percent encoding: safeDecode falls back to the raw string.
+    window.history.replaceState({}, '', '/editions/%E0%A4%A')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    // Should not throw; EditionPage receives the raw (undecodable) segment.
+    await waitFor(() => {
+      expect(screen.getByTestId('edition-page')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('edition-page')).toHaveTextContent(
+      'edition-page:%E0%A4%A:addFind=false',
+    )
+  })
+
+  it('renders MyCollection when path is /collection', async () => {
+    window.history.replaceState({}, '', '/collection')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('my-collection')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /collection navigates to /', async () => {
+    window.history.replaceState({}, '', '/collection')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('my-collection')).toBeInTheDocument()
+    })
+    // Click back button (aria-label from en.collection.back = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+  })
+
+  it('shows My collection button in Me tab that navigates to /collection', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const collectionButton = await screen.findByRole('button', { name: 'My collection' })
+    fireEvent.click(collectionButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/collection')
+    })
+    expect(screen.getByTestId('my-collection')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /collection', async () => {
+    window.history.replaceState({}, '', '/collection')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not MyCollection
+    expect(screen.queryByTestId('my-collection')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders CreateEditionFlow when path is /create with scan context query params', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/create?ean=4006381333931&name=Test&brands=Brand,Other&source=OPEN_FOOD_FACTS',
+    )
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('create-edition-flow')).toBeInTheDocument()
+    })
+    // First comma-separated brand only; name and source passed through.
+    expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
+      'create-edition-flow:4006381333931:Test:Brand:OPEN_FOOD_FACTS',
+    )
+  })
+
+  it('renders CreateEditionFlow without query params on plain /create', async () => {
+    window.history.replaceState({}, '', '/create')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('create-edition-flow')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
+      'create-edition-flow:none:none:none:none',
+    )
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /create', async () => {
+    window.history.replaceState({}, '', '/create')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not CreateEditionFlow
+    expect(screen.queryByTestId('create-edition-flow')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /editions/{id}', async () => {
+    window.history.replaceState({}, '', '/editions/abc-123')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not EditionPage
+    expect(screen.queryByTestId('edition-page')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders BrandList when path is /catalog', async () => {
+    window.history.replaceState({}, '', '/catalog')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('brand-list')).toBeInTheDocument()
+    })
+    // BottomNav should show Catalogue as active
+    expect(screen.getByRole('button', { name: 'Catalogue' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+  })
+
+  it('renders FlavourList when path is /catalog/brands/{id}', async () => {
+    window.history.replaceState({}, '', '/catalog/brands/b-1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('flavour-list')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('flavour-list')).toHaveTextContent('flavour-list:b-1')
+  })
+
+  it('renders FlavourPage when path is /catalog/flavours/{id}', async () => {
+    window.history.replaceState({}, '', '/catalog/flavours/f-1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('flavour-page')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('flavour-page')).toHaveTextContent('flavour-page:f-1')
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /catalog/brands/{id}', async () => {
+    window.history.replaceState({}, '', '/catalog/brands/b-1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not FlavourList
+    expect(screen.queryByTestId('flavour-list')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('back button in /catalog/brands/{id} navigates to /catalog', async () => {
+    window.history.replaceState({}, '', '/catalog/brands/b-1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('flavour-list')).toBeInTheDocument()
+    })
+    // Click back button (aria-label from en.catalogBrowse.back = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/catalog')
+    })
+  })
+
+  it('back button in /catalog/flavours/{id} navigates to /catalog', async () => {
+    window.history.replaceState({}, '', '/catalog/flavours/f-1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('flavour-page')).toBeInTheDocument()
+    })
+    // Click back button (aria-label from en.catalogBrowse.back = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/catalog')
+    })
+  })
+
+  it('from Me tab -> click Scan -> close (onClose navigates /catalog) -> BrandList shown (tab reset)', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    // Now on Me tab, click Scan
+    const scanButton = screen.getByRole('button', { name: 'Scan' })
+    fireEvent.click(scanButton)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scan-screen')).toBeInTheDocument()
+    })
+
+    // Click close (onClose navigates /catalog)
+    const closeButton = screen.getByRole('button', { name: 'close' })
+    fireEvent.click(closeButton)
+
+    // Should navigate to /catalog and show BrandList (tab reset to catalogue)
+    await waitFor(() => {
+      expect(screen.getByTestId('brand-list')).toBeInTheDocument()
+    })
+    expect(window.location.pathname).toBe('/catalog')
   })
 })
