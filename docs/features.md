@@ -267,7 +267,17 @@ Typo corrections create a new content revision with visible revision history. Th
 
 ### Phone catalogue copy
 
-The phone keeps a full catalogue copy in IndexedDB (brands, flavours, editions, EANs). Search works offline against this local copy.
+The phone keeps a full catalogue copy in IndexedDB (database `scanister-catalogue`, version 1, plain IndexedDB wrapper without Dexie) with these object stores: `brands` (key `id`), `flavours` (`id`), `editions` (`id`), `eans` (`code`), `users` (`id`), `collection` (key `editionId`, the user's finds), `wishlist` (`editionId`), `meta` (key, the single sync-state record) and `outbox` (key `clientMutationId`). A `meta` record stores the sync cursor, `serverTime`, `lastSyncedAt` (set to the response's `serverTime`), `userId` and `schemaVersion`.
+
+**Atomic apply.** Every sync response is deeply validated before anything is written: required nested field types are checked (names, booleans, nullable strings, places arrays, source unions, users/finds/eans/wishlist shapes; wishlist items must be objects with a string `editionId`, and an invalid item rejects the whole response). An invalid response rejects and leaves data and cursor unchanged. A full snapshot (`fullReset: true`) clears the catalogue and personal stores and then writes everything; a delta upserts the changed entities. In both cases `collection` (myFinds) and `wishlist` are always replaced with the server's full personal state (the wishlist store is cleared and rewritten each sync, in IndexedDB via an inline keyPath put without explicit key and in the memory path alike), all within one single readwrite transaction. Store writes (`applySyncResponse`, `clearAll`) are serialized through an internal write queue. If the stored `meta.userId` differs from the response's `currentUser.id` (user switch), a full reset is forced including clearing the outbox; a same-user `fullReset` preserves the outbox. Any error or abort leaves the previous data and cursor untouched, and applying the same response twice is idempotent.
+
+**Denormalized editions for offline search.** Editions are stored with their `brandName`, `flavourName` and a normalized `searchText` blob (brand + flavour + edition names plus all `placeText`/`placeCountry` values), so search works fully offline against the local copy. A local EAN lookup reads the stored `eans` and returns the target flavour/edition summaries; if the resolved edition is merged, the lookup resolves to its canonical edition (falling back to the original when the canonical record is missing); an unknown code returns null.
+
+**Tombstones and merges.** Deleted rows and merged editions are stored with their `deleted`/`deletedAt`/`mergedIntoId`/`canonicalId` fields; list methods exclude deleted and merged records. `resolveCanonicalEditionId` follows the merge chain (at most 50 hops; a cycle resolves to the original id).
+
+**Pending outbox overlay.** Outbox items with status pending/sending/failed overlay reads as synthetic records marked `pending: true` for `CREATE_BRAND`, `CREATE_FLAVOUR`, `CREATE_EDITION`, `ATTACH_EAN` and `CREATE_FIND` (payload carries localId/name etc.; `CREATE_FIND` overlays the collection). Pending `ATTACH_EAN` codes are overlaid onto the target edition's `eans`; pending `CREATE_BRAND`/`CREATE_FLAVOUR` parents are resolved through their chains so a pending `CREATE_EDITION` gets correct names and `searchText`. The overlay is computed per read in both the IndexedDB and memory paths, never written into the stored stores, and disappears when the outbox item is deleted. E2-S3 writes the outbox records.
+
+**Memory-only fallback.** When IndexedDB is unavailable or opening fails, the store falls back to an in-memory implementation with full wishlist parity (`memWishlist` plus `listWishlist`, including item validation) and the same API and semantics (`memoryOnly` true, a `console.warn` warning); the sync status UI shows a storage warning. `db.onversionchange` closes the stale connection, `getCatalogueStore()` retries IndexedDB after a memory-only fallback instead of caching it forever, and read methods return shallow copies so in-memory data cannot be mutated from outside.
 
 ### Delta sync cursor
 
@@ -301,13 +311,17 @@ Pending items (offline actions not yet synced) are clearly shown in the UI with 
 
 Sync happens on:
 
-- App open
-- Coming back online
-- App becoming visible (foreground)
-- After mutation (optimistic update, then sync)
-- Manual sync button
+- App open (authenticated start; the sync manager starts with the user and stops on logout/unmount)
+- Coming back online (window `online` event)
+- App becoming visible (document `visibilitychange` to visible)
+- After mutation (optimistic update, then sync via `notifyMutation()`)
+- Manual sync button ("Sync now" in the sync status card; labelled "Retry sync" in the error state)
 
-**No background sync or polling.** The app never polls the server in the background; all sync is triggered by user actions or lifecycle events.
+The cursor is reused only when the stored meta `userId` matches the current user; otherwise a full snapshot is requested. Delta pages are followed automatically while `hasMore` is true, but exhausting the page budget while still `hasMore` reports "error" rather than "synced". The SyncManager validates that the response's `currentUser.id` matches the active user before applying it. A successful sync reports phase "synced" with the last synced date (from server time); a network failure reports "offline"; any other failure reports "error" while keeping the previous data and cursor.
+
+**No background sync or polling.** The app never polls the server in the background; all sync is triggered by user actions or lifecycle events. There are no `setInterval`/`setTimeout` timers, no WebSockets and no Background Sync API. While a sync is in flight, further triggers are deduplicated: one rerun flag ensures exactly one fresh run starts immediately after the current one settles, and `syncNow()` during an in-flight sync waits for that rerun to finish. On start, meta is loaded before the initial sync so stale meta cannot overwrite newer sync state. Stopping (logout/unmount) aborts in-flight syncs via AbortController, discards stale responses, and resets state to idle.
+
+**Sync status UI.** A status card rendered under the header in the authenticated main-shell tabs (Catalogue/Feed/Me) shows the phase text (not synced / syncing / up to date / offline / error), "Last synced: DD.MM.YYYY" from server time, a storage warning when running memory-only, and the manual sync button (min height 44px, disabled while syncing). Subroutes such as `/editions/...`, `/catalog/...`, `/scan`, `/admin`, `/collection`, `/about`, `/device-check`, `/install-guide` and `/create` do not currently render the status card; the manual sync button is reachable from the home/main-shell tabs.
 
 ### Offline startup and cached user
 
@@ -315,7 +329,7 @@ After one successful sign-in, the app caches the last known user in localStorage
 
 - **Offline startup:** if the startup status request fails due to network, the app starts offline with the cached user and shows an offline hint ("Offline — showing the last signed-in user. Server features need a connection."). No logout, no crash, no raw browser error (e.g. "Load failed" or "Failed to fetch").
 - **Server still requires valid session cookie:** even with cached user shown offline, server requests return 401 when session cookie is invalid or missing; the app clears the cached user on a real 401/unauthorized event and redirects to login.
-- **Cache cleared on logout and 401:** the cached user is cleared from localStorage on sign out and on a real 401/unauthorized response.
+- **Cache cleared on logout and 401:** the cached user is cleared from localStorage on sign out and on a real 401/unauthorized response (not on the offline cached-user NetworkError path). The app calls `clearAll()` — which clears all nine stores including `outbox` and `meta` — on logout, on 401/unauthorized, and when the auth status comes back unauthenticated.
 - **Scan test page accessible offline:** the `/device-check/scan` test page is accessible via service worker shell when offline.
 
 ### iPhone home screen separate storage warning

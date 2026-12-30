@@ -9,6 +9,7 @@ import {
   saveCachedUser,
 } from './auth/authCache'
 import { isNetworkError, userFacingError } from './lib/errors'
+import { getCatalogueStore } from './offline/CatalogueStore'
 import AuthScreen from './auth/AuthScreen'
 import About from './app/About'
 import AdminUsers from './app/AdminUsers'
@@ -33,6 +34,9 @@ import ErrorState from './components/ui/ErrorState'
 import LoadingState from './components/ui/LoadingState'
 import OfflineBanner from './components/ui/OfflineBanner'
 import UpdateBanner from './components/ui/UpdateBanner'
+import SyncStatus from './app/SyncStatus'
+import { createSyncManager } from './offline/SyncManager'
+import type { SyncManager } from './offline/SyncManager'
 import { onServiceWorkerUpdate } from './pwa/registerServiceWorker'
 import { initInstallPrompt, onInstallPromptChange, promptInstall } from './pwa/installPrompt'
 import { navigate, usePath } from './app/router'
@@ -113,6 +117,15 @@ function safeDecode(value: string): string {
   }
 }
 
+/** Clear all local catalogue data (called on logout/401/unauthenticated). */
+function clearLocalCatalogueData(): void {
+  void getCatalogueStore()
+    .then((store) => store.clearAll())
+    .catch(() => {
+      // Non-critical: if the store is unavailable, nothing to clear.
+    })
+}
+
 export default function App() {
   const [loading, setLoading] = useState(true)
   const [statusError, setStatusError] = useState<string | null>(null)
@@ -123,6 +136,9 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [installPromptAvailable, setInstallPromptAvailable] = useState(false)
   const [offline, setOffline] = useState(false)
+
+  // Create sync manager once per mount (stable reference)
+  const [syncManager] = useState<SyncManager>(() => createSyncManager())
 
   // Use the router hook to track current path for routing
   const path = usePath()
@@ -144,6 +160,18 @@ export default function App() {
     }
   }, [])
 
+  // Sync manager lifecycle: start when authenticated, stop on logout/unmount
+  useEffect(() => {
+    if (user?.id) {
+      syncManager.start(user.id)
+      return () => {
+        syncManager.stop()
+      }
+    } else {
+      syncManager.stop()
+    }
+  }, [user?.id, syncManager])
+
   // Listen for online/offline events and unauthorized event.
   const refreshAuthStatus = useCallback(async () => {
     try {
@@ -155,6 +183,7 @@ export default function App() {
         setStatusError(null)
       } else {
         clearCachedUser()
+        clearLocalCatalogueData()
         setUser(null)
         setOffline(false)
         setStatusError(null)
@@ -185,6 +214,7 @@ export default function App() {
     }
     const handleUnauthorized = () => {
       clearCachedUser()
+      clearLocalCatalogueData()
       setUser(null)
       setOffline(false)
       setStatusError(null)
@@ -213,6 +243,7 @@ export default function App() {
           setStatusError(null)
         } else {
           clearCachedUser()
+          clearLocalCatalogueData()
           setUser(null)
           setOffline(false)
           setStatusError(null)
@@ -246,6 +277,7 @@ export default function App() {
           setStatusError(null)
         } else {
           clearCachedUser()
+          clearLocalCatalogueData()
           setUser(null)
           setOffline(false)
           setStatusError(null)
@@ -312,6 +344,7 @@ export default function App() {
       console.error('Logout failed:', err)
     } finally {
       clearCachedUser()
+      clearLocalCatalogueData()
       setUser(null)
       setOffline(false)
       setTab('catalogue')
@@ -642,6 +675,7 @@ export default function App() {
         </div>
         <ThemeToggle theme={theme} onToggle={handleThemeToggle} />
       </header>
+      <SyncStatus manager={syncManager} />
       <main className="shell pt-4">
         <section aria-label={en.nav[activeTab]}>{tabContent[activeTab]}</section>
       </main>

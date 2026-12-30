@@ -486,6 +486,17 @@ export const en = {
       loadFailed: 'Failed to load your collection.',
     },
   },
+  sync: {
+    idle: 'Catalogue not synced yet',
+    syncing: 'Syncing catalogue…',
+    synced: 'Catalogue up to date',
+    offline: 'Offline — showing saved catalogue',
+    error: 'Could not sync the catalogue.',
+    lastSynced: 'Last synced: {date}',
+    syncNow: 'Sync now',
+    retry: 'Retry sync',
+    memoryOnly: 'Storage is unavailable; catalogue data will not persist after closing the app.',
+  },
   logout: 'Log out',
 } as const
 

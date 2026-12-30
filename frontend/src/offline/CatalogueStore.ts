@@ -1,0 +1,1676 @@
+/**
+ * Client catalogue store (E2-S2): the offline copy of the friend-group
+ * catalogue kept in IndexedDB, with a memory-only fallback when IndexedDB is
+ * unavailable.
+ *
+ * - `applySyncResponse` validates the response shape and applies a full reset
+ *   or delta atomically in one readwrite transaction; any failure leaves the
+ *   previous data and cursor untouched. Writes are serialized through an
+ *   internal queue, so `applySyncResponse` and `clearAll` run one after another
+ *   in call order.
+ * - When the stored meta belongs to a different user than the response's
+ *   `currentUser`, the apply behaves like a full reset INCLUDING the outbox:
+ *   the previous user's catalogue, personal state and pending mutations never
+ *   leak into the new session. A same-user full reset preserves the outbox.
+ * - Personal state (`collection`, `wishlist`) is always replaced with the
+ *   server's full personal state, because every sync response carries it.
+ * - Editions are stored denormalized with `brandName`, `flavourName` and a
+ *   `searchText` blob (brand + flavour + edition name + all places) so E5-S1
+ *   search works fully offline.
+ * - Pending outbox items (E2-S3) overlay local reads as synthetic records;
+ *   they are computed per read and never written into the stored stores.
+ *   `ATTACH_EAN` codes are overlaid onto editions' `eans` arrays, and pending
+ *   `CREATE_EDITION` parent names resolve through pending `CREATE_BRAND`/
+ *   `CREATE_FLAVOUR` overlays (chained offline creations).
+ * - `lookupEan` resolves merged edition targets to their canonical edition.
+ */
+
+import type { EanLookup } from '../api/catalog'
+import { normalizeName } from '../lib/normalizeName'
+import { CATALOGUE_DB_NAME, CATALOGUE_DB_VERSION, CATALOGUE_STORE_NAMES } from './schema'
+import type {
+  CatalogueMeta,
+  OutboxRecord,
+  Source,
+  StoredBrand,
+  StoredEan,
+  StoredEdition,
+  StoredFind,
+  StoredFlavour,
+  StoredUser,
+  StoredWishlistItem,
+  SyncCatalogResponse,
+} from './schema'
+
+// ---------------------------------------------------------------------------
+// Options and public types
+// ---------------------------------------------------------------------------
+
+export type CatalogueStoreOptions = {
+  /** Database name; defaults to {@link CATALOGUE_DB_NAME}. */
+  name?: string
+  /** Schema version; defaults to {@link CATALOGUE_DB_VERSION}. */
+  version?: number
+  /**
+   * IDBFactory to use. Pass `null` to force the memory-only fallback, or a
+   * factory whose `open` fails to exercise the fallback path.
+   */
+  indexedDBFactory?: IDBFactory | null
+}
+
+/** Default meta record returned when no sync has run yet. */
+function defaultMeta(): CatalogueMeta {
+  return {
+    key: 'sync',
+    cursor: null,
+    serverTime: null,
+    lastSyncedAt: null,
+    userId: null,
+    schemaVersion: CATALOGUE_DB_VERSION,
+  }
+}
+
+/** Maximum merge-chain hops followed by `resolveCanonicalEditionId`. */
+const MAX_MERGE_HOPS = 50
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Sort comparator: name (locale-aware), then id for deterministic order. */
+function byNameThenId<T extends { name: string; id?: string }>(a: T, b: T): number {
+  const nameCompare = a.name.localeCompare(b.name)
+  if (nameCompare !== 0) return nameCompare
+  return (a.id ?? '').localeCompare(b.id ?? '')
+}
+
+/** Promisify an IDBRequest. */
+function requestResult<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'))
+  })
+}
+
+/** Resolve when a transaction completes successfully; reject on abort/error. */
+function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+  })
+}
+
+/** Read every record of an object store. */
+async function getAll<T>(tx: IDBTransaction, storeName: string): Promise<T[]> {
+  const store = tx.objectStore(storeName)
+  return requestResult<T[]>(store.getAll() as IDBRequest<T[]>)
+}
+
+/** Read one record by key; undefined when missing. */
+async function getOne<T>(
+  tx: IDBTransaction,
+  storeName: string,
+  key: IDBValidKey,
+): Promise<T | undefined> {
+  const store = tx.objectStore(storeName)
+  return requestResult<T | undefined>(store.get(key) as IDBRequest<T | undefined>)
+}
+
+/** Build the searchable text blob for an edition (used on write and overlay). */
+function buildSearchText(
+  brandName: string,
+  flavourName: string,
+  editionName: string,
+  places: Array<{ placeText: string | null; placeCountry: string | null }>,
+): string {
+  const parts = [brandName, flavourName, editionName]
+  for (const place of places) {
+    if (place.placeText) parts.push(place.placeText)
+    if (place.placeCountry) parts.push(place.placeCountry)
+  }
+  return normalizeName(parts.join(' '))
+}
+
+// ---------------------------------------------------------------------------
+// Response validation
+// ---------------------------------------------------------------------------
+
+/** Valid values for the `source` field of catalogue rows. */
+const VALID_SOURCES: readonly string[] = ['OURS', 'OPEN_FOOD_FACTS']
+
+function isSource(value: unknown): value is Source {
+  return typeof value === 'string' && VALID_SOURCES.includes(value)
+}
+
+/** Validate a nullable-string field (`deletedAt`, `photoId`, place text, ...). */
+function isStringOrNull(value: unknown): boolean {
+  return value === null || typeof value === 'string'
+}
+
+/**
+ * Validate the shape of a sync response. Throws `Error('Invalid sync response')`
+ * when any required field is missing or has the wrong type, so callers can roll
+ * back before touching stored data. Every nested field that is written into a
+ * store is checked here; nothing downstream casts unvalidated values.
+ */
+function validateSyncResponse(response: unknown): asserts response is SyncCatalogResponse {
+  if (!isPlainObject(response)) {
+    throw new Error('Invalid sync response')
+  }
+
+  // Top-level scalars.
+  if (
+    typeof response.cursor !== 'number' ||
+    !Number.isFinite(response.cursor) ||
+    response.cursor < 0
+  ) {
+    throw new Error('Invalid sync response')
+  }
+  if (typeof response.serverTime !== 'string') {
+    throw new Error('Invalid sync response')
+  }
+  if (typeof response.fullReset !== 'boolean') {
+    throw new Error('Invalid sync response')
+  }
+  if (typeof response.hasMore !== 'boolean') {
+    throw new Error('Invalid sync response')
+  }
+
+  // currentUser.
+  if (!isPlainObject(response.currentUser)) {
+    throw new Error('Invalid sync response')
+  }
+  if (
+    typeof response.currentUser.id !== 'string' ||
+    typeof response.currentUser.role !== 'string'
+  ) {
+    throw new Error('Invalid sync response')
+  }
+
+  // Arrays.
+  const arrayFields = [
+    'users',
+    'brands',
+    'flavours',
+    'editions',
+    'eans',
+    'myFinds',
+    'wishlist',
+  ] as const
+  for (const field of arrayFields) {
+    if (!Array.isArray(response[field])) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // users: id/displayName/role strings, active/formerMember booleans.
+  for (const user of response.users as unknown[]) {
+    if (
+      !isPlainObject(user) ||
+      typeof user.id !== 'string' ||
+      typeof user.displayName !== 'string' ||
+      typeof user.role !== 'string' ||
+      typeof user.active !== 'boolean' ||
+      typeof user.formerMember !== 'boolean'
+    ) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // brands: id/name/normalizedName strings, source valid, deleted boolean,
+  // deletedAt string|null.
+  for (const brand of response.brands as unknown[]) {
+    if (
+      !isPlainObject(brand) ||
+      typeof brand.id !== 'string' ||
+      typeof brand.name !== 'string' ||
+      typeof brand.normalizedName !== 'string' ||
+      !isSource(brand.source) ||
+      typeof brand.deleted !== 'boolean' ||
+      !isStringOrNull(brand.deletedAt)
+    ) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // flavours: like brands plus a string brandId.
+  for (const flavour of response.flavours as unknown[]) {
+    if (
+      !isPlainObject(flavour) ||
+      typeof flavour.id !== 'string' ||
+      typeof flavour.brandId !== 'string' ||
+      typeof flavour.name !== 'string' ||
+      typeof flavour.normalizedName !== 'string' ||
+      !isSource(flavour.source) ||
+      typeof flavour.deleted !== 'boolean' ||
+      !isStringOrNull(flavour.deletedAt)
+    ) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // editions: id/flavourId/name/normalizedName strings, source valid, mergedIntoId
+  // string|null, deleted boolean, deletedAt string|null, canonicalId string,
+  // eans array of strings, ownerCount number, places array of objects.
+  for (const edition of response.editions as unknown[]) {
+    if (
+      !isPlainObject(edition) ||
+      typeof edition.id !== 'string' ||
+      typeof edition.flavourId !== 'string' ||
+      typeof edition.name !== 'string' ||
+      typeof edition.normalizedName !== 'string' ||
+      !isSource(edition.source) ||
+      !isStringOrNull(edition.mergedIntoId) ||
+      typeof edition.deleted !== 'boolean' ||
+      !isStringOrNull(edition.deletedAt) ||
+      typeof edition.canonicalId !== 'string' ||
+      !Array.isArray(edition.eans) ||
+      !(edition.eans as unknown[]).every((code) => typeof code === 'string') ||
+      typeof edition.ownerCount !== 'number' ||
+      !Array.isArray(edition.places) ||
+      !(edition.places as unknown[]).every((place) => isPlainObject(place))
+    ) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // eans: code string, source valid, flavourId/editionId string|null.
+  for (const ean of response.eans as unknown[]) {
+    if (
+      !isPlainObject(ean) ||
+      typeof ean.code !== 'string' ||
+      !isSource(ean.source) ||
+      !isStringOrNull(ean.flavourId) ||
+      !isStringOrNull(ean.editionId)
+    ) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // myFinds: id/editionId/effectiveFoundAt/receivedAt/createdAt strings,
+  // photoId/placeText/placeCountry string|null, discoveryBonus number,
+  // isDiscoverer boolean.
+  for (const find of response.myFinds as unknown[]) {
+    if (
+      !isPlainObject(find) ||
+      typeof find.id !== 'string' ||
+      typeof find.editionId !== 'string' ||
+      !isStringOrNull(find.photoId) ||
+      !isStringOrNull(find.clientFoundAt) ||
+      typeof find.effectiveFoundAt !== 'string' ||
+      typeof find.receivedAt !== 'string' ||
+      !isStringOrNull(find.placeText) ||
+      !isStringOrNull(find.placeCountry) ||
+      typeof find.discoveryBonus !== 'number' ||
+      typeof find.isDiscoverer !== 'boolean' ||
+      typeof find.createdAt !== 'string'
+    ) {
+      throw new Error('Invalid sync response')
+    }
+  }
+
+  // wishlist: every item must be an object with a string editionId (the store's
+  // inline keyPath); invalid items are rejected rather than silently dropped.
+  for (const item of response.wishlist as unknown[]) {
+    if (!isPlainObject(item) || typeof item.editionId !== 'string') {
+      throw new Error('Invalid sync response')
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pending outbox overlay builders
+// ---------------------------------------------------------------------------
+
+/** Resolve a payload `source` field; invalid/missing values default to OURS. */
+function payloadSource(payload: Record<string, unknown>): Source {
+  return isSource(payload.source) ? payload.source : 'OURS'
+}
+
+function syntheticBrand(record: OutboxRecord): StoredBrand | null {
+  const payload = record.payload ?? {}
+  const name = typeof payload.name === 'string' ? payload.name : (record.name ?? '')
+  const id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
+  return {
+    id,
+    name,
+    normalizedName:
+      typeof payload.normalizedName === 'string' ? payload.normalizedName : normalizeName(name),
+    source: payloadSource(payload),
+    createdBy: '',
+    createdAt: record.createdAt ?? '',
+    updatedAt: record.createdAt ?? '',
+    deleted: false,
+    deletedAt: null,
+    pending: true,
+  }
+}
+
+function syntheticFlavour(record: OutboxRecord): StoredFlavour | null {
+  const payload = record.payload ?? {}
+  const name = typeof payload.name === 'string' ? payload.name : (record.name ?? '')
+  const id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
+  const brandId = typeof payload.brandId === 'string' ? payload.brandId : ''
+  return {
+    id,
+    brandId,
+    name,
+    normalizedName:
+      typeof payload.normalizedName === 'string' ? payload.normalizedName : normalizeName(name),
+    source: payloadSource(payload),
+    createdBy: '',
+    createdAt: record.createdAt ?? '',
+    updatedAt: record.createdAt ?? '',
+    deleted: false,
+    deletedAt: null,
+    pending: true,
+  }
+}
+
+function syntheticEdition(
+  record: OutboxRecord,
+  brandName: string,
+  flavourName: string,
+): StoredEdition | null {
+  const payload = record.payload ?? {}
+  const name = typeof payload.name === 'string' ? payload.name : (record.name ?? '')
+  const id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
+  const flavourId = typeof payload.flavourId === 'string' ? payload.flavourId : ''
+  return {
+    id,
+    flavourId,
+    name,
+    normalizedName:
+      typeof payload.normalizedName === 'string' ? payload.normalizedName : normalizeName(name),
+    source: payloadSource(payload),
+    createdBy: '',
+    createdAt: record.createdAt ?? '',
+    updatedAt: record.createdAt ?? '',
+    mergedIntoId: null,
+    deleted: false,
+    deletedAt: null,
+    canonicalId: id,
+    eans: [],
+    ownerCount: 0,
+    discovererId: null,
+    discovererName: null,
+    titlePhotoId: null,
+    places: [],
+    brandName,
+    flavourName,
+    searchText: buildSearchText(brandName, flavourName, name, []),
+    pending: true,
+  }
+}
+
+function syntheticEan(record: OutboxRecord): StoredEan | null {
+  const payload = record.payload ?? {}
+  const code = typeof payload.code === 'string' ? payload.code : ''
+  if (code.length === 0) return null
+  return {
+    code,
+    flavourId: typeof payload.flavourId === 'string' ? payload.flavourId : null,
+    editionId: typeof payload.editionId === 'string' ? payload.editionId : null,
+    source: payloadSource(payload),
+    createdBy: '',
+    createdAt: record.createdAt ?? '',
+    pending: true,
+  }
+}
+
+function syntheticFind(record: OutboxRecord): StoredFind | null {
+  const payload = record.payload ?? {}
+  const editionId = typeof payload.editionId === 'string' ? payload.editionId : ''
+  if (editionId.length === 0) return null
+  const id = typeof payload.localId === 'string' ? payload.localId : record.clientMutationId
+  const fallbackTime = record.scanTime ?? record.createdAt ?? ''
+  const clientFoundAt =
+    typeof payload.clientFoundAt === 'string' ? payload.clientFoundAt : fallbackTime
+  return {
+    id,
+    editionId,
+    photoId: typeof payload.photoId === 'string' ? payload.photoId : null,
+    clientFoundAt,
+    effectiveFoundAt: clientFoundAt,
+    receivedAt: fallbackTime,
+    placeText: typeof payload.placeText === 'string' ? payload.placeText : null,
+    placeCountry: typeof payload.placeCountry === 'string' ? payload.placeCountry : null,
+    discoveryBonus: 0,
+    isDiscoverer: false,
+    createdAt: record.createdAt ?? '',
+    pending: true,
+  }
+}
+
+/** True when an outbox record should still overlay local reads. */
+function isPendingRecord(record: OutboxRecord): boolean {
+  return record.status === 'pending' || record.status === 'sending' || record.status === 'failed'
+}
+
+// ---------------------------------------------------------------------------
+// CatalogueStore
+// ---------------------------------------------------------------------------
+
+/**
+ * The catalogue store. All read methods merge stored records with pending
+ * outbox overlays; all write methods go through `applySyncResponse` or the
+ * outbox helpers. When IndexedDB is unavailable the store falls back to an
+ * in-memory implementation with identical semantics (`memoryOnly === true`).
+ */
+export class CatalogueStore {
+  readonly memoryOnly: boolean
+
+  private db: IDBDatabase | null = null
+  private closed = false
+
+  // Memory-only state (used when IndexedDB is unavailable).
+  private memBrands = new Map<string, StoredBrand>()
+  private memFlavours = new Map<string, StoredFlavour>()
+  private memEditions = new Map<string, StoredEdition>()
+  private memEans = new Map<string, StoredEan>()
+  private memUsers = new Map<string, StoredUser>()
+  private memCollection = new Map<string, StoredFind>()
+  private memWishlist = new Map<string, StoredWishlistItem>()
+  private memMeta: CatalogueMeta = defaultMeta()
+  private memOutbox = new Map<string, OutboxRecord>()
+
+  /**
+   * Serializes write operations (`applySyncResponse`, `clearAll`) so they run
+   * one after another in call order; a logout `clearAll` queued behind an
+   * in-flight apply therefore wins. Rejections reach the caller but never break
+   * the queue.
+   */
+  private writeQueue: Promise<void> = Promise.resolve()
+
+  constructor(memoryOnly: boolean) {
+    this.memoryOnly = memoryOnly
+  }
+
+  /** Attach an open IDBDatabase (called internally by `openCatalogueStore`). */
+  setDb(db: IDBDatabase): void {
+    this.db = db
+  }
+
+  // -------------------------------------------------------------------------
+  // Lifecycle
+  // -------------------------------------------------------------------------
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    if (this.db) {
+      this.db.close()
+      this.db = null
+    }
+  }
+
+  private requireDb(): IDBDatabase {
+    if (!this.db) throw new Error('CatalogueStore is closed')
+    return this.db
+  }
+
+  /**
+   * Run a write operation through the serialized write queue. The caller sees
+   * the operation's result or rejection; the queue itself always stays alive so
+   * later writes still execute in call order.
+   */
+  private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(operation, operation)
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  /** Clear every memory map and reset meta (memory-only `clearAll`). */
+  private clearMemory(): void {
+    this.memBrands = new Map()
+    this.memFlavours = new Map()
+    this.memEditions = new Map()
+    this.memEans = new Map()
+    this.memUsers = new Map()
+    this.memCollection = new Map()
+    this.memWishlist = new Map()
+    this.memOutbox = new Map()
+    this.memMeta = defaultMeta()
+  }
+
+  // -------------------------------------------------------------------------
+  // Meta
+  // -------------------------------------------------------------------------
+
+  async getMeta(): Promise<CatalogueMeta> {
+    if (this.memoryOnly) return { ...this.memMeta }
+
+    const db = this.requireDb()
+    const tx = db.transaction('meta', 'readonly')
+    const meta = await getOne<CatalogueMeta>(tx, 'meta', 'sync')
+    await txDone(tx)
+    return meta ?? defaultMeta()
+  }
+
+  // -------------------------------------------------------------------------
+  // Apply sync response
+  // -------------------------------------------------------------------------
+
+  /**
+   * Validate and apply a sync response atomically. On any validation or write
+   * error the previous data and cursor are left unchanged. Applies run through
+   * the serialized write queue, so they execute one after another in call
+   * order (a `clearAll` queued afterwards wins). When the stored meta belongs
+   * to a different user than `response.currentUser`, this apply behaves like a
+   * full reset INCLUDING the outbox: the previous user's catalogue, personal
+   * state and pending mutations must not leak into the new session.
+   */
+  async applySyncResponse(response: SyncCatalogResponse): Promise<CatalogueMeta> {
+    validateSyncResponse(response)
+    return this.enqueueWrite(() => this.doApplySyncResponse(response))
+  }
+
+  private async doApplySyncResponse(response: SyncCatalogResponse): Promise<CatalogueMeta> {
+    if (this.memoryOnly) {
+      return this.applyMemory(response)
+    }
+
+    const db = this.requireDb()
+
+    // Pre-read existing brands/flavours/meta so delta editions can resolve
+    // parent names and a user switch can be detected. This read happens outside
+    // the write transaction; all writes happen in one tx below.
+    const preReadTx = db.transaction(['brands', 'flavours', 'meta'], 'readonly')
+    const [existingBrands, existingFlavours, existingMeta] = await Promise.all([
+      getAll<StoredBrand>(preReadTx, 'brands'),
+      getAll<StoredFlavour>(preReadTx, 'flavours'),
+      getOne<CatalogueMeta>(preReadTx, 'meta', 'sync'),
+    ])
+    await txDone(preReadTx)
+
+    // A different user's data (including pending outbox mutations) must not
+    // leak: force full-reset semantics even when the server sends a delta.
+    const userSwitch =
+      existingMeta !== undefined && existingMeta.userId !== null
+        ? existingMeta.userId !== response.currentUser.id
+        : false
+    const fullReset = response.fullReset || userSwitch
+
+    // Single readwrite transaction: all clears/puts/meta in one atomic unit. On
+    // a user switch the outbox is cleared too; on a same-user full reset it is
+    // preserved (pending mutations survive re-sync).
+    const writeStores: string[] = [
+      'brands',
+      'flavours',
+      'editions',
+      'eans',
+      'users',
+      'collection',
+      'wishlist',
+      'meta',
+    ]
+    if (userSwitch) writeStores.push('outbox')
+    const tx = db.transaction(writeStores, 'readwrite')
+
+    try {
+      if (fullReset) {
+        for (const name of [
+          'brands',
+          'flavours',
+          'editions',
+          'eans',
+          'users',
+          'collection',
+          'wishlist',
+        ]) {
+          tx.objectStore(name).clear()
+        }
+      }
+      if (userSwitch) {
+        tx.objectStore('outbox').clear()
+      }
+
+      // Merge existing + incoming brands/flavours so delta editions resolve
+      // names. On a full reset the cleared stores start empty, so pre-existing
+      // rows are not re-introduced through name resolution.
+      const brandMap = new Map<string, StoredBrand>()
+      if (!fullReset) {
+        for (const b of existingBrands) brandMap.set(b.id, b)
+      }
+      for (const b of response.brands) brandMap.set(b.id, b)
+
+      const flavourMap = new Map<string, StoredFlavour>()
+      if (!fullReset) {
+        for (const f of existingFlavours) flavourMap.set(f.id, f)
+      }
+      for (const f of response.flavours) flavourMap.set(f.id, f)
+
+      // Upsert brands.
+      const brandStore = tx.objectStore('brands')
+      for (const brand of response.brands) {
+        brandStore.put(brand as StoredBrand)
+      }
+
+      // Upsert flavours.
+      const flavourStore = tx.objectStore('flavours')
+      for (const flavour of response.flavours) {
+        flavourStore.put(flavour as StoredFlavour)
+      }
+
+      // Put editions with denormalized names and searchText.
+      const editionStore = tx.objectStore('editions')
+      for (const edition of response.editions) {
+        const flavour = flavourMap.get(edition.flavourId)
+        const brand = flavour ? brandMap.get(flavour.brandId) : undefined
+        const brandName = brand?.name ?? ''
+        const flavourName = flavour?.name ?? ''
+        const stored: StoredEdition = {
+          ...edition,
+          brandName,
+          flavourName,
+          searchText: buildSearchText(brandName, flavourName, edition.name, edition.places),
+        }
+        editionStore.put(stored)
+      }
+
+      // Upsert eans.
+      const eanStore = tx.objectStore('eans')
+      for (const ean of response.eans) {
+        eanStore.put(ean as StoredEan)
+      }
+
+      // Upsert users.
+      const userStore = tx.objectStore('users')
+      for (const user of response.users) {
+        userStore.put(user as StoredUser)
+      }
+
+      // Always replace collection with the server's full personal state.
+      const collectionStore = tx.objectStore('collection')
+      collectionStore.clear()
+      for (const find of response.myFinds) {
+        collectionStore.put(find as StoredFind)
+      }
+
+      // Always replace wishlist. The store uses inline keyPath `editionId`, so
+      // items are written without an explicit key (validated above).
+      const wishlistStore = tx.objectStore('wishlist')
+      wishlistStore.clear()
+      for (const item of response.wishlist as StoredWishlistItem[]) {
+        wishlistStore.put(item)
+      }
+
+      // Write meta.
+      const metaRecord: CatalogueMeta = {
+        key: 'sync',
+        cursor: response.cursor,
+        serverTime: response.serverTime,
+        lastSyncedAt: response.serverTime,
+        userId: response.currentUser.id,
+        schemaVersion: CATALOGUE_DB_VERSION,
+      }
+      tx.objectStore('meta').put(metaRecord)
+
+      await txDone(tx)
+      return metaRecord
+    } catch (err) {
+      // Abort so no partial writes land; previous data + cursor stay unchanged.
+      try {
+        tx.abort()
+      } catch {
+        // Transaction may already be done/aborted.
+      }
+      throw err
+    }
+  }
+
+  /** Memory-only apply: same semantics as the IDB path (snapshot/delta, atomic). */
+  private applyMemory(response: SyncCatalogResponse): CatalogueMeta {
+    // Build the complete new state first; only commit to the live maps when all
+    // steps succeed, so a mid-apply failure leaves the previous state intact.
+    const userSwitch =
+      this.memMeta.userId !== null && this.memMeta.userId !== response.currentUser.id
+    const fullReset = response.fullReset || userSwitch
+
+    const nextBrands = fullReset ? new Map<string, StoredBrand>() : new Map(this.memBrands)
+    const nextFlavours = fullReset ? new Map<string, StoredFlavour>() : new Map(this.memFlavours)
+    const nextEditions = fullReset ? new Map<string, StoredEdition>() : new Map(this.memEditions)
+    const nextEans = fullReset ? new Map<string, StoredEan>() : new Map(this.memEans)
+    const nextUsers = fullReset ? new Map<string, StoredUser>() : new Map(this.memUsers)
+
+    for (const brand of response.brands) nextBrands.set(brand.id, { ...brand })
+    for (const flavour of response.flavours) nextFlavours.set(flavour.id, { ...flavour })
+    for (const ean of response.eans) nextEans.set(ean.code, { ...ean })
+    for (const user of response.users) nextUsers.set(user.id, { ...user })
+
+    // Build a merged brand/flavour map for name resolution. On a full reset the
+    // cleared maps start empty; delta merges existing + incoming as before.
+    const brandMap = new Map<string, StoredBrand>()
+    for (const b of nextBrands.values()) brandMap.set(b.id, b)
+    const flavourMap = new Map<string, StoredFlavour>()
+    for (const f of nextFlavours.values()) flavourMap.set(f.id, f)
+
+    for (const edition of response.editions) {
+      const flavour = flavourMap.get(edition.flavourId)
+      const brand = flavour ? brandMap.get(flavour.brandId) : undefined
+      const brandName = brand?.name ?? ''
+      const flavourName = flavour?.name ?? ''
+      nextEditions.set(edition.id, {
+        ...edition,
+        brandName,
+        flavourName,
+        searchText: buildSearchText(brandName, flavourName, edition.name, edition.places),
+      })
+    }
+
+    // Always replace collection and wishlist with the server's full personal
+    // state (the wishlist store's inline keyPath is `editionId`).
+    const nextCollection = new Map<string, StoredFind>()
+    for (const find of response.myFinds) nextCollection.set(find.editionId, { ...find })
+    const nextWishlist = new Map<string, StoredWishlistItem>()
+    for (const item of response.wishlist as StoredWishlistItem[]) {
+      nextWishlist.set(item.editionId, { ...item })
+    }
+
+    // A user switch clears the previous user's pending mutations; a same-user
+    // full reset preserves them.
+    const nextOutbox = userSwitch ? new Map<string, OutboxRecord>() : new Map(this.memOutbox)
+
+    const meta: CatalogueMeta = {
+      key: 'sync',
+      cursor: response.cursor,
+      serverTime: response.serverTime,
+      lastSyncedAt: response.serverTime,
+      userId: response.currentUser.id,
+      schemaVersion: CATALOGUE_DB_VERSION,
+    }
+
+    // Commit atomically.
+    this.memBrands = nextBrands
+    this.memFlavours = nextFlavours
+    this.memEditions = nextEditions
+    this.memEans = nextEans
+    this.memUsers = nextUsers
+    this.memCollection = nextCollection
+    this.memWishlist = nextWishlist
+    this.memOutbox = nextOutbox
+    this.memMeta = meta
+    return { ...meta }
+  }
+
+  // -------------------------------------------------------------------------
+  // Clear all (logout / 401)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Atomically clear every store (catalogue, personal state, meta and outbox).
+   * Used on logout or a 401 so no data of the previous session survives. Runs
+   * through the serialized write queue like `applySyncResponse`.
+   */
+  async clearAll(): Promise<void> {
+    return this.enqueueWrite(() => this.doClearAll())
+  }
+
+  private async doClearAll(): Promise<void> {
+    if (this.memoryOnly) {
+      this.clearMemory()
+      return
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction([...CATALOGUE_STORE_NAMES], 'readwrite')
+    try {
+      for (const name of CATALOGUE_STORE_NAMES) {
+        tx.objectStore(name).clear()
+      }
+      await txDone(tx)
+    } catch (err) {
+      try {
+        tx.abort()
+      } catch {
+        // Transaction may already be done/aborted.
+      }
+      throw err
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Brands
+  // -------------------------------------------------------------------------
+
+  async getBrand(id: string): Promise<StoredBrand | null> {
+    if (this.memoryOnly) {
+      const stored = this.memBrands.get(id) ?? null
+      if (stored) return { ...stored }
+      // Check pending overlay.
+      for (const record of this.memOutbox.values()) {
+        if (!isPendingRecord(record) || record.type !== 'CREATE_BRAND') continue
+        const synthetic = syntheticBrand(record)
+        if (synthetic && synthetic.id === id) return synthetic
+      }
+      return null
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['brands', 'outbox'], 'readonly')
+    const [stored, outboxRecords] = await Promise.all([
+      getOne<StoredBrand>(tx, 'brands', id),
+      getAll<OutboxRecord>(tx, 'outbox'),
+    ])
+    await txDone(tx)
+
+    if (stored) return { ...stored }
+
+    // Pending overlay.
+    for (const record of outboxRecords) {
+      if (!isPendingRecord(record) || record.type !== 'CREATE_BRAND') continue
+      const synthetic = syntheticBrand(record)
+      if (synthetic && synthetic.id === id) return synthetic
+    }
+    return null
+  }
+
+  async listBrands(): Promise<StoredBrand[]> {
+    if (this.memoryOnly) {
+      const stored = [...this.memBrands.values()].filter((b) => !b.deleted).map((b) => ({ ...b }))
+      const pending: StoredBrand[] = []
+      for (const record of this.memOutbox.values()) {
+        if (!isPendingRecord(record) || record.type !== 'CREATE_BRAND') continue
+        const synthetic = syntheticBrand(record)
+        if (synthetic) pending.push(synthetic)
+      }
+      return [...stored, ...pending].sort(byNameThenId)
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['brands', 'outbox'], 'readonly')
+    const [allBrands, outboxRecords] = await Promise.all([
+      getAll<StoredBrand>(tx, 'brands'),
+      getAll<OutboxRecord>(tx, 'outbox'),
+    ])
+    await txDone(tx)
+
+    const stored = allBrands.filter((b) => !b.deleted).map((b) => ({ ...b }))
+    const pending: StoredBrand[] = []
+    for (const record of outboxRecords) {
+      if (!isPendingRecord(record) || record.type !== 'CREATE_BRAND') continue
+      const synthetic = syntheticBrand(record)
+      if (synthetic) pending.push(synthetic)
+    }
+    return [...stored, ...pending].sort(byNameThenId)
+  }
+
+  // -------------------------------------------------------------------------
+  // Flavours
+  // -------------------------------------------------------------------------
+
+  async getFlavour(id: string): Promise<StoredFlavour | null> {
+    if (this.memoryOnly) {
+      const stored = this.memFlavours.get(id) ?? null
+      if (stored) return { ...stored }
+      for (const record of this.memOutbox.values()) {
+        if (!isPendingRecord(record) || record.type !== 'CREATE_FLAVOUR') continue
+        const synthetic = syntheticFlavour(record)
+        if (synthetic && synthetic.id === id) return synthetic
+      }
+      return null
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['flavours', 'outbox'], 'readonly')
+    const [stored, outboxRecords] = await Promise.all([
+      getOne<StoredFlavour>(tx, 'flavours', id),
+      getAll<OutboxRecord>(tx, 'outbox'),
+    ])
+    await txDone(tx)
+
+    if (stored) return { ...stored }
+
+    for (const record of outboxRecords) {
+      if (!isPendingRecord(record) || record.type !== 'CREATE_FLAVOUR') continue
+      const synthetic = syntheticFlavour(record)
+      if (synthetic && synthetic.id === id) return synthetic
+    }
+    return null
+  }
+
+  async listFlavours(brandId?: string): Promise<StoredFlavour[]> {
+    if (this.memoryOnly) {
+      let stored = [...this.memFlavours.values()].filter((f) => !f.deleted).map((f) => ({ ...f }))
+      if (brandId !== undefined) stored = stored.filter((f) => f.brandId === brandId)
+      const pending: StoredFlavour[] = []
+      for (const record of this.memOutbox.values()) {
+        if (!isPendingRecord(record) || record.type !== 'CREATE_FLAVOUR') continue
+        const synthetic = syntheticFlavour(record)
+        if (!synthetic) continue
+        if (brandId !== undefined && synthetic.brandId !== brandId) continue
+        pending.push(synthetic)
+      }
+      return [...stored, ...pending].sort(byNameThenId)
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['flavours', 'outbox'], 'readonly')
+    const [allFlavours, outboxRecords] = await Promise.all([
+      getAll<StoredFlavour>(tx, 'flavours'),
+      getAll<OutboxRecord>(tx, 'outbox'),
+    ])
+    await txDone(tx)
+
+    let stored = allFlavours.filter((f) => !f.deleted).map((f) => ({ ...f }))
+    if (brandId !== undefined) stored = stored.filter((f) => f.brandId === brandId)
+
+    const pending: StoredFlavour[] = []
+    for (const record of outboxRecords) {
+      if (!isPendingRecord(record) || record.type !== 'CREATE_FLAVOUR') continue
+      const synthetic = syntheticFlavour(record)
+      if (!synthetic) continue
+      if (brandId !== undefined && synthetic.brandId !== brandId) continue
+      pending.push(synthetic)
+    }
+    return [...stored, ...pending].sort(byNameThenId)
+  }
+
+  // -------------------------------------------------------------------------
+  // Editions
+  // -------------------------------------------------------------------------
+
+  async getEdition(id: string): Promise<StoredEdition | null> {
+    if (this.memoryOnly) {
+      const pendingRecords = [...this.memOutbox.values()].filter(isPendingRecord)
+      const stored = this.memEditions.get(id) ?? null
+      if (stored) return this.withPendingEans({ ...stored }, id, pendingRecords)
+      for (const record of pendingRecords) {
+        if (record.type !== 'CREATE_EDITION') continue
+        const synthetic = this.buildPendingEdition(record)
+        if (synthetic && synthetic.id === id)
+          return this.withPendingEans(synthetic, id, pendingRecords)
+      }
+      return null
+    }
+
+    const db = this.requireDb()
+    // Read everything needed for stored editions and pending overlays in ONE
+    // readonly transaction; no request is issued after `txDone`.
+    const tx = db.transaction(['editions', 'outbox', 'flavours', 'brands'], 'readonly')
+    const [stored, outboxRecords, allFlavours, allBrands] = await Promise.all([
+      getOne<StoredEdition>(tx, 'editions', id),
+      getAll<OutboxRecord>(tx, 'outbox'),
+      getAll<StoredFlavour>(tx, 'flavours'),
+      getAll<StoredBrand>(tx, 'brands'),
+    ])
+    await txDone(tx)
+
+    const pendingRecords = outboxRecords.filter(isPendingRecord)
+
+    if (stored) {
+      return this.withPendingEans({ ...stored }, id, pendingRecords)
+    }
+
+    // Pending overlay: resolve parent names from the records read above,
+    // including pending CREATE_BRAND/CREATE_FLAVOUR overlays (chained offline
+    // creations). No awaits inside the loop; the transaction is already done.
+    const flavourIndex = new Map<string, StoredFlavour>()
+    for (const f of allFlavours) flavourIndex.set(f.id, f)
+    const brandIndex = new Map<string, StoredBrand>()
+    for (const b of allBrands) brandIndex.set(b.id, b)
+
+    for (const record of pendingRecords) {
+      if (record.type !== 'CREATE_EDITION') continue
+      const synthetic = this.buildPendingEditionFromRecords(
+        record,
+        flavourIndex,
+        brandIndex,
+        pendingRecords,
+      )
+      if (synthetic && synthetic.id === id)
+        return this.withPendingEans(synthetic, id, pendingRecords)
+    }
+    return null
+  }
+
+  async listEditions(flavourId?: string): Promise<StoredEdition[]> {
+    if (this.memoryOnly) {
+      const pendingRecords = [...this.memOutbox.values()].filter(isPendingRecord)
+      let stored = [...this.memEditions.values()]
+        .filter((e) => !e.deleted && e.mergedIntoId === null)
+        .map((e) => this.withPendingEans({ ...e }, e.id, pendingRecords))
+      if (flavourId !== undefined) stored = stored.filter((e) => e.flavourId === flavourId)
+      const pending: StoredEdition[] = []
+      for (const record of pendingRecords) {
+        if (record.type !== 'CREATE_EDITION') continue
+        const synthetic = this.buildPendingEdition(record)
+        if (!synthetic) continue
+        if (flavourId !== undefined && synthetic.flavourId !== flavourId) continue
+        pending.push(this.withPendingEans(synthetic, synthetic.id, pendingRecords))
+      }
+      return [...stored, ...pending].sort(byNameThenId)
+    }
+
+    const db = this.requireDb()
+    // Read everything needed for stored editions and pending overlays in ONE
+    // readonly transaction; no request is issued after `txDone`.
+    const tx = db.transaction(['editions', 'outbox', 'flavours', 'brands'], 'readonly')
+    const [allEditions, outboxRecords, allFlavours, allBrands] = await Promise.all([
+      getAll<StoredEdition>(tx, 'editions'),
+      getAll<OutboxRecord>(tx, 'outbox'),
+      getAll<StoredFlavour>(tx, 'flavours'),
+      getAll<StoredBrand>(tx, 'brands'),
+    ])
+    await txDone(tx)
+
+    const pendingRecords = outboxRecords.filter(isPendingRecord)
+
+    let stored = allEditions
+      .filter((e) => !e.deleted && e.mergedIntoId === null)
+      .map((e) => this.withPendingEans({ ...e }, e.id, pendingRecords))
+    if (flavourId !== undefined) stored = stored.filter((e) => e.flavourId === flavourId)
+
+    const flavourIndex = new Map<string, StoredFlavour>()
+    for (const f of allFlavours) flavourIndex.set(f.id, f)
+    const brandIndex = new Map<string, StoredBrand>()
+    for (const b of allBrands) brandIndex.set(b.id, b)
+
+    const pending: StoredEdition[] = []
+    for (const record of pendingRecords) {
+      if (record.type !== 'CREATE_EDITION') continue
+      const synthetic = this.buildPendingEditionFromRecords(
+        record,
+        flavourIndex,
+        brandIndex,
+        pendingRecords,
+      )
+      if (!synthetic) continue
+      if (flavourId !== undefined && synthetic.flavourId !== flavourId) continue
+      pending.push(this.withPendingEans(synthetic, synthetic.id, pendingRecords))
+    }
+    return [...stored, ...pending].sort(byNameThenId)
+  }
+
+  /**
+   * Overlay pending `ATTACH_EAN` codes onto an edition's `eans` array so the
+   * edition shows codes attached offline but not yet synced. The input edition
+   * must already be a copy; its `eans` array is replaced, never mutated in
+   * place. `pendingRecords` are the already-filtered pending outbox records
+   * from the same read that produced the edition.
+   */
+  private withPendingEans(
+    edition: StoredEdition,
+    editionId: string,
+    pendingRecords: OutboxRecord[],
+  ): StoredEdition {
+    const extra: string[] = []
+    for (const record of pendingRecords) {
+      if (record.type !== 'ATTACH_EAN') continue
+      const synthetic = syntheticEan(record)
+      if (!synthetic || synthetic.editionId !== editionId) continue
+      if (!edition.eans.includes(synthetic.code) && !extra.includes(synthetic.code)) {
+        extra.push(synthetic.code)
+      }
+    }
+    if (extra.length === 0) return edition
+    return { ...edition, eans: [...edition.eans, ...extra] }
+  }
+
+  /** Build a pending edition overlay using memory maps (memory-only path). */
+  private buildPendingEdition(record: OutboxRecord): StoredEdition | null {
+    const payload = record.payload ?? {}
+    const flavourId = typeof payload.flavourId === 'string' ? payload.flavourId : ''
+
+    let brandName = ''
+    let flavourName = ''
+    if (flavourId.length > 0) {
+      const storedFlavour = this.memFlavours.get(flavourId)
+      if (storedFlavour) {
+        flavourName = storedFlavour.name
+        const brand = this.memBrands.get(storedFlavour.brandId)
+        if (brand) {
+          brandName = brand.name
+        } else {
+          // Pending CREATE_BRAND overlay for the flavour's brand.
+          for (const outboxRecord of this.memOutbox.values()) {
+            if (!isPendingRecord(outboxRecord) || outboxRecord.type !== 'CREATE_BRAND') continue
+            const synthetic = syntheticBrand(outboxRecord)
+            if (synthetic && synthetic.id === storedFlavour.brandId) {
+              brandName = synthetic.name
+              break
+            }
+          }
+        }
+      } else {
+        // Pending CREATE_FLAVOUR overlay (possibly under a pending brand), so
+        // the memory path matches the IDB path in buildPendingEditionFromRecords.
+        for (const outboxRecord of this.memOutbox.values()) {
+          if (!isPendingRecord(outboxRecord) || outboxRecord.type !== 'CREATE_FLAVOUR') continue
+          const synthetic = syntheticFlavour(outboxRecord)
+          if (synthetic && synthetic.id === flavourId) {
+            flavourName = synthetic.name
+            for (const brandRecord of this.memOutbox.values()) {
+              if (!isPendingRecord(brandRecord) || brandRecord.type !== 'CREATE_BRAND') continue
+              const pendingBrand = syntheticBrand(brandRecord)
+              if (pendingBrand && pendingBrand.id === synthetic.brandId) {
+                brandName = pendingBrand.name
+                break
+              }
+            }
+            break
+          }
+        }
+      }
+    }
+
+    return syntheticEdition(record, brandName, flavourName)
+  }
+
+  /**
+   * Build a pending edition overlay from records read in one readonly
+   * transaction (IDB path). Parent names resolve through stored brands/
+   * flavours AND pending CREATE_BRAND/CREATE_FLAVOUR overlays, so an offline
+   * "new brand + new flavour + new edition" chain shows full names. Pure and
+   * synchronous: the caller must have finished all IDB requests before calling.
+   */
+  private buildPendingEditionFromRecords(
+    record: OutboxRecord,
+    flavourIndex: Map<string, StoredFlavour>,
+    brandIndex: Map<string, StoredBrand>,
+    outboxRecords: OutboxRecord[],
+  ): StoredEdition | null {
+    const payload = record.payload ?? {}
+    const flavourId = typeof payload.flavourId === 'string' ? payload.flavourId : ''
+
+    let brandName = ''
+    let flavourName = ''
+    if (flavourId.length > 0) {
+      const flavour = flavourIndex.get(flavourId)
+      if (flavour) {
+        flavourName = flavour.name
+        const brand = brandIndex.get(flavour.brandId)
+        if (brand) {
+          brandName = brand.name
+        } else {
+          // Pending CREATE_BRAND overlay for the flavour's brand.
+          for (const outboxRecord of outboxRecords) {
+            if (!isPendingRecord(outboxRecord) || outboxRecord.type !== 'CREATE_BRAND') continue
+            const synthetic = syntheticBrand(outboxRecord)
+            if (synthetic && synthetic.id === flavour.brandId) {
+              brandName = synthetic.name
+              break
+            }
+          }
+        }
+      } else {
+        // Pending CREATE_FLAVOUR overlay (possibly under a pending brand).
+        for (const outboxRecord of outboxRecords) {
+          if (!isPendingRecord(outboxRecord) || outboxRecord.type !== 'CREATE_FLAVOUR') continue
+          const synthetic = syntheticFlavour(outboxRecord)
+          if (synthetic && synthetic.id === flavourId) {
+            flavourName = synthetic.name
+            for (const brandRecord of outboxRecords) {
+              if (!isPendingRecord(brandRecord) || brandRecord.type !== 'CREATE_BRAND') continue
+              const pendingBrand = syntheticBrand(brandRecord)
+              if (pendingBrand && pendingBrand.id === synthetic.brandId) {
+                brandName = pendingBrand.name
+                break
+              }
+            }
+            break
+          }
+        }
+      }
+    }
+
+    return syntheticEdition(record, brandName, flavourName)
+  }
+
+  // -------------------------------------------------------------------------
+  // Canonical edition id (merge chain resolution)
+  // -------------------------------------------------------------------------
+
+  async resolveCanonicalEditionId(id: string): Promise<string> {
+    if (this.memoryOnly) {
+      const seen = new Set<string>()
+      seen.add(id)
+      let currentId = id
+      for (let step = 0; step < MAX_MERGE_HOPS; step++) {
+        const edition = this.memEditions.get(currentId)
+        if (!edition) return currentId
+        const nextId = edition.mergedIntoId
+        if (nextId === null) return currentId
+        if (!seen.add(nextId)) return id // Cycle: return original.
+        currentId = nextId
+      }
+      return id // Step limit exhausted.
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction('editions', 'readonly')
+    const seen = new Set<string>()
+    seen.add(id)
+    let currentId = id
+    try {
+      for (let step = 0; step < MAX_MERGE_HOPS; step++) {
+        const edition = await getOne<StoredEdition>(tx, 'editions', currentId)
+        if (!edition) return currentId
+        const nextId = edition.mergedIntoId
+        if (nextId === null) return currentId
+        if (!seen.add(nextId)) return id // Cycle: return original.
+        currentId = nextId
+      }
+      return id // Step limit exhausted.
+    } finally {
+      await txDone(tx)
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Collection
+  // -------------------------------------------------------------------------
+
+  async listCollection(): Promise<StoredFind[]> {
+    if (this.memoryOnly) {
+      const stored = [...this.memCollection.values()].map((f) => ({ ...f }))
+      const pending: StoredFind[] = []
+      for (const record of this.memOutbox.values()) {
+        if (!isPendingRecord(record) || record.type !== 'CREATE_FIND') continue
+        const synthetic = syntheticFind(record)
+        if (synthetic) pending.push(synthetic)
+      }
+      // Merge: pending overrides stored by editionId.
+      const map = new Map<string, StoredFind>()
+      for (const find of stored) map.set(find.editionId, find)
+      for (const find of pending) map.set(find.editionId, find)
+      return [...map.values()].sort((a, b) => a.editionId.localeCompare(b.editionId))
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['collection', 'outbox'], 'readonly')
+    const [storedFinds, outboxRecords] = await Promise.all([
+      getAll<StoredFind>(tx, 'collection'),
+      getAll<OutboxRecord>(tx, 'outbox'),
+    ])
+    await txDone(tx)
+
+    const pending: StoredFind[] = []
+    for (const record of outboxRecords) {
+      if (!isPendingRecord(record) || record.type !== 'CREATE_FIND') continue
+      const synthetic = syntheticFind(record)
+      if (synthetic) pending.push(synthetic)
+    }
+
+    // Merge: pending overrides stored by editionId.
+    const map = new Map<string, StoredFind>()
+    for (const find of storedFinds) map.set(find.editionId, { ...find })
+    for (const find of pending) map.set(find.editionId, find)
+    return [...map.values()].sort((a, b) => a.editionId.localeCompare(b.editionId))
+  }
+
+  // -------------------------------------------------------------------------
+  // Wishlist
+  // -------------------------------------------------------------------------
+
+  /**
+   * The current user's wishlist. Every sync response carries the full personal
+   * state, so this simply returns the stored (or memory) wishlist items as
+   * copies; pending `WISHLIST_ADD`/`WISHLIST_REMOVE` outbox items are applied
+   * by E2-S3 through the next sync, not here.
+   */
+  async listWishlist(): Promise<StoredWishlistItem[]> {
+    if (this.memoryOnly) {
+      return [...this.memWishlist.values()].map((item) => ({ ...item }))
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction('wishlist', 'readonly')
+    const items = await getAll<StoredWishlistItem>(tx, 'wishlist')
+    await txDone(tx)
+    return items.map((item) => ({ ...item }))
+  }
+
+  // -------------------------------------------------------------------------
+  // EAN lookup
+  // -------------------------------------------------------------------------
+
+  async lookupEan(code: string): Promise<EanLookup | null> {
+    const trimmed = code.trim()
+    if (trimmed.length === 0) return null
+
+    if (this.memoryOnly) {
+      const stored = this.memEans.get(trimmed) ?? null
+      let ean: StoredEan | null = stored
+      if (!ean) {
+        for (const record of this.memOutbox.values()) {
+          if (!isPendingRecord(record) || record.type !== 'ATTACH_EAN') continue
+          const synthetic = syntheticEan(record)
+          if (synthetic && synthetic.code === trimmed) {
+            ean = synthetic
+            break
+          }
+        }
+      }
+      if (!ean) return null
+
+      // Merged editions resolve to their canonical target; fall back to the
+      // original when the canonical edition is missing locally.
+      let targetEditionId = ean.editionId
+      if (targetEditionId) {
+        const canonicalId = this.resolveCanonicalEditionMemory(targetEditionId)
+        targetEditionId = this.memEditions.has(canonicalId) ? canonicalId : targetEditionId
+      }
+      return this.buildEanLookup(ean, targetEditionId)
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['eans', 'outbox'], 'readonly')
+    let ean = await getOne<StoredEan>(tx, 'eans', trimmed)
+    if (!ean) {
+      const outboxRecords = await getAll<OutboxRecord>(tx, 'outbox')
+      for (const record of outboxRecords) {
+        if (!isPendingRecord(record) || record.type !== 'ATTACH_EAN') continue
+        const synthetic = syntheticEan(record)
+        if (synthetic && synthetic.code === trimmed) {
+          ean = synthetic
+          break
+        }
+      }
+    }
+    await txDone(tx)
+
+    if (!ean) return null
+
+    // Merged editions resolve to their canonical target; fall back to the
+    // original when the canonical edition is missing locally.
+    let targetEditionId = ean.editionId
+    if (targetEditionId) {
+      const canonicalId = await this.resolveCanonicalEditionId(targetEditionId)
+      if (canonicalId !== targetEditionId) {
+        const canonical = await this.getEdition(canonicalId)
+        if (canonical) targetEditionId = canonicalId
+      }
+    }
+    return this.buildEanLookup(ean, targetEditionId)
+  }
+
+  /** Memory-only merge-chain resolution (no IDB access). */
+  private resolveCanonicalEditionMemory(id: string): string {
+    const seen = new Set<string>()
+    seen.add(id)
+    let currentId = id
+    for (let step = 0; step < MAX_MERGE_HOPS; step++) {
+      const edition = this.memEditions.get(currentId)
+      if (!edition) return currentId
+      const nextId = edition.mergedIntoId
+      if (nextId === null) return currentId
+      if (!seen.add(nextId)) return id // Cycle: return original.
+      currentId = nextId
+    }
+    return id // Step limit exhausted.
+  }
+
+  /** Build the EanLookup result with nested flavour/edition summaries. */
+  private async buildEanLookup(ean: StoredEan, targetEditionId: string | null): Promise<EanLookup> {
+    const lookup: EanLookup = {
+      code: ean.code,
+      flavourId: ean.flavourId,
+      editionId: targetEditionId,
+      source: ean.source,
+      createdBy: ean.createdBy ?? '',
+      createdAt: ean.createdAt ?? '',
+      existing: true,
+      flavour: null,
+      edition: null,
+    }
+
+    if (this.memoryOnly) {
+      if (ean.flavourId) {
+        const flavour = this.memFlavours.get(ean.flavourId)
+        if (flavour) {
+          const brand = this.memBrands.get(flavour.brandId)
+          lookup.flavour = {
+            id: flavour.id,
+            brandId: flavour.brandId,
+            brandName: brand?.name ?? '',
+            name: flavour.name,
+            normalizedName: flavour.normalizedName,
+          }
+        }
+      }
+      if (targetEditionId) {
+        const edition = this.memEditions.get(targetEditionId)
+        if (edition) {
+          const flavour = edition.flavourId ? this.memFlavours.get(edition.flavourId) : undefined
+          const brand = flavour ? this.memBrands.get(flavour.brandId) : undefined
+          lookup.edition = {
+            id: edition.id,
+            flavourId: edition.flavourId,
+            brandId: flavour?.brandId ?? '',
+            brandName: brand?.name ?? edition.brandName,
+            flavourName: flavour?.name ?? edition.flavourName,
+            name: edition.name,
+            normalizedName: edition.normalizedName,
+          }
+        }
+      }
+      return lookup
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction(['flavours', 'editions', 'brands'], 'readonly')
+
+    if (ean.flavourId) {
+      const flavour = await getOne<StoredFlavour>(tx, 'flavours', ean.flavourId)
+      if (flavour) {
+        const brand = await getOne<StoredBrand>(tx, 'brands', flavour.brandId)
+        lookup.flavour = {
+          id: flavour.id,
+          brandId: flavour.brandId,
+          brandName: brand?.name ?? '',
+          name: flavour.name,
+          normalizedName: flavour.normalizedName,
+        }
+      }
+    }
+
+    if (targetEditionId) {
+      const edition = await getOne<StoredEdition>(tx, 'editions', targetEditionId)
+      if (edition) {
+        const flavour = edition.flavourId
+          ? await getOne<StoredFlavour>(tx, 'flavours', edition.flavourId)
+          : undefined
+        const brand = flavour ? await getOne<StoredBrand>(tx, 'brands', flavour.brandId) : undefined
+        lookup.edition = {
+          id: edition.id,
+          flavourId: edition.flavourId,
+          brandId: flavour?.brandId ?? '',
+          brandName: brand?.name ?? edition.brandName,
+          flavourName: flavour?.name ?? edition.flavourName,
+          name: edition.name,
+          normalizedName: edition.normalizedName,
+        }
+      }
+    }
+
+    await txDone(tx)
+    return lookup
+  }
+
+  // -------------------------------------------------------------------------
+  // Search
+  // -------------------------------------------------------------------------
+
+  async searchEditions(query: string): Promise<StoredEdition[]> {
+    const normalized = normalizeName(query)
+    if (normalized.length === 0) return []
+
+    const editions = await this.listEditions()
+    return editions.filter((e) => e.searchText.includes(normalized))
+  }
+
+  // -------------------------------------------------------------------------
+  // Outbox
+  // -------------------------------------------------------------------------
+
+  async listOutboxItems(): Promise<OutboxRecord[]> {
+    if (this.memoryOnly) {
+      return [...this.memOutbox.values()].map((record) => ({ ...record }))
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction('outbox', 'readonly')
+    const records = await getAll<OutboxRecord>(tx, 'outbox')
+    await txDone(tx)
+    return records.map((record) => ({ ...record }))
+  }
+
+  async putOutboxItem(record: OutboxRecord): Promise<void> {
+    if (this.memoryOnly) {
+      this.memOutbox.set(record.clientMutationId, { ...record })
+      return
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction('outbox', 'readwrite')
+    tx.objectStore('outbox').put(record)
+    await txDone(tx)
+  }
+
+  async deleteOutboxItem(clientMutationId: string): Promise<void> {
+    if (this.memoryOnly) {
+      this.memOutbox.delete(clientMutationId)
+      return
+    }
+
+    const db = this.requireDb()
+    const tx = db.transaction('outbox', 'readwrite')
+    tx.objectStore('outbox').delete(clientMutationId)
+    await txDone(tx)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Factory functions
+// ---------------------------------------------------------------------------
+
+/**
+ * Open (or create) the catalogue database and return a ready-to-use store.
+ * When IndexedDB is unavailable or `open` fails, falls back to a memory-only
+ * store with identical semantics and logs one warning.
+ */
+export async function openCatalogueStore(options?: CatalogueStoreOptions): Promise<CatalogueStore> {
+  const name = options?.name ?? CATALOGUE_DB_NAME
+  const version = options?.version ?? CATALOGUE_DB_VERSION
+  const factory = options?.indexedDBFactory
+
+  // Explicit memory-only mode.
+  if (factory === null) {
+    console.warn('Catalogue storage unavailable; using memory-only mode')
+    return new CatalogueStore(true)
+  }
+
+  // No factory provided: use the global indexedDB (may be undefined in tests).
+  const idbFactory = factory ?? (typeof indexedDB !== 'undefined' ? indexedDB : null)
+
+  if (!idbFactory) {
+    console.warn('Catalogue storage unavailable; using memory-only mode')
+    return new CatalogueStore(true)
+  }
+
+  let db: IDBDatabase
+  try {
+    const openRequest = idbFactory.open(name, version)
+    db = await new Promise<IDBDatabase>((resolve, reject) => {
+      openRequest.onupgradeneeded = () => {
+        const db = openRequest.result
+        // Create object stores if they do not exist yet.
+        for (const storeName of CATALOGUE_STORE_NAMES) {
+          if (!db.objectStoreNames.contains(storeName)) {
+            let keyPath: string
+            switch (storeName) {
+              case 'brands':
+                keyPath = 'id'
+                break
+              case 'flavours':
+                keyPath = 'id'
+                break
+              case 'editions':
+                keyPath = 'id'
+                break
+              case 'eans':
+                keyPath = 'code'
+                break
+              case 'users':
+                keyPath = 'id'
+                break
+              case 'collection':
+                keyPath = 'editionId'
+                break
+              case 'wishlist':
+                keyPath = 'editionId'
+                break
+              case 'meta':
+                keyPath = 'key'
+                break
+              case 'outbox':
+                keyPath = 'clientMutationId'
+                break
+              default:
+                throw new Error(`Unknown store name: ${storeName}`)
+            }
+            db.createObjectStore(storeName, { keyPath })
+          }
+        }
+      }
+      openRequest.onsuccess = () => resolve(openRequest.result)
+      openRequest.onerror = () => reject(openRequest.error ?? new Error('IndexedDB open failed'))
+      openRequest.onblocked = () => reject(new Error('IndexedDB open blocked'))
+    })
+    // Release the connection when another tab/context requests a version
+    // change, so the upgrade is not blocked by this stale connection.
+    db.onversionchange = () => {
+      try {
+        db.close()
+      } catch {
+        // Connection already closed; nothing to do.
+      }
+    }
+  } catch {
+    console.warn('Catalogue storage unavailable; using memory-only mode')
+    return new CatalogueStore(true)
+  }
+
+  const store = new CatalogueStore(false)
+  store.setDb(db)
+  return store
+}
+
+/** Cached promise for the default catalogue database. */
+let defaultStorePromise: Promise<CatalogueStore> | null = null
+
+/**
+ * Return the singleton catalogue store for the default database name. The
+ * promise is cached so concurrent callers share one open request. A memory-only
+ * fallback (IndexedDB unavailable at that moment) is NOT cached forever: the
+ * next call retries opening IndexedDB, while a real IDB-backed store stays
+ * cached.
+ */
+export function getCatalogueStore(): Promise<CatalogueStore> {
+  if (!defaultStorePromise) {
+    defaultStorePromise = openCatalogueStore().catch((err: unknown) => {
+      // Never cache a failed open; the next call retries.
+      defaultStorePromise = null
+      throw err
+    })
+  }
+  const promise = defaultStorePromise
+  return promise.then((store) => {
+    if (store.memoryOnly && defaultStorePromise === promise) {
+      // Allow the next caller to retry IndexedDB instead of reusing the
+      // memory-only fallback forever. The in-flight store keeps working for
+      // callers that already received it.
+      defaultStorePromise = null
+    }
+    return store
+  })
+}

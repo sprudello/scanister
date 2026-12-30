@@ -37,7 +37,7 @@ See [`docs/features.md`](features.md) for detailed behavior. High-level features
 - **Scanning:** camera scanner (ZXing WASM local), manual EAN entry, search fallback; lookup order local EAN first then Open Food Facts v3 direct from phone. Planned optional feature (Epic 10): opt-in contributions of missing products to Open Food Facts through the server per ADR-016 (whitelisted fields only, disabled without credentials, never overwrite).
 - **Editions and finds:** discoverer = earliest effective find with photo; others add own photos; place optional free text + ISO country, no GPS.
 - **Duplicates, corrections, merges:** similar-name warning while typing; merges keep all data, reversible undo, visible merge history; typo corrections with revision history; permissions: any member may correct/merge/undo, admin-only delete.
-- **Offline and sync:** phone keeps catalogue copy (IndexedDB), delta sync cursor, search on phone offline; offline outbox for scans/photos/new entries with client UUID idempotency exactly-once; effective time clamp against wrong clock; pending items always visible.
+- **Offline and sync:** phone keeps catalogue copy (IndexedDB `scanister-catalogue`, memory-only fallback with full wishlist parity), delta sync cursor with deeply validated atomic snapshot/delta apply, search on phone offline; lifecycle-driven sync manager (no timers); offline outbox for scans/photos/new entries with client UUID idempotency exactly-once; effective time clamp against wrong clock; pending items always visible.
 - **Catalogue browse:** brand → flavour → edition with progress "34 of 52"; one search field (typo-tolerant, on-device/offline); filters/sort; wish list; compare collections.
 - **Points and ranking:** rarity 1–5 + fixed 10-point discoverer bonus; score = sum current rarity of owned canonical editions + discoverer bonuses (ADR-011 merge exception); ranking tie-break points desc, discoveries desc, account created earliest, user id.
 - **Achievements:** 50 data-driven definitions in [`docs/achievements.md`](achievements.md), 11 secret hidden until earned, bronze/silver/gold, rules data not code, evaluated synchronously on mutations and on read, earned rows never revoked on merge/undo.
@@ -51,7 +51,7 @@ See [`docs/features.md`](features.md) for detailed behavior. High-level features
 
 | Component | Responsibility |
 |---|---|
-| **Phone browser/PWA** | Camera scanning (ZXing WASM), photo resizing/compression, on-device search (IndexedDB catalogue copy), Open Food Facts lookups (direct from phone), offline outbox, delta sync, WebAuthn passkeys, Web Push subscriptions. |
+| **Phone browser/PWA** | Camera scanning (ZXing WASM), photo resizing/compression, on-device search (IndexedDB catalogue copy `scanister-catalogue`, memory-only fallback with full wishlist parity), Open Food Facts lookups (direct from phone), offline outbox, delta sync via lifecycle-driven SyncManager (no timers), WebAuthn passkeys, Web Push subscriptions. |
 | **App container (Spring Boot)** | Serve API + embedded React SPA + photos; SQLite database; validate uploads (type, size, dimensions, no location metadata); enforce permissions; compute rarity/points/achievements; generate feed events; send push notifications; serve `/health`. |
 | **SQLite file** | Single-writer database storing all metadata: users, sessions, passkeys, invites, recovery tokens, brands, flavours, editions, EANs, content revisions, edition merges, photos metadata, finds, wishlist items, push subscriptions, notification preferences, achievements, user achievements, feed events, client mutations, sync changes, wrapped snapshots. |
 | **Photos volume** | Host directory storing full-size and preview images; private to logged-in users; never trusted by filename. |
@@ -659,7 +659,8 @@ Client routes `/admin`, `/admin/users`, `/device-check`, `/settings/device-check
 
 ### Offline
 
-- **Catalogue delta sync:** phone keeps full catalogue copy in IndexedDB; a monotonic sequence cursor requests only changes since the last synced seq.
+- **Catalogue delta sync:** phone keeps full catalogue copy in IndexedDB (`scanister-catalogue`); a monotonic sequence cursor requests only changes since the last synced seq; snapshot/delta responses are deeply validated and applied atomically in one transaction (any failure leaves previous data and cursor untouched), with a memory-only fallback (full wishlist parity) when IndexedDB is unavailable.
+- **Sync lifecycle:** a SyncManager on the phone triggers syncs from lifecycle events only — authenticated start, `online`, tab becoming visible, after a local mutation, and the manual "Sync now" button; no timers, websockets or Background Sync; in-flight syncs dedupe with one rerun (`syncNow` during an in-flight sync waits for it), stale responses are discarded on stop/logout via AbortController (state resets to idle), delta pages (`hasMore`) are followed automatically (page-budget exhaustion reports error), and a status card in the main-shell tabs shows phase, last synced date and storage warnings.
 - **Outbox with client UUID idempotency:** offline actions queued with idempotency keys; server deduplicates by key to ensure exactly-once processing.
 - **Effective time clamp:** `effective_found_at = clamp(client_found_at, received_at - SCAN_MAX_BACKDATE_DAYS, received_at)` handles wrong clocks on phones.
 - **Pending items always visible:** offline actions not yet synced shown in UI with "Waiting to sync" badge.

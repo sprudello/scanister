@@ -1,0 +1,1106 @@
+import 'fake-indexeddb/auto'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { openCatalogueStore, CatalogueStore } from './CatalogueStore'
+import type { SyncCatalogResponse, OutboxRecord } from './schema'
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+/** Unique database name per test to avoid cross-test flakiness. */
+let dbCounter = 0
+function uniqueDbName(prefix: string): string {
+  dbCounter += 1
+  return `${prefix}-${Date.now()}-${dbCounter}`
+}
+
+/** Await `indexedDB.deleteDatabase` via its promise-style request. */
+async function deleteDatabase(name: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error ?? new Error('deleteDatabase failed'))
+    request.onblocked = () => reject(new Error('deleteDatabase blocked'))
+  })
+}
+
+/** Minimal valid sync response; override fields as needed. */
+function baseResponse(overrides: Partial<SyncCatalogResponse> = {}): SyncCatalogResponse {
+  return {
+    cursor: 1,
+    serverTime: '2026-12-30T12:00:00Z',
+    fullReset: true,
+    hasMore: false,
+    currentUser: { id: 'u1', role: 'MEMBER' },
+    users: [],
+    brands: [],
+    flavours: [],
+    editions: [],
+    eans: [],
+    myFinds: [],
+    wishlist: [],
+    ...overrides,
+  }
+}
+
+/** A complete brand row. */
+function brand(id: string, name: string): SyncCatalogResponse['brands'][number] {
+  return {
+    id,
+    name,
+    normalizedName: name.toLowerCase(),
+    source: 'OURS',
+    createdBy: 'u1',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    deleted: false,
+    deletedAt: null,
+  }
+}
+
+/** A complete flavour row. */
+function flavour(
+  id: string,
+  brandId: string,
+  name: string,
+): SyncCatalogResponse['flavours'][number] {
+  return {
+    id,
+    brandId,
+    name,
+    normalizedName: name.toLowerCase(),
+    source: 'OURS',
+    createdBy: 'u1',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    deleted: false,
+    deletedAt: null,
+  }
+}
+
+/** A complete edition row. */
+function edition(
+  id: string,
+  flavourId: string,
+  name: string,
+  overrides: Partial<SyncCatalogResponse['editions'][number]> = {},
+): SyncCatalogResponse['editions'][number] {
+  return {
+    id,
+    flavourId,
+    name,
+    normalizedName: name.toLowerCase(),
+    source: 'OURS',
+    createdBy: 'u1',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    mergedIntoId: null,
+    deleted: false,
+    deletedAt: null,
+    canonicalId: id,
+    eans: [],
+    ownerCount: 0,
+    discovererId: null,
+    discovererName: null,
+    titlePhotoId: null,
+    places: [],
+    ...overrides,
+  }
+}
+
+/** A complete find row. */
+function find(
+  editionId: string,
+  overrides: Partial<SyncCatalogResponse['myFinds'][number]> = {},
+): SyncCatalogResponse['myFinds'][number] {
+  return {
+    id: `find-${editionId}`,
+    editionId,
+    photoId: null,
+    clientFoundAt: '2026-01-01T00:00:00Z',
+    effectiveFoundAt: '2026-01-01T00:00:00Z',
+    receivedAt: '2026-01-01T00:00:00Z',
+    placeText: null,
+    placeCountry: null,
+    discoveryBonus: 0,
+    isDiscoverer: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    ...overrides,
+  }
+}
+
+describe('CatalogueStore', () => {
+  let store: CatalogueStore
+  let dbName: string
+
+  beforeEach(async () => {
+    dbName = uniqueDbName('test-catalogue')
+    store = await openCatalogueStore({ name: dbName })
+  })
+
+  afterEach(async () => {
+    store.close()
+    await deleteDatabase(dbName)
+  })
+
+  it('creates all 9 object stores', async () => {
+    const testDbName = uniqueDbName('test-stores')
+    const testStore = await openCatalogueStore({ name: testDbName })
+    const db = (testStore as unknown as { db: IDBDatabase }).db
+    expect(db.objectStoreNames.contains('brands')).toBe(true)
+    expect(db.objectStoreNames.contains('flavours')).toBe(true)
+    expect(db.objectStoreNames.contains('editions')).toBe(true)
+    expect(db.objectStoreNames.contains('eans')).toBe(true)
+    expect(db.objectStoreNames.contains('users')).toBe(true)
+    expect(db.objectStoreNames.contains('collection')).toBe(true)
+    expect(db.objectStoreNames.contains('wishlist')).toBe(true)
+    expect(db.objectStoreNames.contains('meta')).toBe(true)
+    expect(db.objectStoreNames.contains('outbox')).toBe(true)
+    testStore.close()
+    await deleteDatabase(testDbName)
+  })
+
+  it('applies a full snapshot and stores all entities', async () => {
+    const response = baseResponse({
+      cursor: 42,
+      serverTime: '2026-12-30T12:00:00Z',
+      currentUser: { id: 'u1', role: 'ADMIN' },
+      users: [{ id: 'u1', displayName: 'Alice', role: 'ADMIN', active: true, formerMember: false }],
+      brands: [brand('b1', 'Red Bull')],
+      flavours: [flavour('f1', 'b1', 'Original')],
+      editions: [
+        edition('e1', 'f1', 'Classic', {
+          eans: ['4006381333931'],
+          ownerCount: 1,
+          discovererId: 'u1',
+          discovererName: 'Alice',
+          titlePhotoId: 'p1',
+          places: [
+            {
+              userId: 'u1',
+              displayName: 'Alice',
+              placeText: 'Berlin',
+              placeCountry: 'Germany',
+              foundAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+      ],
+      eans: [
+        {
+          code: '4006381333931',
+          flavourId: null,
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      myFinds: [find('e1', { photoId: 'p1', discoveryBonus: 10, isDiscoverer: true })],
+    })
+
+    const meta = await store.applySyncResponse(response)
+    expect(meta.cursor).toBe(42)
+    expect(meta.serverTime).toBe('2026-12-30T12:00:00Z')
+    expect(meta.userId).toBe('u1')
+
+    const brands = await store.listBrands()
+    expect(brands).toHaveLength(1)
+    expect(brands[0].name).toBe('Red Bull')
+
+    const flavours = await store.listFlavours()
+    expect(flavours).toHaveLength(1)
+    expect(flavours[0].name).toBe('Original')
+
+    const editions = await store.listEditions()
+    expect(editions).toHaveLength(1)
+    expect(editions[0].brandName).toBe('Red Bull')
+    expect(editions[0].flavourName).toBe('Original')
+    expect(editions[0].searchText).toContain('berlin')
+
+    const collection = await store.listCollection()
+    expect(collection).toHaveLength(1)
+    expect(collection[0].editionId).toBe('e1')
+
+    const eanLookup = await store.lookupEan('4006381333931')
+    expect(eanLookup).not.toBeNull()
+    expect(eanLookup?.editionId).toBe('e1')
+    expect(eanLookup?.edition?.name).toBe('Classic')
+  })
+
+  it('applies a delta and upserts only changed entities', async () => {
+    await store.applySyncResponse(baseResponse({ cursor: 10, brands: [brand('b1', 'Brand A')] }))
+
+    const delta = baseResponse({
+      cursor: 15,
+      serverTime: '2026-12-30T11:00:00Z',
+      fullReset: false,
+      brands: [brand('b2', 'Brand B')],
+    })
+    const meta = await store.applySyncResponse(delta)
+    expect(meta.cursor).toBe(15)
+
+    const brands = await store.listBrands()
+    expect(brands).toHaveLength(2)
+    expect(brands.map((b) => b.id)).toContain('b1')
+    expect(brands.map((b) => b.id)).toContain('b2')
+  })
+
+  it('is idempotent when applying the same delta twice', async () => {
+    const response = baseResponse({
+      cursor: 20,
+      fullReset: false,
+      brands: [brand('b1', 'Test')],
+      flavours: [flavour('f1', 'b1', 'Test Flavour')],
+      editions: [edition('e1', 'f1', 'Test Edition')],
+      myFinds: [find('e1')],
+    })
+
+    await store.applySyncResponse(response)
+    const meta1 = await store.getMeta()
+    const brands1 = await store.listBrands()
+    const editions1 = await store.listEditions()
+    const collection1 = await store.listCollection()
+
+    await store.applySyncResponse(response)
+    const meta2 = await store.getMeta()
+    const brands2 = await store.listBrands()
+    const editions2 = await store.listEditions()
+    const collection2 = await store.listCollection()
+
+    expect(meta1.cursor).toBe(meta2.cursor)
+    expect(meta1.serverTime).toBe(meta2.serverTime)
+    // Counts and contents must be identical after reapply.
+    expect(brands2).toHaveLength(brands1.length)
+    expect(brands2.map((b) => b.id)).toEqual(brands1.map((b) => b.id))
+    expect(editions2).toHaveLength(editions1.length)
+    expect(editions2.map((e) => e.id)).toEqual(editions1.map((e) => e.id))
+    expect(collection2).toHaveLength(collection1.length)
+    expect(collection2.map((f) => f.editionId)).toEqual(collection1.map((f) => f.editionId))
+  })
+
+  it('fullReset clears previously stored records not in the new snapshot', async () => {
+    await store.applySyncResponse(
+      baseResponse({ cursor: 5, brands: [brand('b-old', 'Old Brand')] }),
+    )
+
+    let brands = await store.listBrands()
+    expect(brands).toHaveLength(1)
+
+    await store.applySyncResponse(baseResponse({ cursor: 10, brands: [] }))
+
+    brands = await store.listBrands()
+    expect(brands).toHaveLength(0)
+  })
+
+  it('throws on invalid response and leaves previous data unchanged', async () => {
+    const valid = baseResponse({ cursor: 1 })
+    await store.applySyncResponse(valid)
+
+    const invalid = { ...valid, cursor: -1 } as SyncCatalogResponse
+    await expect(store.applySyncResponse(invalid)).rejects.toThrow('Invalid sync response')
+
+    // Cursor should still be 1.
+    const meta = await store.getMeta()
+    expect(meta.cursor).toBe(1)
+  })
+
+  it('rejects an edition without a places array and leaves data unchanged', async () => {
+    await store.applySyncResponse(baseResponse({ cursor: 1, brands: [brand('b1', 'Keep Me')] }))
+
+    const invalid = {
+      ...baseResponse({ cursor: 2 }),
+      editions: [{ ...edition('e1', 'f1', 'Bad'), places: undefined }],
+    } as unknown as SyncCatalogResponse
+    await expect(store.applySyncResponse(invalid)).rejects.toThrow('Invalid sync response')
+
+    const meta = await store.getMeta()
+    expect(meta.cursor).toBe(1)
+    const brands = await store.listBrands()
+    expect(brands).toHaveLength(1)
+    expect(brands[0].name).toBe('Keep Me')
+  })
+
+  it('rejects a wishlist item without a string editionId', async () => {
+    const invalid = baseResponse({ cursor: 1, wishlist: [{ notEditionId: true }] })
+    await expect(store.applySyncResponse(invalid)).rejects.toThrow('Invalid sync response')
+  })
+
+  it('excludes deleted and merged editions from listEditions', async () => {
+    const response = baseResponse({
+      cursor: 30,
+      editions: [
+        edition('e-active', 'f1', 'Active'),
+        edition('e-deleted', 'f1', 'Deleted', { deleted: true, deletedAt: '2026-01-02T00:00:00Z' }),
+        edition('e-merged', 'f1', 'Merged', { mergedIntoId: 'e-active', canonicalId: 'e-active' }),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    const editions = await store.listEditions()
+    expect(editions).toHaveLength(1)
+    expect(editions[0].id).toBe('e-active')
+
+    // getEdition still returns tombstones.
+    const deleted = await store.getEdition('e-deleted')
+    expect(deleted).not.toBeNull()
+    expect(deleted?.deleted).toBe(true)
+  })
+
+  it('resolves canonical edition id through merge chain', async () => {
+    const response = baseResponse({
+      cursor: 40,
+      editions: [
+        edition('a', 'f1', 'A', { mergedIntoId: 'b', canonicalId: 'c' }),
+        edition('b', 'f1', 'B', { mergedIntoId: 'c', canonicalId: 'c' }),
+        edition('c', 'f1', 'C'),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    const canonical = await store.resolveCanonicalEditionId('a')
+    expect(canonical).toBe('c')
+  })
+
+  it('returns original id on merge cycle', async () => {
+    const response = baseResponse({
+      cursor: 41,
+      editions: [
+        edition('x', 'f1', 'X', { mergedIntoId: 'y' }),
+        edition('y', 'f1', 'Y', { mergedIntoId: 'x' }),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    const canonical = await store.resolveCanonicalEditionId('x')
+    expect(canonical).toBe('x')
+  })
+
+  it('searches editions by place text', async () => {
+    const response = baseResponse({
+      cursor: 50,
+      brands: [brand('b1', 'Test Brand')],
+      flavours: [flavour('f1', 'b1', 'Test Flavour')],
+      editions: [
+        edition('e1', 'f1', 'Berlin Edition', {
+          ownerCount: 1,
+          discovererId: 'u1',
+          discovererName: 'Alice',
+          places: [
+            {
+              userId: 'u1',
+              displayName: 'Alice',
+              placeText: 'Berlin',
+              placeCountry: 'Germany',
+              foundAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    const results = await store.searchEditions('berlin')
+    expect(results).toHaveLength(1)
+    expect(results[0].id).toBe('e1')
+
+    const noResults = await store.searchEditions('paris')
+    expect(noResults).toHaveLength(0)
+
+    const blank = await store.searchEditions('   ')
+    expect(blank).toHaveLength(0)
+  })
+
+  it('overlays pending outbox items', async () => {
+    const record: OutboxRecord = {
+      clientMutationId: 'mut-1',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Pending Brand' },
+      status: 'pending',
+      createdAt: '2026-12-30T16:00:00Z',
+    }
+    await store.putOutboxItem(record)
+
+    const brands = await store.listBrands()
+    expect(brands).toHaveLength(1)
+    expect(brands[0].name).toBe('Pending Brand')
+    expect(brands[0].pending).toBe(true)
+
+    // Delete the outbox item.
+    await store.deleteOutboxItem('mut-1')
+    const brandsAfterDelete = await store.listBrands()
+    expect(brandsAfterDelete).toHaveLength(0)
+  })
+
+  it('falls back to memory-only mode when indexedDBFactory is null', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    expect(memStore.memoryOnly).toBe(true)
+
+    const response = baseResponse({ cursor: 100, brands: [brand('b1', 'Memory Brand')] })
+
+    const meta = await memStore.applySyncResponse(response)
+    expect(meta.cursor).toBe(100)
+
+    const brands = await memStore.listBrands()
+    expect(brands).toHaveLength(1)
+    expect(brands[0].name).toBe('Memory Brand')
+
+    memStore.close()
+  })
+
+  it('memory-only mode handles invalid response rollback', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+
+    const valid = baseResponse({ cursor: 200 })
+    await memStore.applySyncResponse(valid)
+
+    const invalid = { ...valid, cursor: -5 } as SyncCatalogResponse
+    await expect(memStore.applySyncResponse(invalid)).rejects.toThrow('Invalid sync response')
+
+    // Cursor should still be 200.
+    const meta = await memStore.getMeta()
+    expect(meta.cursor).toBe(200)
+
+    memStore.close()
+  })
+
+  it('searchText includes normalized place text and country', async () => {
+    const response = baseResponse({
+      cursor: 60,
+      editions: [
+        edition('e1', 'f1', 'Crème Brûlée', {
+          normalizedName: 'creme brulee',
+          ownerCount: 1,
+          discovererId: 'u1',
+          discovererName: 'Alice',
+          places: [
+            {
+              userId: 'u1',
+              displayName: 'Alice',
+              placeText: 'Zürich',
+              placeCountry: 'Suisse',
+              foundAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+      ],
+    })
+    await store.applySyncResponse(response)
+
+    // Search should find by normalized text (diacritics stripped).
+    const results = await store.searchEditions('creme')
+    expect(results).toHaveLength(1)
+
+    const zurich = await store.searchEditions('zurich')
+    expect(zurich).toHaveLength(1)
+
+    const suisse = await store.searchEditions('suisse')
+    expect(suisse).toHaveLength(1)
+  })
+
+  // -------------------------------------------------------------------------
+  // Wishlist (fix 1)
+  // -------------------------------------------------------------------------
+
+  it('applies and reads back a non-empty wishlist (IDB)', async () => {
+    const response = baseResponse({
+      cursor: 70,
+      editions: [edition('e1', 'f1', 'Wanted One'), edition('e2', 'f1', 'Wanted Two')],
+      wishlist: [{ editionId: 'e1' }, { editionId: 'e2' }],
+    })
+    await store.applySyncResponse(response)
+
+    const wishlist = await store.listWishlist()
+    expect(wishlist).toHaveLength(2)
+    expect(wishlist.map((item) => item.editionId).sort()).toEqual(['e1', 'e2'])
+  })
+
+  it('applies and reads back a non-empty wishlist (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    const response = baseResponse({
+      cursor: 71,
+      editions: [edition('e1', 'f1', 'Wanted One'), edition('e2', 'f1', 'Wanted Two')],
+      wishlist: [{ editionId: 'e1' }, { editionId: 'e2' }],
+    })
+    await memStore.applySyncResponse(response)
+
+    const wishlist = await memStore.listWishlist()
+    expect(wishlist).toHaveLength(2)
+    expect(wishlist.map((item) => item.editionId).sort()).toEqual(['e1', 'e2'])
+
+    memStore.close()
+  })
+
+  it('replaces the wishlist on every sync (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({ cursor: 72, wishlist: [{ editionId: 'e1' }, { editionId: 'e2' }] }),
+    )
+    await memStore.applySyncResponse(
+      baseResponse({ cursor: 73, fullReset: false, wishlist: [{ editionId: 'e3' }] }),
+    )
+
+    const wishlist = await memStore.listWishlist()
+    expect(wishlist).toHaveLength(1)
+    expect(wishlist[0].editionId).toBe('e3')
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // getEdition transaction fix (fix 2)
+  // -------------------------------------------------------------------------
+
+  it('getEdition resolves a pending CREATE_EDITION overlay by id', async () => {
+    const record: OutboxRecord = {
+      clientMutationId: 'mut-ed-1',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e1', flavourId: 'f-missing', name: 'Offline Edition' },
+      status: 'pending',
+      createdAt: '2026-12-30T17:00:00Z',
+    }
+    await store.putOutboxItem(record)
+
+    const result = await store.getEdition('local-e1')
+    expect(result).not.toBeNull()
+    expect(result?.id).toBe('local-e1')
+    expect(result?.name).toBe('Offline Edition')
+    expect(result?.pending).toBe(true)
+  })
+
+  it('getEdition resolves null for unknown id with one pending edition (no hang)', async () => {
+    const record: OutboxRecord = {
+      clientMutationId: 'mut-ed-2',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e2', flavourId: 'f-x', name: 'Another' },
+      status: 'pending',
+      createdAt: '2026-12-30T17:05:00Z',
+    }
+    await store.putOutboxItem(record)
+
+    const result = await store.getEdition('does-not-exist')
+    expect(result).toBeNull()
+  })
+
+  it('getEdition resolves null for unknown id with multiple pending editions (no hang)', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-ed-3',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e3', flavourId: 'f-a', name: 'First' },
+      status: 'pending',
+      createdAt: '2026-12-30T17:10:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-ed-4',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e4', flavourId: 'f-b', name: 'Second' },
+      status: 'failed',
+      createdAt: '2026-12-30T17:11:00Z',
+    })
+
+    const result = await store.getEdition('nope')
+    expect(result).toBeNull()
+  })
+
+  // -------------------------------------------------------------------------
+  // User switch / clearAll (fix 3)
+  // -------------------------------------------------------------------------
+
+  it('same-user fullReset preserves the outbox', async () => {
+    await store.applySyncResponse(baseResponse({ cursor: 80, brands: [brand('b1', 'Old')] }))
+    await store.putOutboxItem({
+      clientMutationId: 'mut-keep',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Pending Keeps' },
+      status: 'pending',
+      createdAt: '2026-12-30T18:00:00Z',
+    })
+
+    // Same user, full reset without the old brand.
+    await store.applySyncResponse(baseResponse({ cursor: 81, brands: [] }))
+
+    const items = await store.listOutboxItems()
+    expect(items).toHaveLength(1)
+    expect(items[0].clientMutationId).toBe('mut-keep')
+  })
+
+  it('user switch clears prior catalogue, personal state and outbox', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 90,
+        brands: [brand('b-old', 'Old Brand')],
+        myFinds: [find('e-old')],
+        wishlist: [{ editionId: 'e-old' }],
+      }),
+    )
+    await store.putOutboxItem({
+      clientMutationId: 'mut-old-user',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Old User Pending' },
+      status: 'pending',
+      createdAt: '2026-12-30T18:30:00Z',
+    })
+
+    // Different user, delta (fullReset false): must behave like full reset.
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 91,
+        fullReset: false,
+        currentUser: { id: 'u2', role: 'MEMBER' },
+        brands: [brand('b-new', 'New Brand')],
+        myFinds: [find('e-new')],
+      }),
+    )
+
+    const brands = await store.listBrands()
+    expect(brands.map((b) => b.id)).toEqual(['b-new'])
+
+    const collection = await store.listCollection()
+    expect(collection).toHaveLength(1)
+    expect(collection[0].editionId).toBe('e-new')
+
+    const wishlist = await store.listWishlist()
+    expect(wishlist).toHaveLength(0)
+
+    const items = await store.listOutboxItems()
+    expect(items).toHaveLength(0)
+
+    const meta = await store.getMeta()
+    expect(meta.userId).toBe('u2')
+  })
+
+  it('user switch clears prior state in memory mode too', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({ cursor: 92, brands: [brand('b-old', 'Old Brand')], myFinds: [find('e-old')] }),
+    )
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-old',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Mem Old Pending' },
+      status: 'pending',
+      createdAt: '2026-12-30T18:40:00Z',
+    })
+
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 93,
+        fullReset: false,
+        currentUser: { id: 'u2', role: 'MEMBER' },
+        brands: [brand('b-new', 'New Brand')],
+      }),
+    )
+
+    const brands = await memStore.listBrands()
+    expect(brands.map((b) => b.id)).toEqual(['b-new'])
+    const collection = await memStore.listCollection()
+    expect(collection).toHaveLength(0)
+    const items = await memStore.listOutboxItems()
+    expect(items).toHaveLength(0)
+
+    memStore.close()
+  })
+
+  it('clearAll empties every store including meta and outbox', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 95,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition')],
+        myFinds: [find('e1')],
+        wishlist: [{ editionId: 'e1' }],
+      }),
+    )
+    await store.putOutboxItem({
+      clientMutationId: 'mut-clear',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Pending' },
+      status: 'pending',
+      createdAt: '2026-12-30T19:00:00Z',
+    })
+
+    await store.clearAll()
+
+    expect(await store.listBrands()).toHaveLength(0)
+    expect(await store.listFlavours()).toHaveLength(0)
+    expect(await store.listEditions()).toHaveLength(0)
+    expect(await store.listCollection()).toHaveLength(0)
+    expect(await store.listWishlist()).toHaveLength(0)
+    expect(await store.listOutboxItems()).toHaveLength(0)
+    const meta = await store.getMeta()
+    expect(meta.cursor).toBeNull()
+    expect(meta.userId).toBeNull()
+  })
+
+  it('clearAll queued after an in-flight apply wins (write serialization)', async () => {
+    await store.applySyncResponse(baseResponse({ cursor: 96, brands: [brand('b1', 'Brand')] }))
+
+    // Fire both without awaiting; clearAll was queued second and must run last.
+    const applyPromise = store.applySyncResponse(
+      baseResponse({ cursor: 97, fullReset: false, brands: [brand('b2', 'Second')] }),
+    )
+    const clearPromise = store.clearAll()
+    await Promise.all([applyPromise, clearPromise])
+
+    expect(await store.listBrands()).toHaveLength(0)
+    const meta = await store.getMeta()
+    expect(meta.cursor).toBeNull()
+  })
+
+  it('clearAll empties every store in memory mode', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({ cursor: 98, brands: [brand('b1', 'Brand')], wishlist: [{ editionId: 'e1' }] }),
+    )
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-clear',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Pending' },
+      status: 'pending',
+      createdAt: '2026-12-30T19:10:00Z',
+    })
+
+    await memStore.clearAll()
+
+    expect(await memStore.listBrands()).toHaveLength(0)
+    expect(await memStore.listWishlist()).toHaveLength(0)
+    expect(await memStore.listOutboxItems()).toHaveLength(0)
+    const meta = await memStore.getMeta()
+    expect(meta.cursor).toBeNull()
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // Pending overlay completeness (fix 4)
+  // -------------------------------------------------------------------------
+
+  it('resolves pending CREATE_FLAVOUR/EDITION chain names and searchText (IDB)', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-chain-brand',
+      type: 'CREATE_BRAND',
+      payload: { localId: 'local-b1', name: 'Offline Brand' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-chain-flavour',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f1', brandId: 'local-b1', name: 'Offline Flavour' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:01:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-chain-edition',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e1', flavourId: 'local-f1', name: 'Offline Edition' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:02:00Z',
+    })
+
+    const result = await store.getEdition('local-e1')
+    expect(result).not.toBeNull()
+    expect(result?.brandName).toBe('Offline Brand')
+    expect(result?.flavourName).toBe('Offline Flavour')
+    expect(result?.searchText).toContain('offline brand')
+    expect(result?.searchText).toContain('offline flavour')
+    expect(result?.searchText).toContain('offline edition')
+
+    const editions = await store.listEditions()
+    expect(editions).toHaveLength(1)
+    expect(editions[0].brandName).toBe('Offline Brand')
+  })
+
+  it('resolves pending chain names in memory mode (parity)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-chain-brand',
+      type: 'CREATE_BRAND',
+      payload: { localId: 'local-b1', name: 'Offline Brand' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:10:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-chain-flavour',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f1', brandId: 'local-b1', name: 'Offline Flavour' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:11:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-chain-edition',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e1', flavourId: 'local-f1', name: 'Offline Edition' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:12:00Z',
+    })
+
+    const result = await memStore.getEdition('local-e1')
+    expect(result).not.toBeNull()
+    expect(result?.brandName).toBe('Offline Brand')
+    expect(result?.flavourName).toBe('Offline Flavour')
+    expect(result?.searchText).toContain('offline brand')
+
+    memStore.close()
+  })
+
+  it('overlays pending ATTACH_EAN codes onto stored editions', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 100,
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Edition', { eans: ['1111111111111'] })],
+      }),
+    )
+    await store.putOutboxItem({
+      clientMutationId: 'mut-ean',
+      type: 'ATTACH_EAN',
+      payload: { code: '2222222222222', editionId: 'e1' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:20:00Z',
+    })
+
+    const editions = await store.listEditions()
+    expect(editions).toHaveLength(1)
+    expect(editions[0].eans).toContain('1111111111111')
+    expect(editions[0].eans).toContain('2222222222222')
+
+    const single = await store.getEdition('e1')
+    expect(single?.eans).toContain('2222222222222')
+  })
+
+  it('overlays pending ATTACH_EAN codes onto pending editions (memory parity)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-ed',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e1', flavourId: 'f-x', name: 'Pending Edition' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:30:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-ean',
+      type: 'ATTACH_EAN',
+      payload: { code: '3333333333333', editionId: 'local-e1' },
+      status: 'pending',
+      createdAt: '2026-12-30T20:31:00Z',
+    })
+
+    const result = await memStore.getEdition('local-e1')
+    expect(result).not.toBeNull()
+    expect(result?.eans).toContain('3333333333333')
+
+    memStore.close()
+  })
+
+  it('overlays pending CREATE_FIND on listCollection (IDB)', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 101,
+        editions: [edition('e1', 'f1', 'Edition')],
+        myFinds: [find('e1')],
+      }),
+    )
+    await store.putOutboxItem({
+      clientMutationId: 'mut-find',
+      type: 'CREATE_FIND',
+      payload: { localId: 'local-find-1', editionId: 'e2' },
+      status: 'pending',
+      scanTime: '2026-12-30T20:40:00Z',
+      createdAt: '2026-12-30T20:40:00Z',
+    })
+
+    const collection = await store.listCollection()
+    expect(collection).toHaveLength(2)
+    const pendingFind = collection.find((f) => f.editionId === 'e2')
+    expect(pendingFind).toBeDefined()
+    expect(pendingFind?.pending).toBe(true)
+  })
+
+  it('overlays pending CREATE_FIND on listCollection (memory parity)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(baseResponse({ cursor: 102, myFinds: [find('e1')] }))
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-find',
+      type: 'CREATE_FIND',
+      payload: { localId: 'local-find-2', editionId: 'e3' },
+      status: 'pending',
+      scanTime: '2026-12-30T20:50:00Z',
+      createdAt: '2026-12-30T20:50:00Z',
+    })
+
+    const collection = await memStore.listCollection()
+    expect(collection).toHaveLength(2)
+    expect(collection.map((f) => f.editionId).sort()).toEqual(['e1', 'e3'])
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // lookupEan merged canonical (fix 5)
+  // -------------------------------------------------------------------------
+
+  it('lookupEan resolves a merged edition target to the canonical edition', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 110,
+        brands: [brand('b1', 'Merge Brand')],
+        flavours: [flavour('f1', 'b1', 'Merge Flavour')],
+        editions: [
+          edition('e-alias', 'f1', 'Alias Edition', {
+            mergedIntoId: 'e-canonical',
+            canonicalId: 'e-canonical',
+          }),
+          edition('e-canonical', 'f1', 'Canonical Edition'),
+        ],
+        eans: [
+          {
+            code: '4444444444444',
+            flavourId: null,
+            editionId: 'e-alias',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('4444444444444')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.editionId).toBe('e-canonical')
+    expect(lookup?.edition?.id).toBe('e-canonical')
+    expect(lookup?.edition?.name).toBe('Canonical Edition')
+    // Nested flavour summary still works.
+    expect(lookup?.flavour).toBeNull() // EAN has no direct flavour target.
+  })
+
+  it('lookupEan keeps the nested flavour summary for a direct flavour target', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 111,
+        brands: [brand('b1', 'F Brand')],
+        flavours: [flavour('f1', 'b1', 'F Flavour')],
+        eans: [
+          {
+            code: '5555555555555',
+            flavourId: 'f1',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('5555555555555')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.flavour?.name).toBe('F Flavour')
+    expect(lookup?.flavour?.brandName).toBe('F Brand')
+    expect(lookup?.edition).toBeNull()
+  })
+
+  it('lookupEan resolves merged target to canonical in memory mode', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 112,
+        editions: [
+          edition('e-alias', 'f1', 'Alias', {
+            mergedIntoId: 'e-canonical',
+            canonicalId: 'e-canonical',
+          }),
+          edition('e-canonical', 'f1', 'Canonical'),
+        ],
+        eans: [
+          {
+            code: '6666666666666',
+            flavourId: null,
+            editionId: 'e-alias',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await memStore.lookupEan('6666666666666')
+    expect(lookup?.editionId).toBe('e-canonical')
+    expect(lookup?.edition?.name).toBe('Canonical')
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // Robustness (fix 7)
+  // -------------------------------------------------------------------------
+
+  it('read methods return copies so caller mutation cannot corrupt internal state', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 120,
+        brands: [brand('b1', 'Copy Brand')],
+        flavours: [flavour('f1', 'b1', 'Copy Flavour')],
+        editions: [edition('e1', 'f1', 'Copy Edition')],
+        myFinds: [find('e1')],
+        wishlist: [{ editionId: 'e1' }],
+      }),
+    )
+
+    const brands = await store.listBrands()
+    brands[0].name = 'Mutated'
+    expect((await store.listBrands())[0].name).toBe('Copy Brand')
+
+    const editions = await store.listEditions()
+    editions[0].eans.push('9999999999999')
+    expect((await store.listEditions())[0].eans).toHaveLength(0)
+
+    const collection = await store.listCollection()
+    collection[0].editionId = 'hacked'
+    expect((await store.listCollection())[0].editionId).toBe('e1')
+
+    const wishlist = await store.listWishlist()
+    wishlist[0].editionId = 'hacked'
+    expect((await store.listWishlist())[0].editionId).toBe('e1')
+
+    const outboxBefore = await store.listOutboxItems()
+    expect(outboxBefore).toHaveLength(0)
+  })
+
+  it('persists meta and data across close/reopen of the same database', async () => {
+    await store.applySyncResponse(
+      baseResponse({ cursor: 130, brands: [brand('b1', 'Persist Brand')] }),
+    )
+    store.close()
+
+    const reopened = await openCatalogueStore({ name: dbName })
+    try {
+      const meta = await reopened.getMeta()
+      expect(meta.cursor).toBe(130)
+      expect(meta.userId).toBe('u1')
+
+      const brands = await reopened.listBrands()
+      expect(brands).toHaveLength(1)
+      expect(brands[0].name).toBe('Persist Brand')
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('outbox payload source is validated, invalid values default to OURS', async () => {
+    await store.putOutboxItem({
+      clientMutationId: 'mut-source',
+      type: 'CREATE_BRAND',
+      payload: { name: 'Source Brand', source: 'NOT_A_SOURCE' },
+      status: 'pending',
+      createdAt: '2026-12-30T21:00:00Z',
+    })
+
+    const brands = await store.listBrands()
+    expect(brands).toHaveLength(1)
+    expect(brands[0].source).toBe('OURS')
+  })
+})

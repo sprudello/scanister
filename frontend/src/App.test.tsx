@@ -4,6 +4,31 @@ import * as webauthn from './auth/webauthn'
 import * as installPrompt from './pwa/installPrompt'
 
 vi.mock('./auth/webauthn')
+vi.mock('./offline/CatalogueStore', () => ({
+  getCatalogueStore: vi.fn(async () => ({
+    memoryOnly: false,
+    clearAll: vi.fn(async () => {}),
+    getMeta: vi.fn(async () => ({
+      key: 'sync',
+      cursor: null,
+      serverTime: null,
+      lastSyncedAt: null,
+      userId: null,
+      schemaVersion: 1,
+    })),
+    applySyncResponse: vi.fn(async () => ({
+      key: 'sync',
+      cursor: 0,
+      serverTime: '2026-12-30T12:00:00Z',
+      lastSyncedAt: '2026-12-30T12:00:00Z',
+      userId: 'test-user',
+      schemaVersion: 1,
+    })),
+  })),
+}))
+vi.mock('./app/SyncStatus', () => ({
+  default: () => <div data-testid="sync-status">sync-status</div>,
+}))
 vi.mock('./pwa/registerServiceWorker', () => ({
   onServiceWorkerUpdate: vi.fn((callback) => {
     // Simulate no update available by default
