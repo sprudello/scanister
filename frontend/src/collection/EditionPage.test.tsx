@@ -578,4 +578,51 @@ describe('EditionPage', () => {
       expect(catalogApi.getEditionRevisions).toHaveBeenCalledWith('canonical-id')
     })
   })
+
+  it('shows delete button when isAdmin is true', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" isAdmin={true} />)
+
+    const button = await screen.findByRole('button', { name: /Delete edition/ })
+    expect(button).toBeInTheDocument()
+  })
+
+  it('does not show delete button when isAdmin is false or omitted', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    await screen.findByRole('heading', { name: '330ml' })
+    expect(screen.queryByRole('button', { name: /Delete edition/ })).not.toBeInTheDocument()
+  })
+
+  it('confirming delete calls deleteEditionAdmin with canonical id and navigates to /catalog', async () => {
+    const router = await import('../app/router')
+    const canonicalEdition: EditionDetail = {
+      ...mockEdition,
+      id: 'canonical-id',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(canonicalEdition)
+    vi.mocked(catalogApi.deleteEditionAdmin).mockResolvedValue({
+      id: 'canonical-id',
+      name: '330ml',
+      flavourId: 'f1',
+      deleted: true,
+      deletedAt: '2026-10-01T12:00:00.000Z',
+      deletedBy: 'admin1',
+    })
+
+    render(<EditionPage editionId="alias-id" isAdmin={true} />)
+
+    const deleteButton = await screen.findByRole('button', { name: /Delete edition/ })
+    fireEvent.click(deleteButton)
+
+    const confirmButton = await screen.findByRole('button', { name: 'Confirm delete' })
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => {
+      // Uses canonical id, not the alias prop.
+      expect(catalogApi.deleteEditionAdmin).toHaveBeenCalledWith('canonical-id')
+      expect(router.navigate).toHaveBeenCalledWith('/catalog')
+    })
+  })
 })

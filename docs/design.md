@@ -341,6 +341,36 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 - **Rows:** `sourceEditionName → targetEditionName`, "Merged by {name} on DD.MM.YYYY", status Active or "Undone on DD.MM.YYYY". Active rows with `undoable === true` show an "Undo merge" button revealing inline confirmation ("Undo this merge? The editions will be split again and all data is kept." with "Confirm undo" and "Cancel"); active non-undoable rows show the hint "Only the latest active merge in a chain can be undone." Confirm shows "Undoing…" and disables undo/cancel buttons while in flight; success reloads history and parent edition detail/revision history; failure shows the server ApiError message or generic "Could not undo the merge. Please try again." in an alert and keeps confirmation open.
 - **Tokens:** standard card tokens (`--color-card`, radius 8px), tap targets ≥44px, styles consistent with RevisionHistory, all strings under the existing `merge` i18n block (`history*` keys).
 
+### Admin edition delete/restore controls (E3-S5)
+
+```
+Edition page (admins only):
+│ …                                     │
+│ [Delete edition]                      │  ← secondary danger button, aria-label includes edition name
+│ Delete this edition? It will be       │  ← inline confirmation
+│ hidden from catalogues and collections│
+│ and can be restored by an admin.      │
+│ [Cancel]        [Confirm delete]      │  ← ≥44px; "Deleting…" while in flight
+│ ⚠ Could not delete the edition…       │  ← error alert (server message or generic)
+
+/admin/recycle (DeletedEditionsAdminSection):
+│ [← Back to admin]                     │
+│ Deleted editions                      │
+│ Red Bull Summer                       │  ← edition name (bold)
+│ Red Bull · Regular                    │  ← brandName · flavourName (muted)
+│ Deleted 30.12.2026                     │  ← "Deleted {date}" line
+│ by Jane Doe                            │  ← "by {name}" line; omitted when deletedByName is null
+│ [Restore]                             │  ← per row, aria-label "Restore {name}"
+│ Restore this edition? It will be      │  ← inline confirmation
+│ visible in catalogues and collections │
+│ again.                                │
+│ [Cancel]         [Confirm restore]    │  ← ≥44px; "Restoring…" while in flight
+```
+
+- **Delete control (`DeleteEditionControl`):** on the edition page, visible only to admins (`isAdmin` from `user.role === 'ADMIN'`; the backend still enforces). Secondary danger button opens an inline confirmation ("Delete this edition? It will be hidden from catalogues and collections and can be restored by an admin." with Confirm delete/Cancel); confirming shows "Deleting…", calls `deleteEditionAdmin(edition.id)` (canonical id) and navigates to `/catalog` on success; errors show the server ApiError message or generic "Could not delete the edition. Please try again." in an alert and keep the confirmation open for retry; Cancel clears it.
+- **Recycle page (`DeletedEditionsAdminSection`):** admin-guarded route `/admin/recycle` (also served on refresh/deep links by the SPA fallback), reached from the Admin users page via a "Deleted editions" button; has "Back to admin". Keyed loading ("Loading deleted editions…"), error+retry ("Could not load deleted editions.") and empty ("No deleted editions.") states. Rows newest first: edition name, `brandName · flavourName`, then two separate lines — "Deleted DD.MM.YYYY" and "by {deletedByName}" (the "by" line is omitted when `deletedByName` is null); each row has a Restore button with inline confirmation ("Restore this edition? It will be visible in catalogues and collections again." with Confirm restore/Cancel). Confirm shows "Restoring…" (accessible name "Restoring…") while in flight, other restore buttons are disabled during the request; success reloads the list; errors show the server message or generic "Could not restore the edition. Please try again." in an alert and keep the confirmation open.
+- **Tokens:** tap targets ≥44px, existing danger/secondary button styles, all strings under the existing `catalogAdmin` i18n block and `admin.deletedEditionsButton`; only admins see the controls.
+
 ### Points chip
 
 ```

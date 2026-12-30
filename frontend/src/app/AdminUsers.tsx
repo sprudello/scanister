@@ -7,6 +7,7 @@ import LoadingState from '../components/ui/LoadingState'
 import { formatDate } from '../lib/formatDate'
 import { userFacingError } from '../lib/errors'
 import { notifyUnauthorized } from '../auth/authCache'
+import { navigate } from '../app/router'
 
 type User = {
   id: string
@@ -388,6 +389,11 @@ export default function AdminUsers() {
       </header>
 
       {error && <ErrorState message={error} />}
+
+      {/* Link to deleted editions management */}
+      <Button variant="secondary" onClick={() => navigate('/admin/recycle')}>
+        {en.admin.deletedEditionsButton}
+      </Button>
 
       {/* Invite section */}
       <section className="flex flex-col gap-3">

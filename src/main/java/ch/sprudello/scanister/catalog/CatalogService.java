@@ -468,9 +468,11 @@ public class CatalogService {
 
     Instant now = clock.instant();
 
-    // Check for an existing EAN before validating target rows: a conflict never 404s.
+    // Check for an existing EAN before validating target rows: visible-target conflicts return
+    // the existing mapping while soft-deleted targets return 404 EAN_NOT_FOUND.
     Optional<EanRepository.EanRecord> existing = eanRepository.findByCode(validatedCode);
     if (existing.isPresent()) {
+      requireVisibleEanTarget(existing.get());
       return eanLookupMap(existing.get(), true);
     }
 
@@ -479,6 +481,7 @@ public class CatalogService {
     if (hasFlavour) {
       flavourRepository
           .findById(flavourId)
+          .filter(f -> f.deletedAt() == null)
           .orElseThrow(() ->
               new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
     } else {
@@ -517,6 +520,7 @@ public class CatalogService {
       // Race condition: another request inserted the same EAN. Return the existing one.
       Optional<EanRepository.EanRecord> raced = eanRepository.findByCode(validatedCode);
       if (raced.isPresent()) {
+        requireVisibleEanTarget(raced.get());
         return eanLookupMap(raced.get(), true);
       }
       // Not a duplicate code after all (e.g. FK violation): rethrow the original error.
@@ -532,7 +536,31 @@ public class CatalogService {
             .orElseThrow(
                 () -> new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found"));
 
+    requireVisibleEanTarget(ean);
+
     return eanLookupMap(ean, true);
+  }
+
+  /**
+   * Soft-deleted targets are hidden (E3-S5): an EAN pointing at a deleted flavour or edition no
+   * longer resolves for clients. Throws 404 EAN_NOT_FOUND when the target is gone or deleted.
+   */
+  private void requireVisibleEanTarget(EanRepository.EanRecord ean) {
+    if (ean.flavourId() != null) {
+      java.util.Optional<FlavourRepository.FlavourRecord> flavour =
+          flavourRepository.findById(ean.flavourId());
+      if (flavour.isEmpty() || flavour.get().deletedAt() != null) {
+        throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
+      }
+    }
+    if (ean.editionId() != null) {
+      String resolvedEditionId = canonicalResolver.resolveCanonicalId(ean.editionId());
+      java.util.Optional<EditionRepository.EditionRecord> edition =
+          editionRepository.findById(resolvedEditionId);
+      if (edition.isEmpty() || edition.get().deletedAt() != null) {
+        throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
+      }
+    }
   }
 
   private Map<String, Object> brandMap(BrandRepository.BrandRecord brand) {

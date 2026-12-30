@@ -144,6 +144,31 @@ export type MergeRecord = {
   undoable?: boolean
 }
 
+/** Result of an admin soft-delete or restore action on an edition (E3-S5). */
+export type AdminEditionActionResult = {
+  id: string
+  name: string
+  flavourId: string
+  deleted: boolean
+  deletedAt: string | null
+  deletedBy: string | null
+}
+
+/** An edition that is currently soft-deleted, as listed for admins (E3-S5). */
+export type DeletedEdition = {
+  id: string
+  name: string
+  flavourId: string
+  flavourName: string
+  brandId: string
+  brandName: string
+  deleted: true
+  deletedAt: string
+  deletedBy: string | null
+  /** Display name of the admin who deleted it; may be "Former member". */
+  deletedByName: string | null
+}
+
 export type FlavourDetail = Flavour & {
   brandName: string
   editions: EditionSummary[]
@@ -323,4 +348,25 @@ export function createEan(input: {
   source?: Source
 }): Promise<EanLookup> {
   return apiJson<EanLookup>('/api/eans', { method: 'POST', body: input })
+}
+
+/** Soft-delete an edition as admin (E3-S5). Returns the deleted-edition state. */
+export function deleteEditionAdmin(editionId: string): Promise<AdminEditionActionResult> {
+  return apiJson<AdminEditionActionResult>(
+    `/api/admin/editions/${encodeURIComponent(editionId)}/delete`,
+    { method: 'POST' },
+  )
+}
+
+/** Restore a soft-deleted edition as admin (E3-S5). Returns the restored-edition state. */
+export function restoreEditionAdmin(editionId: string): Promise<AdminEditionActionResult> {
+  return apiJson<AdminEditionActionResult>(
+    `/api/admin/editions/${encodeURIComponent(editionId)}/restore`,
+    { method: 'POST' },
+  )
+}
+
+/** List soft-deleted editions as admin, newest first (E3-S5). */
+export function getDeletedEditionsAdmin(): Promise<DeletedEdition[]> {
+  return apiFetch<DeletedEdition[]>('/api/admin/editions/deleted')
 }

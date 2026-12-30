@@ -887,4 +887,40 @@ describe('AdminUsers', () => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
     })
   })
+
+  it('shows deleted editions button that navigates to /admin/recycle', async () => {
+    const router = await import('../app/router')
+    vi.spyOn(router, 'navigate').mockImplementation(() => {})
+
+    const mockFetch = vi.fn((url: string) => {
+      if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Deleted editions' })).toBeInTheDocument()
+    })
+
+    const deletedButton = screen.getByRole('button', { name: 'Deleted editions' })
+    fireEvent.click(deletedButton)
+
+    expect(router.navigate).toHaveBeenCalledWith('/admin/recycle')
+  })
 })

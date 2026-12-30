@@ -11,6 +11,7 @@ import MergeDialog from '../catalog/MergeDialog'
 import MergeHistory from '../catalog/MergeHistory'
 import NameEditor from '../catalog/NameEditor'
 import RevisionHistory from '../catalog/RevisionHistory'
+import { DeleteEditionControl } from '../admin/AdminCatalogControls'
 import { navigate } from '../app/router'
 import { en } from '../i18n/en'
 import { countryName } from '../lib/countries'
@@ -21,6 +22,8 @@ type Props = {
   editionId: string
   /** When true (e.g. `?addFind=1`), the add-find form is open on first render. */
   initialShowFindForm?: boolean
+  /** When true, shows admin controls like soft-delete (E3-S5). */
+  isAdmin?: boolean
 }
 
 /** Can outline SVG for placeholder when no title photo exists. */
@@ -58,7 +61,7 @@ function errorMessageFor(error: unknown): string {
  * Edition detail page (E1-S7): shows title photo or placeholder, discoverer,
  * owners, places visited, source badge, and "I have it" status with add button.
  */
-export default function EditionPage({ editionId, initialShowFindForm }: Props) {
+export default function EditionPage({ editionId, initialShowFindForm, isAdmin }: Props) {
   const [edition, setEdition] = useState<EditionDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -148,6 +151,15 @@ export default function EditionPage({ editionId, initialShowFindForm }: Props) {
           <Button variant="secondary" onClick={() => setShowMergeDialog(true)}>
             {en.merge.action}
           </Button>
+        )}
+
+        {/* Admin soft-delete (E3-S5) */}
+        {isAdmin === true && (
+          <DeleteEditionControl
+            editionId={edition.id}
+            editionName={edition.name}
+            onDeleted={() => navigate('/catalog')}
+          />
         )}
       </div>
 

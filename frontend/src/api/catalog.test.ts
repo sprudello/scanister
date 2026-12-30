@@ -17,6 +17,9 @@ import {
   mergeEditions,
   getMerges,
   undoMerge,
+  deleteEditionAdmin,
+  restoreEditionAdmin,
+  getDeletedEditionsAdmin,
 } from './catalog'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -895,5 +898,155 @@ describe('undoMerge', () => {
     await undoMerge('m/special')
 
     expect(mockFetch.mock.calls[0][0]).toBe('/api/catalog/merges/m%2Fspecial/undo')
+  })
+})
+
+describe('deleteEditionAdmin', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/admin/editions/{id}/delete and returns the result', async () => {
+    const result = {
+      id: 'e1',
+      name: '330ml',
+      flavourId: 'f1',
+      deleted: true,
+      deletedAt: '2026-10-01T12:00:00.000Z',
+      deletedBy: 'u1',
+    }
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(result))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const parsed = await deleteEditionAdmin('e1')
+
+    expect(parsed.id).toBe('e1')
+    expect(parsed.deleted).toBe(true)
+    expect(parsed.deletedAt).toBe('2026-10-01T12:00:00.000Z')
+    expect(parsed.deletedBy).toBe('u1')
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/admin/editions/e1/delete')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('URL-encodes special characters in the edition id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'e/special',
+        name: 'Test',
+        flavourId: 'f1',
+        deleted: true,
+        deletedAt: '2026-10-01T12:00:00.000Z',
+        deletedBy: 'u1',
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await deleteEditionAdmin('e/special')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/admin/editions/e%2Fspecial/delete')
+  })
+})
+
+describe('restoreEditionAdmin', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs to /api/admin/editions/{id}/restore and returns the result', async () => {
+    const result = {
+      id: 'e1',
+      name: '330ml',
+      flavourId: 'f1',
+      deleted: false,
+      deletedAt: null,
+      deletedBy: null,
+    }
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(result))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const parsed = await restoreEditionAdmin('e1')
+
+    expect(parsed.id).toBe('e1')
+    expect(parsed.deleted).toBe(false)
+    expect(parsed.deletedAt).toBeNull()
+    expect(parsed.deletedBy).toBeNull()
+    const call = mockFetch.mock.calls[0]
+    expect(call[0]).toBe('/api/admin/editions/e1/restore')
+    const init = call[1] as RequestInit & { headers: Record<string, string> }
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(init.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('URL-encodes special characters in the edition id', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        id: 'e/special',
+        name: 'Test',
+        flavourId: 'f1',
+        deleted: false,
+        deletedAt: null,
+        deletedBy: null,
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await restoreEditionAdmin('e/special')
+
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/admin/editions/e%2Fspecial/restore')
+  })
+})
+
+describe('getDeletedEditionsAdmin', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('GETs /api/admin/editions/deleted and returns DeletedEdition[] newest first', async () => {
+    const deleted = [
+      {
+        id: 'e2',
+        name: '500ml',
+        flavourId: 'f1',
+        flavourName: 'Original',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+        deleted: true,
+        deletedAt: '2026-10-02T12:00:00.000Z',
+        deletedBy: 'u1',
+        deletedByName: 'Alice',
+      },
+      {
+        id: 'e1',
+        name: '330ml',
+        flavourId: 'f1',
+        flavourName: 'Original',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+        deleted: true,
+        deletedAt: '2026-10-01T12:00:00.000Z',
+        deletedBy: null,
+        deletedByName: null,
+      },
+    ]
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(deleted))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getDeletedEditionsAdmin()
+
+    expect(result).toHaveLength(2)
+    // Server order (newest first) is preserved.
+    expect(result[0].id).toBe('e2')
+    expect(result[1].id).toBe('e1')
+    expect(result[0].deletedByName).toBe('Alice')
+    expect(mockFetch).toHaveBeenCalledWith('/api/admin/editions/deleted', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
   })
 })

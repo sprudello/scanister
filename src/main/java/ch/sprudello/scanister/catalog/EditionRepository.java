@@ -169,6 +169,87 @@ public class EditionRepository {
   }
 
   /**
+   * Soft-deletes an edition (E3-S5): sets {@code deleted_at}/{@code deleted_by} only while the row
+   * is still active, not merged away, and has no active merged children. Returns the number of
+   * affected rows; 0 means the row is gone, already deleted, merged, or gained a merge since it was
+   * read, so the caller must treat the delete as stale.
+   */
+  public int markDeleted(String id, String deletedBy, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ?, deleted_by = ?, updated_at = ?"
+            + " WHERE id = ? AND deleted_at IS NULL AND merged_into_id IS NULL"
+            + " AND NOT EXISTS (SELECT 1 FROM editions c WHERE c.merged_into_id = editions.id"
+            + " AND c.deleted_at IS NULL)",
+        Timestamps.format(now),
+        deletedBy,
+        Timestamps.format(now),
+        id);
+  }
+
+  /**
+   * Restores a soft-deleted edition (E3-S5): clears the deletion only while the row is still
+   * deleted and not merged away. Returns the number of affected rows; 0 means the row is gone, no
+   * longer deleted, or was merged since it was read, so the caller must treat the restore as stale.
+   */
+  public int restore(String id, Instant now) {
+    return jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = NULL, deleted_by = NULL, updated_at = ?"
+            + " WHERE id = ? AND deleted_at IS NOT NULL AND merged_into_id IS NULL",
+        Timestamps.format(now),
+        id);
+  }
+
+  /** Number of active (non-deleted) editions merged into the given edition. */
+  public int countActiveMergedChildren(String id) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM editions WHERE merged_into_id = ? AND deleted_at IS NULL",
+            Integer.class,
+            id);
+    return count != null ? count : 0;
+  }
+
+  /** Deleted edition with flavour/brand names and the deleting user's display name (E3-S5). */
+  public record DeletedEditionRow(
+      String id,
+      String name,
+      String flavourId,
+      String flavourName,
+      String brandId,
+      String brandName,
+      Instant deletedAt,
+      String deletedBy,
+      String deletedByName) {}
+
+  private static final RowMapper<DeletedEditionRow> DELETED_ROW_MAPPER =
+      (ResultSet rs, int rowNum) ->
+          new DeletedEditionRow(
+              rs.getString("id"),
+              rs.getString("name"),
+              rs.getString("flavour_id"),
+              rs.getString("flavour_name"),
+              rs.getString("brand_id"),
+              rs.getString("brand_name"),
+              Timestamps.parse(rs.getString("deleted_at")),
+              rs.getString("deleted_by"),
+              rs.getString("deleted_by_name"));
+
+  /** Soft-deleted editions with names, newest deletion first (E3-S5 admin list). */
+  public List<DeletedEditionRow> findDeletedWithNames() {
+    return jdbcTemplate.query(
+        "SELECT e.id, e.name, fl.id AS flavour_id, fl.name AS flavour_name,"
+            + " br.id AS brand_id, br.name AS brand_name, e.deleted_at, e.deleted_by,"
+            + " CASE WHEN u.id IS NULL THEN NULL"
+            + " WHEN u.deleted_at IS NOT NULL THEN 'Former member'"
+            + " ELSE u.display_name END AS deleted_by_name"
+            + " FROM editions e JOIN flavours fl ON fl.id = e.flavour_id"
+            + " JOIN brands br ON br.id = fl.brand_id"
+            + " LEFT JOIN users u ON u.id = e.deleted_by"
+            + " WHERE e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC, e.id DESC",
+        DELETED_ROW_MAPPER);
+  }
+
+  /**
    * Active edition ids under the given brand (all active flavours of the brand), ordered by id.
    * Deleted and merged-away editions are excluded, and editions under a soft-deleted flavour are
    * also excluded: they no longer exist for clients, so a rename fan-out must not emit change rows

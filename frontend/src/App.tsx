@@ -14,6 +14,7 @@ import { clearPendingScans } from './offline/PendingScans'
 import AuthScreen from './auth/AuthScreen'
 import About from './app/About'
 import AdminUsers from './app/AdminUsers'
+import { DeletedEditionsAdminSection } from './admin/AdminCatalogControls'
 import BottomNav from './app/BottomNav'
 import type { NavTab } from './app/BottomNav'
 import DeviceCheck from './app/DeviceCheck'
@@ -481,7 +482,7 @@ export default function App() {
   }
 
   // Admin routes: only accessible to authenticated ADMIN users.
-  if (path === '/admin' || path === '/admin/users') {
+  if (path === '/admin' || path === '/admin/users' || path === '/admin/recycle') {
     if (user.role !== 'ADMIN') {
       return (
         <div className="min-h-dvh bg-canvas text-text">
@@ -489,6 +490,17 @@ export default function App() {
           <OfflineBanner forcedOffline={offline} />
           <main className="shell">
             <ErrorState message={en.admin.errors.adminRequired} />
+          </main>
+        </div>
+      )
+    }
+    if (path === '/admin/recycle') {
+      return (
+        <div className="min-h-dvh bg-canvas text-text">
+          {updateAvailable && <UpdateBanner />}
+          <OfflineBanner forcedOffline={offline} />
+          <main className="shell">
+            <DeletedEditionsAdminSection />
           </main>
         </div>
       )
@@ -567,7 +579,12 @@ export default function App() {
               ← {en.editionPage.back}
             </Button>
           </header>
-          <EditionPage key={editionId} editionId={editionId} initialShowFindForm={addFind} />
+          <EditionPage
+            key={editionId}
+            editionId={editionId}
+            initialShowFindForm={addFind}
+            isAdmin={user.role === 'ADMIN'}
+          />
         </main>
       </div>
     )

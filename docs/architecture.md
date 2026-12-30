@@ -302,6 +302,20 @@ Created by migration `V11__edition_merges.sql` (E3-S3). CHECK constraint `source
 | undone_by | TEXT | Nullable; foreign key to `users.id` who reversed the merge (set on undo, E3-S4) |
 | undone_at | TEXT | Nullable; set when merge is reversed |
 
+### catalog_admin_audit
+
+Created by migration `V12__catalog_admin_audit.sql` (E3-S5). Append-only audit trail for admin soft-delete/restore of editions; rows are never updated or deleted and are retained across restores and repeated delete/restore cycles. Index on `(edition_id, created_at)` supports per-edition history lookups.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT (UUID) | Primary key |
+| action | TEXT | `EDITION_DELETE` or `EDITION_RESTORE` (CHECK constraint) |
+| edition_id | TEXT | Foreign key to `editions.id` |
+| actor_id | TEXT | Foreign key to `users.id` (the acting admin) |
+| created_at | TEXT | ISO-8601 UTC timestamp |
+
+**Note:** each admin delete/restore inserts exactly one audit row with the acting admin's id and timestamp in the same transaction as the mutation. The table is server-side only (no endpoint exposes it); `editions.deleted_at`/`deleted_by` remain the current tombstone fields and the deleted-editions list derives from them.
+
 ### photos
 
 | Column | Type | Notes |
@@ -440,7 +454,7 @@ Created by migration `V11__edition_merges.sql` (E3-S3). CHECK constraint `source
 | entity_id | TEXT | Polymorphic entity id (no foreign key; soft-deleted rows remain) |
 | changed_at | TEXT | ISO-8601 UTC timestamp |
 
-**Notes:** `seq` is an AUTOINCREMENT monotonic cursor; clients pass their last synced seq as `cursor`. Change rows are appended in the same transaction as the mutation they describe. V8 already carries `merged_into_id` and `deleted_at` tombstones on editions, merges (E3-S3) record a `FIND` row for each cluster find plus an `EDITION` row for each cluster edition (source and target included) in the same transaction, and undo (E3-S4) records a `FIND` row per find and an `EDITION` row per edition in both split clusters (restored source cluster including child merges into it; target cluster excluding source including side branches) in the same transaction. When the soft-delete and restore endpoints land (E3-S5) they must record the corresponding `EDITION` changes in `sync_changes` in the same transaction as the mutation. Index `idx_sync_changes_entity(entity_type, entity_id)` supports lookups per entity. No pruning/retention yet: a cursor older than min seq − 1 or greater than max seq forces a full snapshot. Migration V9 (E2-S3) adds the `client_mutations` idempotency table used by `POST /api/sync/mutations`.
+**Notes:** `seq` is an AUTOINCREMENT monotonic cursor; clients pass their last synced seq as `cursor`. Change rows are appended in the same transaction as the mutation they describe. V8 already carries `merged_into_id` and `deleted_at` tombstones on editions, merges (E3-S3) record a `FIND` row for each cluster find plus an `EDITION` row for each cluster edition (source and target included) in the same transaction, and undo (E3-S4) records a `FIND` row per find and an `EDITION` row per edition in both split clusters (restored source cluster including child merges into it; target cluster excluding source including side branches) in the same transaction. Soft-delete and restore of editions (E3-S5) each record one `EDITION` change for the deleted/restored edition in the same transaction as the mutation (plus one append-only `catalog_admin_audit` row, see above). Index `idx_sync_changes_entity(entity_type, entity_id)` supports lookups per entity. No pruning/retention yet: a cursor older than min seq − 1 or greater than max seq forces a full snapshot. Migration V9 (E2-S3) adds the `client_mutations` idempotency table used by `POST /api/sync/mutations`.
 
 **Corrections and sync (E3-S2):** every non-no-op name correction records sync change entries in the same transaction as the revision: a brand rename records `BRAND` plus an `EDITION` change for every affected edition under the brand; a flavour rename records `FLAVOUR` plus an `EDITION` change for every affected edition under the flavour; an edition rename records `EDITION`. Affected editions are active only (not soft-deleted, not merged away), so deleted/merged hidden editions are skipped and clients update search/denormalized names for visible editions. This lets offline clients rebuild the denormalized edition `brandName`/`flavourName`/`searchText` from delta pages. The revision history itself (`content_revisions`) is append-only and survives soft delete of the corrected entity; since E3-S3 GET revisions on a merged alias resolves to its canonical edition and returns cluster history across all non-deleted editions in the cluster (newest first, each revision keeping its own `entity_id`).
 
@@ -506,8 +520,9 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 | POST | `/api/admin/users/{id}/recovery` | Generate recovery link for user; returns `{token, url, expiresAt}` |
 | PUT | `/api/admin/users/{id}` | Update user (`{disabled: boolean, role: "ADMIN"|"MEMBER"}`) |
 | DELETE | `/api/admin/users/{id}` | Soft-delete user (row kept for Former member attribution); removes sessions and passkeys |
-| POST | `/api/admin/editions/{id}/delete` | Soft-delete edition (admin only) |
-| POST | `/api/admin/editions/{id}/restore` | Restore soft-deleted edition (admin only) |
+| POST | `/api/admin/editions/{id}/delete` | Soft-delete edition (admin only; E3-S5). Sets `deleted_at`/`deleted_by`, updates `updated_at`, records an `EDITION` sync change and inserts one append-only `catalog_admin_audit` row (`EDITION_DELETE`, actor = calling admin) in one transaction; returns 200 `{id, name, flavourId, deleted: true, deletedAt, deletedBy}`. Errors: unknown id → 404 `EDITION_NOT_FOUND`; already deleted → 409 `EDITION_ALREADY_DELETED`; merged alias → 409 `EDITION_MERGED` with details `{canonicalEditionId}`; canonical edition with active merged children → 409 `EDITION_HAS_MERGES` (undo merges first). Errors leave state/sync/audit unchanged. Deleted editions are hidden from public/member reads (edition detail 404, flavour/brand lists and counts, collections hide the cluster) and EAN lookup returns 404 `EAN_NOT_FOUND` for a deleted stored target; sync snapshots keep the tombstone DTO. |
+| POST | `/api/admin/editions/{id}/restore` | Restore soft-deleted edition (admin only; E3-S5). Clears `deleted_at`/`deleted_by`, updates `updated_at`, records an `EDITION` sync change and inserts one append-only `catalog_admin_audit` row (`EDITION_RESTORE`, actor = calling admin) in one transaction; returns 200 `{id, name, flavourId, deleted: false, deletedAt: null, deletedBy: null}` (response shape unchanged). Errors: unknown id → 404 `EDITION_NOT_FOUND`; not deleted → 409 `EDITION_NOT_DELETED`; merged alias → 409 `EDITION_MERGED` with `{canonicalEditionId}`; normalized name collision with another active edition in the same flavour → 409 `DUPLICATE_EDITION` with details `{existingEditionId}` (deleted edition stays deleted). All finds/photos/EAN rows, bonuses and discoverer/title are unchanged. |
+| GET | `/api/admin/editions/deleted` | List soft-deleted editions (admin only; E3-S5): newest-first (`deleted_at DESC`, id tie-break) array of `{id, name, flavourId, flavourName, brandId, brandName, deleted: true, deletedAt, deletedBy, deletedByName}` (`deletedByName` = deleting admin's display name or "Former member"; null when `deleted_by` is null). |
 
 ### Catalogue
 
@@ -534,8 +549,8 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/eans/{code}` | Look up EAN; returns flavour or edition. Since E3-S3 a merged edition target resolves to its canonical edition in the top-level `editionId` and nested `edition` summary |
-| POST | `/api/eans` | Create EAN mapping (any member); conflict returns existing target (existing conflicts on a merged edition target return the existing canonical-resolved mapping). Since E3-S3 an edition target that is a merged alias resolves to the canonical edition and stores the canonical `edition_id`; deleted target → 404 `EDITION_NOT_FOUND` |
+| GET | `/api/eans/{code}` | Look up EAN; returns flavour or edition. Since E3-S5 a soft-deleted stored target (resolved canonical edition or flavour) returns 404 `EAN_NOT_FOUND` (no deleted summary leak). Since E3-S3 a merged edition target resolves to its canonical edition in the top-level `editionId` and nested `edition` summary |
+| POST | `/api/eans` | Create EAN mapping (any member); conflict returns the existing target for visible (non-deleted) targets — existing conflicts on a merged edition target return the existing canonical-resolved mapping. Since E3-S5, when the existing stored target (resolved canonical edition or flavour) is soft-deleted the request returns 404 `EAN_NOT_FOUND` instead of leaking a deleted summary; creating a new EAN with a soft-deleted flavour target returns 404 `FLAVOUR_NOT_FOUND`. Since E3-S3 an edition target that is a merged alias resolves to the canonical edition and stores the canonical `edition_id`; deleted target → 404 `EDITION_NOT_FOUND` |
 
 ### Open Food Facts contribution (optional)
 
@@ -638,7 +653,7 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 | GET | `/recover/{token}` | 🔓 Validates recovery token; returns user display name plus WebAuthn creation options (`publicKey`) or error if expired/used. Browser navigation (Accept: text/html) serves the SPA page; JSON is returned for fetch/API requests. |
 | POST | `/recover/{token}/complete` | 🔓 Accepts `{credential}`; registers new passkey, revokes old passkeys and sessions, marks token used, creates session |
 
-Client routes `/admin`, `/admin/users`, `/device-check`, `/settings/device-check`, `/device-check/scan`, `/settings/device-check/scan`, `/install-guide`, `/about`, `/scan`, `/create`, `/catalog`, `/catalog/brands/{id}`, `/catalog/flavours/{id}`, `/collection`, `/outbox`, `/pending-scans`, and `/editions/{id}` are served the SPA `index.html` by `PageController`. Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path. Member routes such as `/outbox` and `/pending-scans` are gated client-side: the app renders them only after the auth loading/status/!user guards, so an unauthenticated direct visit shows AuthScreen/Onboarding (the server-side HTML mapping stays public static HTML like the other app routes).
+Client routes `/admin`, `/admin/users`, `/admin/recycle`, `/device-check`, `/settings/device-check`, `/device-check/scan`, `/settings/device-check/scan`, `/install-guide`, `/about`, `/scan`, `/create`, `/catalog`, `/catalog/brands/{id}`, `/catalog/flavours/{id}`, `/collection`, `/outbox`, `/pending-scans`, and `/editions/{id}` are served the SPA `index.html` by `PageController` (including on refresh/deep links). Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path. Member routes such as `/outbox` and `/pending-scans` are gated client-side: the app renders them only after the auth loading/status/!user guards, so an unauthenticated direct visit shows AuthScreen/Onboarding (the server-side HTML mapping stays public static HTML like the other app routes). Admin routes such as `/admin/users` and `/admin/recycle` are likewise gated client-side by the admin guard: a non-admin or unauthenticated direct visit never sees the admin UI (the backend still enforces admin-only endpoints).
 
 **Offline startup:** after one successful sign-in, the app caches the last known user in localStorage (`scanister.lastUser`). If the startup status request fails due to network, the app starts offline with that cached user and an offline hint; the server still requires a valid session cookie (401 clears the cache). When no cached user exists on authenticated startup, the app checks the stored catalogue meta: if its `userId` differs from the active user or is unknown/null, local catalogue/outbox and pending scans are cleared; same-user data with matching meta is kept. The `/device-check/scan` test page is accessible offline via service worker shell.
 
