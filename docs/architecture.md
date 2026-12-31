@@ -475,12 +475,12 @@ Indexes: `idx_feed_events_created_at` on `(created_at DESC, id DESC)` and `idx_f
 
 | Column | Type | Notes |
 |---|---|---|
-| user_id | TEXT | Foreign key to `users.id`; composite primary key with year |
+| user_id | TEXT | Foreign key to `users.id` (`ON DELETE CASCADE`); composite primary key with year |
 | year | INTEGER | Year (e.g. 2026); composite primary key with user_id |
 | payload_json | TEXT | JSON payload with Wrapped stats (cans owned, discoveries, rarest can, etc.) |
 | created_at | TEXT | ISO-8601 UTC timestamp; computed lazily on first request after year ends |
 
-**Primary key:** (`user_id`, `year`). Immutable once created. Year boundaries computed in group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`); timestamps stored as UTC instants.
+**Primary key:** (`user_id`, `year`). Immutable once created. Year boundaries computed in group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`); timestamps stored as UTC instants. Migration `V19__wrapped_snapshots.sql` (E8-S1) creates the table; no extra columns. Insert uses `ON CONFLICT(user_id, year) DO NOTHING` followed by a re-read so a concurrent first view wins.
 
 ### app_metadata
 
@@ -661,8 +661,10 @@ Emission (E7-S1, `src/main/java/ch/sprudello/scanister/feed/`): `DISCOVERY`/`FIN
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/wrapped/years` | List completed years with Wrapped snapshots |
-| GET | `/api/wrapped/{year}` | Get Wrapped snapshot for year (computed lazily on first request) |
+| GET | `/api/wrapped/years` | Requires a session; `Cache-Control: private, no-store`. Returns completed years only (integers, descending) from the earliest activity year (earliest own find `effective_found_at` or own `user_achievements.earned_at` in group time) through `currentYear - 1`, unioned with years that already have a snapshot row whose `year < currentYear` (snapshot rows for the current/future year are excluded); `[]` when the caller has no finds and no achievements and no completed snapshot rows. |
+| GET | `/api/wrapped/{year}` | Requires a session; `Cache-Control: private, no-store`. Completed years only (`year < currentYear` in the group time zone); current/future or non-integer years return 400 `VALIDATION_ERROR`. Returns the stored `payload_json` unchanged when present; otherwise computes, inserts (`ON CONFLICT DO NOTHING`, then re-reads), and returns the stored JSON. Any completed year is accepted, even before activity. |
+
+Payload (stable key order, ISO UTC timestamps): `{userId, year, cansOwned, discoveries, rarestCan, favouriteBrand, bestPlace, achievementsEarned, rankInGroup, activeMembers}`, where `rarestCan` is null or `{editionId, editionName, brandId, brandName, flavourId, flavourName, editionType, ownerCount, rarity, titlePhotoId}`, `favouriteBrand` is null or `{brandId, brandName, editionCount}`, `bestPlace` is null or `{placeText, placeCountry, count}`, and `achievementsEarned` is `[{code, name, tier, icon, earnedAt}]`. Computation uses canonical clusters resolved in memory at computation time from the loaded editions, with the same semantics as `CanonicalResolver` (follow `merged_into_id` up to 50 hops; missing target falls back to the last existing edition, cycle/hop-limit to the original id), skipping clusters whose canonical edition/flavour/brand is soft-deleted or unknown; owners are active users (`disabled_at`/`deleted_at` null) with a find `effective_found_at < yearEndExclusive`. `rarestCan` uses as-of-year-end owner counts and `RarityCalculator.rarity(ownerCount, activeMembers)`; its `titlePhotoId` is the cluster title photo id by year end, frozen in the immutable payload and possibly referring to a photo later deleted (e.g. former-member extra-photo cleanup); `rankInGroup` sums as-of-year-end rarity per distinct owned cluster plus a 10-point discovery bonus, ordered by points desc, discoveries desc, `user.created_at` asc, `user.id` asc (null when the caller is inactive). Approximation: the current active-member set and current canonical/soft-delete state are used for the as-of-year-end view and frozen in the snapshot on first view; no background job computes Wrapped.
 
 ### Health
 

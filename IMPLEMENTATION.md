@@ -65,7 +65,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E7-S3 | Web Push transport and subscription endpoints | `[x]` done |
 | E7-S4 | Notification preferences and bundled push on mutations | `[x]` done |
 | E7-S5 | Push settings UI | `[x]` done |
-| E8-S1 | Yearly Wrapped computation and snapshots | `[ ]` todo |
+| E8-S1 | Yearly Wrapped computation and snapshots | `[x]` done |
 | E8-S2 | Wrapped swipeable cards UI | `[ ]` todo |
 | E9-S1 | Member account self-deletion and discovery preservation | `[ ]` todo |
 | E9-S2 | Mobile, one-hand, accessibility and light-theme polish with real iPhone re-check | `[ ]` todo |
@@ -246,7 +246,7 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 | **achievements** | code PK, name, description, icon, tier BRONZE\|SILVER\|GOLD, secret INTEGER, rule_type, rule_config JSON, active INTEGER, sort_order | 50 data-driven definitions (11 secret); rules are data not code. |
 | **user_achievements** | user_id FK users, achievement_code FK achievements, earned_at, trigger_event_id nullable, PK (user_id, achievement_code) | Earned rows never revoked on merge/undo. |
 | **feed_events** | id UUID PK, type DISCOVERY\|FIND\|ACHIEVEMENT\|FIRST_PLACE_TAKEOVER, actor_user_id NULL FK users, actor_name_snapshot, edition_id NULL FK editions, edition_name_snapshot, meta_json, created_at | Feed events with name snapshots for deleted entities. |
-| **wrapped_snapshots** | user_id FK users, year INTEGER, payload_json, created_at, PK (user_id, year) | Computed lazily on first request after year ends; immutable once created. |
+| **wrapped_snapshots** | user_id FK users ON DELETE CASCADE, year INTEGER, payload_json, created_at, PK (user_id, year) | Computed lazily on first request after year ends; immutable once created. |
 
 **Leader/rank computed not stored.** Ranking is calculated on read from finds and points; no separate ranking table. Feed takeover events are computed in mutation handlers.
 
@@ -401,8 +401,8 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/wrapped/years` | List completed years with Wrapped snapshots. |
-| GET | `/api/wrapped/{year}` | Get Wrapped snapshot for year (computed lazily on first request). |
+| GET | `/api/wrapped/years` | List completed years available for caller (earliest find/achievement year through previous year, completed snapshot rows unioned; [] when no activity/snapshots). |
+| GET | `/api/wrapped/{year}` | Get immutable Wrapped snapshot for a completed year (computed lazily on first request; current/future/invalid year 400). |
 
 ---
 
@@ -469,7 +469,7 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Goal:** Yearly Wrapped as swipeable cards; computed lazily into immutable snapshot, no background work.
 
-#### E8-S1 — Yearly Wrapped computation and snapshots — `[ ]` todo
+#### E8-S1 — Yearly Wrapped computation and snapshots — `[x]` done
 
 **Priority:** Must  
 **Size:** L  
@@ -499,6 +499,8 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 **Docs:** docs/features.md wrapped section, docs/architecture.md API section and assumptions (configurable group timezone year boundaries), docs/implementation-archive.md when done.
 
 **Parallel notes:** Depends on E1-S7 finds, E4-S2 ranking, E6-S1 achievements, E3-S3/E3-S4 merge/undo; central Epic 8 story.
+
+**Done notes:** `V19__wrapped_snapshots.sql` creates `wrapped_snapshots` (user_id FK users ON DELETE CASCADE, year INTEGER, payload_json, created_at, PK (user_id, year)); migration count assertions updated to 19; `WrappedMigrationTest` covers V18→V19 upgrade preserving data, fresh to 19, PK and FK cascade. Package `wrapped/`: `WrappedRepository` (parameterized snapshot select/insert `ON CONFLICT(user_id, year) DO NOTHING` + re-read, activity/achievement/effective-find query helpers), `WrappedService` (injected `Clock` + group `ZoneId`; yearStart/yearEndExclusive Jan 1 local zone → Instant, currentYear in group zone, completed years only; malformed/non-positive/overflow/current/future year → 400 `VALIDATION_ERROR`; `/years` = completed years descending from earliest own find `effective_found_at` year or own achievement `earned_at` year in group zone through `currentYear-1` inclusive, union completed snapshot rows `year < currentYear`, [] when no activity and no completed snapshots; `/{year}` returns stored `payload_json` byte-for-byte immutable if exists else computes, inserts, re-reads; allEditions/allFinds/allUsers/allFlavours/allBrands loaded once per computation, canonical ids resolved in memory from loaded editions map matching `CanonicalResolver` 50-hop/missing-target/cycle semantics; payload key order `{userId,year,cansOwned,discoveries,rarestCan,favouriteBrand,bestPlace,achievementsEarned,rankInGroup,activeMembers}` with documented as-of-year-end definitions/approximations: canonical active clusters skipping deleted canonical/flavour/brand, active users, discoverer earliest find with photo ordered effective_found_at/received_at/id, rarestCan lowest as-of ownerCount then highest rarity with current activeMembers then editionName/editionId, titlePhotoId by year end (may later point to deleted photo, documented), favouriteBrand cluster counts tie name/id, bestPlace exact country/text group with tie country asc null last/text asc null last, achievementsEarned caller rows in year order earned_at/code asc secrets fully included, rankInGroup points as-of year end sum distinct cluster rarities (k as-of owners, current activeMembers) + 10 discoverer bonus active members, ties points/discoveries desc then created_at/id asc, former member excluded/inactive null, activeMembers current count), `WrappedController` GET `/api/wrapped/years` and `/api/wrapped/{year}` auth + `Cache-Control: private, no-store`. Tests: `WrappedIntegrationTest` (16: CET boundaries, DST, /years gaps/union/descending, invalid/current/future/0/-1/overflow years 400, lazy immutability after data changes, empty no-data year, merged/deleted canonical, ties rarest/favourite/bestPlace, rank as-of year end/former member/ties, achievements year filter/secret/missing definition, auth 401/no-store, invalid year inputs, concurrent first view one identical snapshot row, two users same year own data/scoped rows), `WrappedSydneyZoneIntegrationTest` (2: non-default `Australia/Sydney` AEDT/DST boundaries + discriminating current-year instant), `WrappedMigrationTest` (4). Docs: features Wrapped section definitions/approximations, architecture wrapped_snapshots/API/payload/assumptions. Verified: full backend 818 tests 0 failures BUILD SUCCESS; Spotless clean; check-docs OK; two knobler reviews + verification re-review after fix (in-memory canonical resolution/single loads N+1 fix, discriminating Sydney test, invalid/concurrent/cross-user tests, docs union/[]/titlePhotoId wording). Residual: Wrapped UI is E8-S2; rank/canonical/deleted state frozen at first view approximation documented.
 
 #### E8-S2 — Wrapped swipeable cards UI — `[ ]` todo
 

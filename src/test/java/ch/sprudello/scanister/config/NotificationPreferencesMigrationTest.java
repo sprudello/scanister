@@ -22,14 +22,14 @@ class NotificationPreferencesMigrationTest {
   private static final String TS = "2026-01-01T00:00:00.000Z";
 
   @Test
-  void freshDatabaseMigratesTo18WithNotificationPreferences() throws Exception {
+  void freshDatabaseMigratesTo19WithNotificationPreferences() throws Exception {
     Path dbFile = Files.createTempFile("scanister-e7s4-fresh-", ".db");
     try (Connection connection = openConnection(dbFile)) {
       DataSource dataSource = new SingleConnectionDataSource(connection, true);
 
       Flyway flyway =
           Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
-      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(18);
+      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
 
       assertThat(tableExists(dataSource, "notification_preferences")).isTrue();
       assertThat(columnNames(dataSource, "notification_preferences"))
@@ -76,7 +76,11 @@ class NotificationPreferencesMigrationTest {
           TS);
 
       Flyway latest =
-          Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
+          Flyway.configure()
+              .locations("classpath:db/migration")
+              .dataSource(dataSource)
+              .target("18")
+              .load();
       assertThat(latest.migrate().migrationsExecuted).isEqualTo(1);
 
       assertThat(tableExists(dataSource, "notification_preferences")).isTrue();

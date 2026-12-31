@@ -100,14 +100,14 @@ class AchievementsMigrationTest {
   }
 
   @Test
-  void freshDatabaseMigratesTo18WithEmptyAchievementTables() throws Exception {
+  void freshDatabaseMigratesTo19WithEmptyAchievementTables() throws Exception {
     Path dbFile = Files.createTempFile("scanister-e6s1-fresh-", ".db");
     try (Connection connection = openConnection(dbFile)) {
       DataSource dataSource = new SingleConnectionDataSource(connection, true);
 
       Flyway flyway =
           Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
-      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(18);
+      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
 
       assertThat(tableExists(dataSource, "achievements")).isTrue();
       assertThat(tableExists(dataSource, "user_achievements")).isTrue();
