@@ -51,7 +51,8 @@ class SpaPageControllerTest {
         "/catalog/brands/abc-123",
         "/catalog/flavours/abc-123",
         "/members/abc-123",
-        "/wishlist"
+        "/wishlist",
+        "/wrapped"
       })
   void spaPagesServeIndexHtmlForBrowserNavigation(String path) throws Exception {
     mockMvc

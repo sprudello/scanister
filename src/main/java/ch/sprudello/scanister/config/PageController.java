@@ -37,7 +37,8 @@ public class PageController {
     "/scan",
     "/catalog",
     "/search",
-    "/wishlist"
+    "/wishlist",
+    "/wrapped"
   })
   public ResponseEntity<Resource> page() {
     return spaPageService.index();

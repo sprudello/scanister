@@ -178,6 +178,12 @@ vi.mock('./points/Leaderboard', () => ({
 vi.mock('./achievement/AchievementsScreen', () => ({
   default: () => <div data-testid="achievements-screen">achievements-screen</div>,
 }))
+vi.mock('./wrapped/WrappedScreen', () => ({
+  default: () => <div data-testid="wrapped-screen">wrapped-screen</div>,
+}))
+vi.mock('./wrapped/WrappedBanner', () => ({
+  default: () => <div data-testid="wrapped-banner-mock">wrapped-banner-mock</div>,
+}))
 vi.mock('./feed/FeedScreen', () => ({
   default: () => <div data-testid="feed-screen">feed-screen</div>,
 }))
@@ -1132,6 +1138,84 @@ describe('App', () => {
       expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
     })
     expect(screen.queryByTestId('achievements-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('Me tab shows a Wrapped button that navigates to /wrapped', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const wrappedButton = await screen.findByRole('button', { name: en.me.wrapped })
+    fireEvent.click(wrappedButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/wrapped')
+    })
+    expect(screen.getByTestId('wrapped-screen')).toBeInTheDocument()
+  })
+
+  it('renders WrappedScreen when path is /wrapped', async () => {
+    window.history.replaceState({}, '', '/wrapped')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('wrapped-screen')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /wrapped navigates to / and shows the Me tab', async () => {
+    window.history.replaceState({}, '', '/wrapped')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('wrapped-screen')).toBeInTheDocument()
+    })
+    const backButton = screen.getByRole('button', { name: en.wrapped.back })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /wrapped', async () => {
+    window.history.replaceState({}, '', '/wrapped')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('wrapped-screen')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 

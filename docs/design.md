@@ -539,6 +539,14 @@ Route `/settings/notifications` (authenticated member route, served on refresh/d
 - **State precedence:** server-disabled, then iOS-not-standalone install instructions, then unsupported-browser message, then controls — in that order, with no permission prompt before the controls are shown.
 - **One-hand:** device actions (Enable/Resubscribe, Unsubscribe, Send test notification) sit below the switches in thumb reach; all buttons are ≥44px. The current subscription status is shown as a `role="status"` line above the switches. All strings live in the `pushSettings` i18n block (`frontend/src/i18n/en.ts`).
 
+### Wrapped cards (E8-S2)
+
+Route `/wrapped` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the Me tab "Wrapped" button after Achievements. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`). A January banner on the Me tab (previous year's Wrapped available and not yet seen) also links here.
+
+- **Deck:** seven cards in fixed order — cans owned, discoveries, rarest can, favourite brand, best place, achievements earned, rank in group — in a single horizontal, transform-based carousel (`translateX(-index * 100%)`) with snap-style one-card-at-a-time movement. Navigation: touch/pointer swipe past a 50px threshold, previous/next buttons, ArrowLeft/ArrowRight when the deck is focused, and progress dots. The transition is disabled under `prefers-reduced-motion` (`motion-reduce:transition-none`).
+- **Cards:** shared `Card` style (navy `#1F2A47` in dark theme) with a gold (`#F5A623`) heading and big count/rank numerals; gold is used for headings, counts, the active progress dot, and primary buttons (the selected year button and the January banner button). The rank card shows a large "#rank" with "Rank {rank} of {activeMembers}" below it. The rarest-can card shows the title photo preview (same-origin, session cookie) or a muted "No photo" placeholder box; null fields render a muted message instead of an empty card. Achievement tiers use the existing bronze/silver/gold tier colors.
+- **One-hand and accessibility:** previous/next buttons and progress dots are ≥44px tap targets; the deck is keyboard-focusable with a polite live region announcing "Card X of 7: <title>". The year selector uses ≥44px buttons with `aria-pressed` for the selected year. All strings live in the `wrapped` i18n block (`frontend/src/i18n/en.ts`).
+
 ### Progress bar text "34 of 52"
 
 ```
