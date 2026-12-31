@@ -223,18 +223,20 @@ On desktop (viewport > 600px), the app is centred in a phone-width column (max ~
 
 ## Visual examples
 
-### Achievement badge
+### Achievement badge (E6-S2)
+
+Implemented as `AchievementBadge` (`frontend/src/achievement/AchievementBadge.tsx`) on the `/achievements` route (`AchievementsScreen`, reachable from the Me tab after the Leaderboard button; back returns to the Me tab).
 
 ```
-┌─────────────────────┐
-│  🏆 Gold            │  ← gold icon + tier label
-│  First Discovery    │  ← achievement name (bold)
-│  Found your first   │  ← description (muted, 14px)
-│  can in the group   │
-└─────────────────────┘
+┌──────────────────────────────┐
+│ [icon] Gold    [Secret] [Earned] │  ← 28px line icon + tier label + markers
+│ First Discovery               │  ← achievement name (bold, wraps)
+│ Found your first can          │  ← description (muted)
+│ Earned 02.01.2026             │  ← earned date line
+└──────────────────────────────┘
 ```
 
-Background: `--color-card`, border-radius 8px, padding 16px. Icon: 32px gold trophy. Secret achievements show a lock icon until earned.
+Background: `--color-card`, border-radius 8px, padding 16px (the shared `Card` component). Icon: 28px simple line SVG, stroke `currentColor`, `aria-hidden`, from a fixed icon-key map (17 keys from the data; unknown keys fall back to `can`). Tier label and icon use the tier color tokens `--color-bronze` / `--color-silver` / `--color-gold` (dark: `#E2A65A` / `#CBD5E1` / `#F5A623`; light: `#8A5A1F` / `#5B6472` / `#8C6200`); the tier tokens are used for the tier label/icon (the GOLD tier uses `--color-gold` only for its tier label/icon), while the earned marker pill uses the shared `--color-accent` token (same hex `#F5A623` as dark gold). Unearned non-secret badges show a "Progress: {current} of {target}" line when `progress` is present. Locked secret placeholders show a lock icon in the muted color, the name "???", and "Secret achievement — earn it to reveal.", with Secret and one Locked marker and no tier label; their hidden fields are not rendered. The screen lists earned achievements first by `sortOrder` ascending, then unearned in server definition order (locked secret placeholders keep their definition slot), with a "{earned} of {total} earned" summary line.
 
 ### Edition placeholder (grey card with can outline)
 

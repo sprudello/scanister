@@ -2,6 +2,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import App from './App'
 import * as webauthn from './auth/webauthn'
 import * as installPrompt from './pwa/installPrompt'
+import { en } from './i18n/en'
 
 vi.mock('./auth/webauthn')
 vi.mock('./offline/CatalogueStore', () => ({
@@ -173,6 +174,9 @@ vi.mock('./points/PointsBreakdown', () => ({
 }))
 vi.mock('./points/Leaderboard', () => ({
   default: () => <div data-testid="leaderboard">leaderboard</div>,
+}))
+vi.mock('./achievement/AchievementsScreen', () => ({
+  default: () => <div data-testid="achievements-screen">achievements-screen</div>,
 }))
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
@@ -1044,6 +1048,84 @@ describe('App', () => {
     })
     // Should show AuthScreen, not Leaderboard
     expect(screen.queryByTestId('leaderboard')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('Me tab shows an Achievements button that navigates to /achievements', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const achievementsButton = await screen.findByRole('button', { name: en.me.achievements })
+    fireEvent.click(achievementsButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/achievements')
+    })
+    expect(screen.getByTestId('achievements-screen')).toBeInTheDocument()
+  })
+
+  it('renders AchievementsScreen when path is /achievements', async () => {
+    window.history.replaceState({}, '', '/achievements')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('achievements-screen')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /achievements navigates to /', async () => {
+    window.history.replaceState({}, '', '/achievements')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('achievements-screen')).toBeInTheDocument()
+    })
+    const backButton = screen.getByRole('button', { name: en.achievements.back })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /achievements', async () => {
+    window.history.replaceState({}, '', '/achievements')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('achievements-screen')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 

@@ -31,6 +31,7 @@ class SpaPageControllerTest {
         "/admin",
         "/admin/recycle",
         "/admin/users",
+        "/achievements",
         "/collection",
         "/create",
         "/device-check",

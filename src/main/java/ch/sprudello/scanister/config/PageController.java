@@ -21,6 +21,7 @@ public class PageController {
     "/admin",
     "/admin/recycle",
     "/admin/users",
+    "/achievements",
     "/collection",
     "/create",
     "/device-check",

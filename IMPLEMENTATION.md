@@ -58,8 +58,8 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E11-S4 | Searchable one-hand country picker | `[x]` done (before Epic 6) |
 | E11-S5 | Known barcode edition choice, multiple editions per EAN and Add edition entry points | `[x]` done (before Epic 6) |
 | E6-S1 | Achievement store, rule engine and evaluation | `[x]` done |
-| E6-S2 | Achievements screen and badge UI | `[ ]` todo |
-| E6-S3 | Achievement persistence across merges, undo, deletes and account deletion | `[ ]` todo |
+| E6-S2 | Achievements screen and badge UI | `[x]` done |
+| E6-S3 | Achievement persistence across merges, undo, deletes and account deletion | `[~]` in progress |
 | E7-S1 | Feed event log, emission and API | `[ ]` todo |
 | E7-S2 | Feed screen | `[ ]` todo |
 | E7-S3 | Web Push transport and subscription endpoints | `[ ]` todo |
@@ -493,7 +493,7 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Parallel notes:** Depends on E4-S2 ranking, E3-S3 merge, E3-S4 undo, E3-S5 delete; central Epic 6 story.
 
-#### E6-S2 — Achievements screen and badge UI — `[ ]` todo
+#### E6-S2 — Achievements screen and badge UI — `[x]` done
 
 **Priority:** Must  
 **Size:** M  
@@ -523,7 +523,9 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Parallel notes:** Depends on E6-S1 achievement engine and E0-S7 shell; can run after both complete.
 
-#### E6-S3 — Achievement persistence across merges, undo, deletes and account deletion — `[ ]` todo
+**Done notes:** Implemented `frontend/src/api/achievements.ts` (`getAchievements()`, `getMyAchievements()`, nullable hidden fields for locked secrets), `frontend/src/achievement/AchievementBadge.tsx` (Card badge with `data-testid="achievement-badge"` and `data-tier`/`data-earned`/`data-locked`; 28px line-SVG icon map for all 17 data keys with `can` fallback; lock icon for locked secrets; single `isLockedSecret = locked || (secret && !earned)` gates name/description/icon/tier/`data-locked`/`data-tier`; tier tokens `--color-bronze`/`--color-silver`/`--color-gold` dark+light; Secret/Locked/Earned markers; earned date via `formatDate`; progress line only for unearned non-secret with `progress != null`), and `frontend/src/achievement/AchievementsScreen.tsx` (self-fetch `GET /api/achievements/me`, loading/error+retry/empty states, heading, `{earned} of {total} earned` summary, earned first by `sortOrder` ascending then unearned in server definition order preserving locked-secret slots, 50 items). Authenticated route `/achievements` from the Me tab after Leaderboard (`PageController` allowlist + `SpaPageControllerTest`), back returns to the Me tab, unauthenticated direct visit shows AuthScreen. All texts in `achievements` + `me.achievements` i18n keys. Docs: `docs/features.md` UI (E6-S2) subsection, `docs/design.md` badge section. Verified: frontend `npm run format:check`, `npm run lint`, `npm test` (99 files / 2407 tests), `npm run build`; backend full suite 680 tests; Spotless; `python3 scripts/check-docs.py`; real-browser phone-size check (390x844, virtual WebAuthn admin: Me -> Achievements -> 50 badges, 0 of 50 earned, 11 locked `???` placeholders -> Back to Me, no browser errors); two knobler reviews + re-reviews clean after fixes (single hidden flag for tier/icon/data attributes, one Locked marker, unearned definition order, defensive secret-leak fixtures with populated hidden fields, i18n test strings, 50 all-locked test, docs wording).
+
+#### E6-S3 — Achievement persistence across merges, undo, deletes and account deletion — `[~]` in progress
 
 **Priority:** Must  
 **Size:** M  

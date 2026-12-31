@@ -34,6 +34,7 @@ import MemberCollection from './collection/MemberCollection'
 import WishList from './collection/WishList'
 import PointsBreakdown from './points/PointsBreakdown'
 import Leaderboard from './points/Leaderboard'
+import AchievementsScreen from './achievement/AchievementsScreen'
 import BrandList from './catalog/BrandList'
 import FlavourList from './catalog/FlavourList'
 import FlavourPage from './catalog/FlavourPage'
@@ -727,6 +728,33 @@ export default function App() {
     )
   }
 
+  // Achievements route: /achievements (E6-S2), reachable from the Me tab.
+  // Authenticated member route like /leaderboard.
+  if (path === '/achievements') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('me')
+                navigate('/')
+              }}
+              aria-label={en.achievements.back}
+            >
+              ← {en.achievements.back}
+            </Button>
+          </header>
+          <AchievementsScreen />
+        </main>
+      </div>
+    )
+  }
+
   // Member collection route: /members/{userId} (E5-S4), reachable from the
   // leaderboard. Authenticated member route like /leaderboard.
   if (path.startsWith('/members/')) {
@@ -851,6 +879,9 @@ export default function App() {
         </Button>
         <Button variant="secondary" onClick={() => navigate('/leaderboard')}>
           {en.points.leaderboardButton}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/achievements')}>
+          {en.me.achievements}
         </Button>
         <Button variant="secondary" onClick={() => navigate('/outbox')}>
           {en.me.outbox}

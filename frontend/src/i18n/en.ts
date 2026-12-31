@@ -325,6 +325,7 @@ export const en = {
     testResult: 'Test push sent: {delivered} delivered, {failed} failed.',
   },
   me: {
+    achievements: 'Achievements',
     deviceCheck: 'Device check',
     installGuide: 'Install guide',
     admin: 'Admin',
@@ -703,6 +704,24 @@ export const en = {
     leaderboardYou: 'You',
     rarityExplanation:
       "Rarity is 5 when you are the only active member and own the edition, and 0 when nobody owns it; otherwise it is 1 + floor(4 * (M - k) / (M - 1)), where M is the number of active members (not disabled or deleted) and k is the number of distinct active owners of the edition's canonical cluster, clamped to 1-5.",
+  },
+  achievements: {
+    back: 'Back',
+    title: 'Achievements',
+    summary: '{earned} of {total} earned',
+    loading: 'Loading achievements…',
+    loadFailed: 'Could not load your achievements.',
+    empty: 'No achievements yet.',
+    lockedSecretName: '???',
+    lockedSecretDescription: 'Secret achievement — earn it to reveal.',
+    progressLabel: 'Progress: {current} of {target}',
+    earnedOn: 'Earned {date}',
+    tierBronze: 'Bronze',
+    tierSilver: 'Silver',
+    tierGold: 'Gold',
+    secretLabel: 'Secret',
+    earnedLabel: 'Earned',
+    lockedLabel: 'Locked',
   },
   sync: {
     idle: 'Catalogue not synced yet',
