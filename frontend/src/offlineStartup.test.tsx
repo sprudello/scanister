@@ -47,9 +47,6 @@ vi.mock('./offline/CatalogueStore', () => ({
     })),
   })),
 }))
-vi.mock('./app/SyncStatus', () => ({
-  default: () => <div data-testid="sync-status">sync-status</div>,
-}))
 vi.mock('./pwa/registerServiceWorker', () => ({
   onServiceWorkerUpdate: vi.fn((callback) => {
     callback(false)

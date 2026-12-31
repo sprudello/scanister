@@ -72,6 +72,7 @@ describe('SyncScreen', () => {
 
     expect(screen.getByText('Catalogue not synced yet')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sync now' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sync now' })).toHaveClass('self-start')
     expect(screen.queryByText(/Last synced:/)).not.toBeInTheDocument()
     expect(screen.getByTestId('sync-details')).toHaveAttribute('aria-live', 'polite')
   })

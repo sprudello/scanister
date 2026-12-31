@@ -802,7 +802,7 @@ The Me tab renders no edition list, no rarity explanation, no passkey form and n
 
 ### Sync subpage
 
-`/settings/sync` renders `SyncScreen` (`frontend/src/settings/SyncScreen.tsx`, given the sync manager in `frontend/src/App.tsx`) with a back button to `/settings`. It shows the current phase, the last sync as date and time via `formatDateTime` (`frontend/src/lib/formatDate.ts`, `DD.MM.YYYY HH:MM`), a memory-only warning when applicable, and a Sync now button (labelled Retry in the error phase, disabled while syncing). The "Waiting to sync" (`/outbox`) and "Pending scans" (`/pending-scans`) rows are rendered below the status card in the same component, so they stay reachable from this page. The global `SyncStatus` card still renders in the authenticated home shell (`frontend/src/App.tsx`).
+`/settings/sync` renders `SyncScreen` (`frontend/src/settings/SyncScreen.tsx`, given the sync manager in `frontend/src/App.tsx`) with a back button to `/settings`. It shows the current phase, the last sync as date and time via `formatDateTime` (`frontend/src/lib/formatDate.ts`, `DD.MM.YYYY HH:MM`), a memory-only warning when applicable, and a Sync now button (labelled Retry in the error phase, disabled while syncing). The "Waiting to sync" (`/outbox`) and "Pending scans" (`/pending-scans`) rows are rendered below the status card in the same component, so they stay reachable from this page. Sync status and the Sync now button live only on this page — not in the authenticated home shell or other tabs.
 
 ### Back navigation
 

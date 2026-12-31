@@ -49,7 +49,7 @@ export default function SyncScreen({ manager }: Props) {
           }}
           disabled={state.phase === 'syncing'}
           aria-busy={state.phase === 'syncing' || undefined}
-          className="inline-flex min-h-11 items-center justify-center rounded-lg border border-text/25 bg-canvas px-4 py-3 text-center text-text hover:bg-card disabled:opacity-50"
+          className="inline-flex min-h-11 self-start items-center justify-center rounded-lg border border-text/25 bg-canvas px-4 py-3 text-center text-text hover:bg-card disabled:opacity-50"
         >
           {state.phase === 'error' ? en.sync.retry : en.sync.syncNow}
         </button>

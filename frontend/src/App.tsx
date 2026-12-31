@@ -56,7 +56,6 @@ import LoadingState from './components/ui/LoadingState'
 import OfflineBanner from './components/ui/OfflineBanner'
 import PendingBanner from './app/PendingBanner'
 import UpdateBanner from './components/ui/UpdateBanner'
-import SyncStatus from './app/SyncStatus'
 import { createSyncManager } from './offline/SyncManager'
 import type { SyncManager } from './offline/SyncManager'
 import { onServiceWorkerUpdate } from './pwa/registerServiceWorker'
@@ -1142,7 +1141,6 @@ export default function App() {
         </div>
         <ThemeToggle theme={theme} onToggle={handleThemeToggle} />
       </header>
-      <SyncStatus manager={syncManager} />
       <main className="shell pt-4">
         <section aria-label={en.nav[activeTab]}>{tabContent[activeTab]}</section>
       </main>

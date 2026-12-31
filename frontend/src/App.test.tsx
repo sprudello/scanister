@@ -51,9 +51,6 @@ vi.mock('./offline/CatalogueStore', () => ({
     })),
   })),
 }))
-vi.mock('./app/SyncStatus', () => ({
-  default: () => <div data-testid="sync-status">sync-status</div>,
-}))
 vi.mock('./pwa/registerServiceWorker', () => ({
   onServiceWorkerUpdate: vi.fn((callback) => {
     // Simulate no update available by default
@@ -1828,6 +1825,9 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
+    // No global sync status / Sync now in the home shell.
+    expect(screen.queryByRole('button', { name: en.sync.syncNow })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sync-status')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
     fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
@@ -2568,6 +2568,9 @@ describe('App', () => {
     expect(screen.queryByRole('button', { name: en.me.installGuide })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: en.me.about })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: en.me.deleteAccount })).not.toBeInTheDocument()
+    // Sync status / Sync now live only on /settings/sync, not in the home shell.
+    expect(screen.queryByRole('button', { name: en.sync.syncNow })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sync-status')).not.toBeInTheDocument()
   })
 
   it('Me Settings row navigates to /settings', async () => {
