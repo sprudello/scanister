@@ -4,7 +4,7 @@
 
 ## Status overview
 
-Epic 0, Epic 1, Epic 3, Epic 4, Epic 5 and Epic 11 are complete (all archived; Epic 11 feedback stories done before Epic 6); **Epic 2 is reopened** after the first real-iPhone offline test failed (offline screens still relied on API calls, see E2-S7 done); later stories below are `[ ]` todo unless marked otherwise.
+Epic 0, Epic 1, Epic 3, Epic 4, Epic 5, Epic 6 and Epic 11 are complete (all archived; Epic 11 feedback stories done before Epic 6); **Epic 2 is reopened** after the first real-iPhone offline test failed (offline screens still relied on API calls, see E2-S7 done); later stories below are `[ ]` todo unless marked otherwise.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -457,106 +457,7 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 
 ### Epic 6 — Achievements (Milestone M6)
 
-**Goal:** Many data-driven achievements (50 definitions, 11 secret) that reward finding, discovering and catalogue care, never drinking amounts/speed or per-day quantities; adding one later is data-only; earned stay after merge.
-
-#### E6-S1 — Achievement store, rule engine and evaluation — `[x]` done
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E4-S2, E3-S3, E3-S4, E3-S5  
-
-**Goal:** Implement achievement store with 50 data-driven definitions (11 secret), rule_type registry covering all 31 rule types from docs/achievements.md, synchronous evaluation after relevant mutations and on GET /api/achievements/me, insert-only user_achievements that never revoke, secret achievements hidden until earned, and expose newly earned codes for feed integration.
-
-**Design:**
-- Migrations `achievements` (code PK, name, description, icon, tier BRONZE|SILVER|GOLD, secret INTEGER, rule_type, rule_config JSON, active INTEGER, sort_order) and `user_achievements` (user_id FK, achievement_code FK, earned_at, trigger_event_id nullable, PK pair).
-- Seed 50 definitions from docs/achievements.md as data in `src/main/resources/achievements.json` (loaded/upserted idempotently at startup; adding a new achievement for an existing rule type requires only data/JSON change, no Java code; config doc notes new rule types need engine support).
-- Implement rule_type registry with config JSON covering all 31 rule types listed in docs/achievements.md: OWNED_COUNT, FIRST_GROUP_FIND, DISCOVERY_COUNT, CREATED_EDITION_COUNT, DISTINCT_DISCOVERED_FLAVOURS, DISTINCT_OWNED_BRANDS, SINGLE_BRAND_OWNED_COUNT, SOLO_OWNED_COUNT, DISCOVERED_EDITION_OWNERS, DISCOVERY_RANK, POINTS_RANK, FLAVOUR_COMPLETE, FLAVOUR_COMPLETE_COUNT, BRAND_COMPLETE, DIRECT_EAN_OWNED_COUNT, FLAVOUR_MULTI_EAN_OWNED, DISTINCT_FIND_COUNTRIES, FINDS_WITH_PLACE_COUNT, TIME_WINDOW, EAN_CONTAINS, **EAN_CONTAINS_PALINDROME**, UPLOAD_DELAY_DAYS, OFFLINE_DISCOVERY_WAIT_DAYS, SOLE_OWNER_DAYS, EXACT_TIME, DISCOVERED_AGE_DAYS, LONE_COUNTRY_FIND, EAN_MAPPINGS_ADDED, CORRECTIONS_MADE, ACTIVE_MERGES_MADE, EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT.
-- Evaluate synchronously after relevant mutations (find, edition create/edit/merge/undo/delete/restore, EAN add, correction, photo, account enable/disable) and on GET `/api/achievements/me` (lazy catch-up for newly added achievements and time-based rules like DUST_COLLECTOR, which evaluate based on current time when user reads; no background jobs).
-- Evaluation uses Clock injectable and canonical merged data; insert-only `user_achievements` with insert-or-ignore never revoke.
-- Secret achievements omitted from DTO until earned (name/description/rule/icon hidden, return locked secret placeholder); earned insert returns newly earned codes for feed integration in E7-S1 (no feed table needed yet; expose an event/hook interface or return list).
-- Endpoints `GET /api/achievements` (all defs, secret hidden unless earned by caller, includes earned state/tier/icon/rule text), `GET /api/achievements/me` (earned with earned_at and progress? progress optional; include definitions + earned).
-- Transactional same transaction (simpler) for evaluation and mutation.
-
-**Areas and files:** Migration for achievements/user_achievements, `src/main/resources/achievements.json`, `src/main/java/ch/sprudello/scanister/achievement/AchievementController.java`, `AchievementService.java`, `RuleEngine.java`, `src/main/java/ch/sprudello/scanister/achievement/rules/*.java` (one per rule type), update mutation handlers to call evaluation, focused tests, docs.
-
-**Shared contracts:** achievements/user_achievements table schema; 50 seeded definitions from JSON; rule_type registry with 31 types; evaluation hook interface for feed integration; GET /api/achievements and /api/achievements/me endpoints; secret hiding logic.
-
-**Acceptance criteria:** Migrations create achievements and user_achievements tables; 50 definitions seeded from docs/achievements.md as JSON data loaded/upserted idempotently at startup; adding new achievement for existing rule type requires only data change (test with test definition); rule_type registry covers all 31 types (OWNED_COUNT, FIRST_GROUP_FIND, DISCOVERY_COUNT, CREATED_EDITION_COUNT, DISTINCT_DISCOVERED_FLAVOURS, DISTINCT_OWNED_BRANDS, SINGLE_BRAND_OWNED_COUNT, SOLO_OWNED_COUNT, DISCOVERED_EDITION_OWNERS, DISCOVERY_RANK, POINTS_RANK, FLAVOUR_COMPLETE, FLAVOUR_COMPLETE_COUNT, BRAND_COMPLETE, DIRECT_EAN_OWNED_COUNT, FLAVOUR_MULTI_EAN_OWNED, DISTINCT_FIND_COUNTRIES, FINDS_WITH_PLACE_COUNT, TIME_WINDOW, EAN_CONTAINS, **EAN_CONTAINS_PALINDROME**, UPLOAD_DELAY_DAYS, OFFLINE_DISCOVERY_WAIT_DAYS, SOLE_OWNER_DAYS, EXACT_TIME, DISCOVERED_AGE_DAYS, LONE_COUNTRY_FIND, EAN_MAPPINGS_ADDED, CORRECTIONS_MADE, ACTIVE_MERGES_MADE, EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT); **minimum active members precondition:** PODIUM, LEADER_OF_THE_PACK, TRENDSETTER, RARE_FIND, RARITY_HUNTER, CROWN_JEWEL, DUST_COLLECTOR can only be earned while the group has at least 5 active members (rule config `minActiveMembers=5`); once earned they stay if the group later drops below 5; **MIRROR_CODE rule:** EAN contains a palindrome of at least 5 consecutive digits (rule type `EAN_CONTAINS_PALINDROME`); evaluation runs synchronously after relevant mutations and on GET /api/achievements/me (lazy catch-up for time-based rules like DUST_COLLECTOR using Clock injectable); evaluation uses canonical merged data; insert-only user_achievements with insert-or-ignore never revoke earned rows; secret achievements omitted from DTO until earned (locked placeholder returned, name/description/rule/icon hidden); earned insert returns newly earned codes for feed integration; GET /api/achievements returns all defs with earned state/tier/icon/rule text and hides secrets unless earned by caller; GET /api/achievements/me returns earned with earned_at and definitions + earned; tests verify 50 seeded defs, 11 secret, each rule type positive/negative/threshold with fixed fixtures/fake clock, data-only add of test definition works for existing rule type, minActiveMembers precondition (group <5 cannot earn PODIUM etc., once earned stays), EAN_CONTAINS_PALINDROME matches ≥5 consecutive digits, secret hiding/reveal, merge/undo/soft-delete not revoking, account disabled preserved, no drinking/per-day rules (data test ensures no rule types for per-day quantities), evaluation failure does not roll back core mutation (transactional same transaction), no Thread.sleep.
-
-**Edge cases:** User earns achievement then edition merged away (earned row stays); user earns achievement then edition soft-deleted (earned row stays); user earns achievement then account disabled/re-enabled (earned rows preserved); time-based rule DUST_COLLECTOR evaluated on read not background; secret achievement earned reveals full details; new achievement definition added for existing rule type works without Java code change; evaluation error does not break mutation.
-
-**Tests:** Temp SQLite file per test context; fake clock for time-based rules; test 50 seeded defs and 11 secret from JSON; test each of 31 rule types with positive/negative/threshold fixtures; test data-only add of test definition works for existing rule type; test secret hiding/reveal on earn; test merge/undo/soft-delete not revoking earned rows; test account disabled preserves achievements; test no drinking/per-day rules in data; test evaluation transactional (failure does not roll back mutation); test lazy catch-up on GET /api/achievements/me for time-based rules.
-
-**Docs:** docs/features.md achievements section, docs/achievements.md definitions, docs/architecture.md API section.
-
-**Done notes:** Implemented `V16__achievements.sql` (`achievements` + insert-only `user_achievements` PK pair; `trigger_event_id` nullable TEXT without FK until E7-S1) and `achievements.json` with all 50 definitions from docs/achievements.md (11 secret, 31 rule types, exactly 7 with `minActiveMembers=5`). `AchievementSeeder` validates every definition (non-blank fields, tier, sortOrder >= 1, unique codes, supported rule type, non-null rule config; secret codes redacted from startup errors) and upserts transactionally; JSON is the source of truth for seeded rows, extra DB-only definitions are kept and earned rows untouched. `RuleEngine` + 31 `AchievementRule` beans evaluate one canonical `GroupSnapshot` from `GroupSnapshotLoader` (mirrors `PointsService.computeRanking`: merged aliases canonicalised, clusters with deleted canonical/flavour/brand skipped, active owners, discoverer = earliest find with photo ordered effective_found_at/received_at/id, active member precondition, first find across all finds incl former members/soft-deleted editions, created editions = all non-deleted edition rows incl merged aliases, extra photos = non-deleted unlinked non-title photos on clusters the member owns, EAN rules = cluster edition EANs + flavour-targeted EANs, local-time rules use `GROUP_TIME_ZONE` via validated `GroupTimeZoneConfig` default Europe/Zurich, `EAN_CONTAINS_PALINDROME` >= 5 digit substrings, rank rules require activity, solo-owner rule accounts for co-owner finds and disabled/deleted times, CROWD_PLEASER counts active owners, EAN_MAPPINGS credits reassigner). Evaluation runs after finds, brand/flavour/edition creation, corrections, EAN add/reassign, merge/undo, edition delete/restore, sync mutations (except wishlist, including `ADD_EDITION_PHOTO`), admin user update/delete and registration/invite acceptance through `evaluateAfterMutation()` deferred once per transaction (`TransactionSynchronization.beforeCommit`, or `TransactionTemplate` fallback) inside a JDBC savepoint so evaluation/hook failures never roll back the core mutation; logs contain exception classes and static context only (no raw messages, no secret identifiers). Lazy catch-up evaluates the caller on both GET endpoints. API: `GET /api/achievements` array and `GET /api/achievements/me` `{earnedCount,totalCount,achievements}` (401 `UNAUTHENTICATED`, `Cache-Control: private, no-store`); DTO keys `code,name,description,icon,tier,secret,ruleType,sortOrder,earned,earnedAt,locked,progress`; locked secret placeholder hides `code/name/description/icon/tier/ruleType/sortOrder` (null) with `locked=true, secret=true, progress=null`; earned secrets fully revealed; progress `{current,target}` only for unearned non-secret count rules when available. `AchievementEarnedHook` interface exists for E7-S1 (plain non-transactional JDBC work in caller's transaction; failures roll back the evaluation savepoint and retry). Account deletion hard-delete of `user_achievements` is pending E6-S3 because admin delete is a soft delete and the FK cascade does not fire (docs mark it pending). Verified: `docker compose --profile test run --build --rm --name scratch-be-e6s1c test ./mvnw -B test` — 668 tests, 0 failures, BUILD SUCCESS; `spotless:check` 186 files clean; `python3 scripts/check-docs.py` OK; review rounds (contract semantics + security/data + correctness/tests/docs + re-reviews) applied all findings (photo staging false-positive fix, extra-photo ownership requirement, rank activity, created-edition counting, EAN scope, first-find history, sole-owner bound, locked-secret field hiding, log redaction, batched earned-row queries, seeder validation/transaction, deferred evaluation, docs accuracy). Residual: E6-S3 explicit account-deletion delete and feed_events assertion; E7-S1 feed hook implementation; E6-S2 UI not started (only E6-S1 requested in this run).
-
-**Parallel notes:** Depends on E4-S2 ranking, E3-S3 merge, E3-S4 undo, E3-S5 delete; central Epic 6 story.
-
-#### E6-S2 — Achievements screen and badge UI — `[x]` done
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E6-S1, E0-S7  
-
-**Goal:** Build achievements route/section from Me/profile showing summary count earned/total, grid/list of all 50 achievements grouped or sorted (earned first or definition order), each badge with icon/name/tier color/rule hint/earned date, secret locked show "???" until earned then full reveal, locked non-secret shown with progress hint if available, loading/empty/error states, mobile one-hand design.
-
-**Design:**
-- Achievements route/section from Me/profile: summary count earned/total (e.g. "12 of 50 earned").
-- Grid/list of all 50 grouped or sorted (define: definition order with earned first, then locked in sort_order).
-- Each badge shows icon idea (simple line SVG/emoji-free consistent icons), name, tier color bronze/silver/gold with gold sparingly, rule/description hint, earned date.
-- Secret locked show "???" name/description until earned then full reveal.
-- Locked non-secret shown with progress hint if available (e.g. "3 of 10 finds").
-- Loading/empty/error states; mobile one-hand; accessible labels.
-
-**Areas and files:** `frontend/src/achievement/AchievementsScreen.tsx`, `frontend/src/achievement/AchievementBadge.tsx`, focused tests, docs.
-
-**Shared contracts:** Achievements screen route; achievement badge component props (earned state, tier, secret, progress); API client functions for /api/achievements and /api/achievements/me.
-
-**Acceptance criteria:** Achievements route/section accessible from Me/profile; summary count earned/total shown; grid/list of all 50 achievements in definition order with earned first then locked in sort_order; each badge shows icon (simple line SVG consistent icons), name, tier color bronze/silver/gold with gold sparingly, rule/description hint, earned date; secret locked show "???" name/description until earned then full reveal; locked non-secret shown with progress hint if available; loading/empty/error states implemented; mobile one-hand design; accessible labels; tests verify earned/locked/secret behavior/tier/count/progress hints.
-
-**Edge cases:** User has no achievements earned (show 0 of 50, all locked); secret achievement not yet earned (show ??? with no details); progress hint unavailable for some rule types (hide or show generic); very long achievement name truncated; tier colors consistent across dark/light themes.
-
-**Tests:** Mock API responses; test summary count rendering; test grid/list order (earned first, then locked by sort_order); test badge rendering with all tiers/icons/earned dates; test secret hiding/reveal on earn; test progress hints when available; test empty/error states; test mobile one-hand layout.
-
-**Docs:** docs/features.md achievements section, docs/design.md UI patterns.
-
-**Parallel notes:** Depends on E6-S1 achievement engine and E0-S7 shell; can run after both complete.
-
-**Done notes:** Implemented `frontend/src/api/achievements.ts` (`getAchievements()`, `getMyAchievements()`, nullable hidden fields for locked secrets), `frontend/src/achievement/AchievementBadge.tsx` (Card badge with `data-testid="achievement-badge"` and `data-tier`/`data-earned`/`data-locked`; 28px line-SVG icon map for all 17 data keys with `can` fallback; lock icon for locked secrets; single `isLockedSecret = locked || (secret && !earned)` gates name/description/icon/tier/`data-locked`/`data-tier`; tier tokens `--color-bronze`/`--color-silver`/`--color-gold` dark+light; Secret/Locked/Earned markers; earned date via `formatDate`; progress line only for unearned non-secret with `progress != null`), and `frontend/src/achievement/AchievementsScreen.tsx` (self-fetch `GET /api/achievements/me`, loading/error+retry/empty states, heading, `{earned} of {total} earned` summary, earned first by `sortOrder` ascending then unearned in server definition order preserving locked-secret slots, 50 items). Authenticated route `/achievements` from the Me tab after Leaderboard (`PageController` allowlist + `SpaPageControllerTest`), back returns to the Me tab, unauthenticated direct visit shows AuthScreen. All texts in `achievements` + `me.achievements` i18n keys. Docs: `docs/features.md` UI (E6-S2) subsection, `docs/design.md` badge section. Verified: frontend `npm run format:check`, `npm run lint`, `npm test` (99 files / 2407 tests), `npm run build`; backend full suite 680 tests; Spotless; `python3 scripts/check-docs.py`; real-browser phone-size check (390x844, virtual WebAuthn admin: Me -> Achievements -> 50 badges, 0 of 50 earned, 11 locked `???` placeholders -> Back to Me, no browser errors); two knobler reviews + re-reviews clean after fixes (single hidden flag for tier/icon/data attributes, one Locked marker, unearned definition order, defensive secret-leak fixtures with populated hidden fields, i18n test strings, 50 all-locked test, docs wording).
-
-#### E6-S3 — Achievement persistence across merges, undo, deletes and account deletion — `[x]` done
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E6-S1, E3-S3, E3-S4, E3-S5  
-
-**Goal:** Ensure earned achievements persist correctly through all catalogue operations (merge, undo, soft delete/restore of editions/flavours/brands, corrections, EAN changes) and account lifecycle (disabled/re-enabled keeps achievements, account deletion cascades user_achievements rows per ADR-014 while feed snapshots stay), with concurrent duplicate evaluation inserts once and secrets remain hidden.
-
-**Design:**
-- Earned rows never deleted/changed by merge, undo, soft delete/restore of editions/flavours/brands, corrections, EAN changes.
-- Disabled then re-enabled account keeps achievements (user_achievements rows preserved).
-- Canonical merged evaluation cannot remove an earned row (insert-only with insert-or-ignore).
-- Account deletion cascades user_achievements rows (per ADR-014) while feed snapshots (later E7-S1) stay.
-- Secrets remain hidden until earned even after account deletion cascade.
-- Concurrent duplicate evaluation inserts once (PK pair prevents duplicates).
-- Tests cover these scenarios; update docs/features achievements.
-
-**Areas and files:** Update `AchievementService.java` to handle merge/undo/delete/cascade, focused tests, docs updates.
-
-**Shared contracts:** user_achievements table PK pair (user_id, achievement_code) ensures no duplicates; insert-or-ignore logic; cascade delete on account deletion per ADR-014; earned rows immutable through catalogue operations.
-
-**Acceptance criteria:** Earned rows never deleted/changed by merge, undo, soft delete/restore of editions/flavours/brands, corrections, EAN changes (test each operation); disabled then re-enabled account keeps achievements (test disable/enable cycle); canonical merged evaluation cannot remove an earned row (test merge cluster with duplicate earn attempt); account deletion cascades user_achievements rows per ADR-014 while feed snapshots stay (test account delete removes user_achievements but not feed_events); secrets remain hidden until earned even after account deletion cascade (test secret achievement not revealed post-delete); concurrent duplicate evaluation inserts once (test concurrent find triggers single insert via PK pair); tests cover all scenarios; docs/features achievements updated.
-
-**Edge cases:** User earns achievement, edition merged away, then undo merge (earned row stays through both operations); user earns secret achievement, account deleted, new account created with same name (old secret not revealed); concurrent mutations trigger evaluation for same achievement (only one insert succeeds); disabled account has achievements that would still be earned if enabled (rows preserved but not evaluated while disabled).
-
-**Tests:** Temp SQLite file per test context; test earned rows survive merge/undo/soft delete/restore/corrections/EAN changes; test disable/enable preserves achievements; test canonical merged evaluation cannot revoke; test account deletion cascades user_achievements but not feed_events; test secret hidden after cascade; test concurrent duplicate evaluation inserts once via PK pair.
-
-**Docs:** docs/features.md achievements section, ADR-014 if needed.
-
-**Parallel notes:** Depends on E6-S1 achievement engine and E3-S3/E3-S4/E3-S5 catalogue operations; can run after all complete.
-
-**Done notes:** `AdminController.deleteUser` injects `AchievementRepository` and explicitly calls `deleteByUserId(id)` after the wishlist delete (soft delete keeps the user row so the V16 FK cascade does not fire). `AchievementService` guards active membership from the loaded `GroupSnapshot` before lazy/read evaluation (`evaluateUserSafely`/`doEvaluateUser`) and `evaluateUser` for inactive users, so an in-flight GET for a just-deleted/disabled user cannot re-insert rows; after-mutation evaluation already iterates only active members. `AchievementRepository.insertEarnedIfAbsent` uses `INSERT ... ON CONFLICT(user_id, achievement_code) DO NOTHING` (only duplicate-key conflicts ignored; original `earned_at` kept). New `AchievementPersistenceIntegrationTest` (11 tests): merge+undo preserves pre-existing and merge-earned rows with original `earned_at`; edition soft delete/restore; corrections and EAN add/reassign; brand/flavour direct-SQL soft delete/restore with evaluation; disable/enable preserves rows, old cookie returns 401, `PERSIST_TWO` earned after re-enable and inactive service-level evaluation guarded for disabled/deleted users; canonical merged duplicate insert ignored; admin deletion removes only that user's rows, Bob earns/reveals a secret first then deletion removes rows, new user sees 0/50 with locked secret placeholders and raw JSON hides all secret codes/names/descriptions and parsed hidden fields are null; two-thread evaluation (Hikari pool size 1 comment) plus raw two-connection concurrent `ON CONFLICT` insert (one row, original `earned_at`); secret hidden until earned. Docs: `docs/features.md` Persistence (E6-S3) + account sections narrowed to current admin-delete behavior (self-delete, display-name anonymisation, push/find/extra-photo cleanup arrive with E9-S1; feed with E7-S1), `docs/architecture.md` (admin DELETE row, user_achievements PK note, evaluation wording), `docs/operations.md`, `docs/achievements.md`. Verified: backend full suite 680 tests 0 failures BUILD SUCCESS after last change; Spotless clean; `python3 scripts/check-docs.py` OK; two knobler reviews + re-reviews clean after fixes (inactive evaluation race, docs overclaims, raw secret assertions, `ON CONFLICT`, brand/flavour evaluation coverage, raw race connections/open before latch).
+Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#epic-6--achievements-milestone-m6).
 
 ### Epic 7 — Feed and push (Milestone M7)
 
@@ -888,7 +789,7 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 
 ## 7. Milestones
 
-Completed milestones are archived in [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-milestones) (M0 Foundation done 2026-12-30; M1 Core catalogue, scanning and collection done 2026-12-30; M2 Offline-first done 2026-12-30; M3 Editions, duplicates and corrections done 2026-12-30; M4 Points and ranking done 2026-12-30; M5 Search, wish list and compare done 2026-12-31).
+Completed milestones are archived in [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-milestones) (M0 Foundation done 2026-12-30; M1 Core catalogue, scanning and collection done 2026-12-30; M2 Offline-first done 2026-12-30; M3 Editions, duplicates and corrections done 2026-12-30; M4 Points and ranking done 2026-12-30; M5 Search, wish list and compare done 2026-12-31; M6 Achievements done 2026-12-31).
 
 | Milestone | Scope | Exit checkpoint |
 |---|---|---|
@@ -897,7 +798,6 @@ Completed milestones are archived in [`docs/implementation-archive.md`](docs/imp
 | M3 Editions, duplicates and corrections | Epic 3 (E3-S1 to E3-S5) | All stories done; tests/lint/check-docs pass; Done notes updated; merge/undo/delete/correction flows tested with real data. |
 | M4 Points and ranking | Epic 4 (E4-S1 to E4-S3) | All stories done; tests/lint/check-docs pass; Done notes updated; rarity formula verified against ADR-011 tables; leaderboard visible on real iPhone. |
 | M5 Search, wish list and compare | Epic 5 (E5-S1 to E5-S4) | All stories done; tests/lint/check-docs pass; Done notes updated; typo-tolerant search works offline; wish list persists through sync. |
-| M6 Achievements | Epic 6 (E6-S1 to E6-S3) | All stories done; tests/lint/check-docs pass; Done notes updated; 50 achievements seeded and earned correctly; secret achievements hidden until earned. |
 | M7 Feed and push | Epic 7 (E7-S1 to E7-S5) | All stories done; tests/lint/check-docs pass; Done notes updated; feed events emitted correctly; push notifications delivered on real iPhone home-screen PWA with cooldown/aggregation. |
 | M8 Wrapped | Epic 8 (E8-S1 to E8-S2) | All stories done; tests/lint/check-docs pass; Done notes updated; yearly Wrapped computed lazily and immutable; swipeable cards work on real iPhone. |
 | M9 Account lifecycle and final polish | Epic 9 (E9-S1 to E9-S2) | All stories done; tests/lint/check-docs pass; Done notes updated; account self-deletion preserves discoveries as "Former member"; full mobile/accessibility/light-theme polish completed with real iPhone re-check. |
