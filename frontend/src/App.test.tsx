@@ -29,6 +29,9 @@ vi.mock('./settings/SyncScreen', () => ({
 vi.mock('./components/settings/PasskeyList', () => ({
   default: () => <div data-testid="passkey-list">passkey-list</div>,
 }))
+vi.mock('./settings/InviteScreen', () => ({
+  default: () => <div data-testid="invite-screen">invite-screen</div>,
+}))
 vi.mock('./offline/CatalogueStore', () => ({
   getCatalogueStore: vi.fn(async () => ({
     memoryOnly: false,
@@ -2860,5 +2863,61 @@ describe('App', () => {
     })
     expect(screen.queryByTestId('sync-screen')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders InviteScreen stub when path is /settings/invite and back navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/settings/invite')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('invite-screen')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.settings.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
+    expect(await screen.findByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /settings/invite', async () => {
+    window.history.replaceState({}, '', '/settings/invite')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('invite-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('Settings Invite someone row navigates to /settings/invite', async () => {
+    window.history.replaceState({}, '', '/settings')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.inviteCreate.title }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings/invite')
+    })
+    expect(screen.getByTestId('invite-screen')).toBeInTheDocument()
   })
 })

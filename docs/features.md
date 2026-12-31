@@ -27,7 +27,7 @@ Scanister is a web app for a group of friends who collect drink cans, like spott
 
 **Hierarchy:** brand → flavour → edition. Special editions often share the EAN of the normal can, so an EAN usually finds only the flavour; some editions have their own EAN. A flavour can have several EANs (size, country), and since E11-S5 one EAN code can also point to several targets (flavours and/or editions) — see [EANs](#eans).
 
-**Roles:** ADMIN and MEMBER. Admins manage users, invites, recovery links, can soft-delete/restore editions (editions only — brands and flavours have no admin delete endpoints), and can also wipe all catalogue/activity data except user data (E9-S3; see [Admin wipe all data](#admin-wipe-all-data-e9-s3)). Members can create/correct/merge/undo merges and manage their own collection.
+**Roles:** ADMIN and MEMBER. Any signed-in member or admin can create invite links for others (E12-S3; see [Invite-only accounts](#invite-only-accounts)). Admins additionally manage users, list and revoke invites, manage recovery links, can soft-delete/restore editions (editions only — brands and flavours have no admin delete endpoints), and can also wipe all catalogue/activity data except user data (E9-S3; see [Admin wipe all data](#admin-wipe-all-data-e9-s3)). Members can create/correct/merge/undo merges and manage their own collection.
 
 ## Scanning
 
@@ -769,7 +769,7 @@ Implemented in E4-S3. The API client [`frontend/src/api/points.ts`](../frontend/
 
 ## Me, Points and Settings (E12-S2)
 
-Navigation and layout cleanup for the Me tab, the Points page and Settings. The Me tab renders `MeScreen` (`frontend/src/me/MeScreen.tsx`, wired as the `me` tab in `frontend/src/App.tsx`); the new routes are served by `PageController` (`src/main/java/ch/sprudello/scanister/config/PageController.java`, covered by `SpaPageControllerTest`) and rendered in `frontend/src/App.tsx` after the loading/status/`!user` guards, so an unauthenticated direct visit shows the auth screen. All strings for these screens live in `frontend/src/i18n/en.ts` (`en.me`, `en.settings`, `en.points`, `en.sync`, `en.deleteAccount`).
+Navigation and layout cleanup for the Me tab, the Points page and Settings. The Me tab renders `MeScreen` (`frontend/src/me/MeScreen.tsx`, wired as the `me` tab in `frontend/src/App.tsx`); the new routes are served by `PageController` (`src/main/java/ch/sprudello/scanister/config/PageController.java`, covered by `SpaPageControllerTest`) and rendered in `frontend/src/App.tsx` after the loading/status/`!user` guards, so an unauthenticated direct visit shows the auth screen. All strings for these screens live in `frontend/src/i18n/en.ts` (`en.me`, `en.settings`, `en.points`, `en.sync`, `en.deleteAccount`, `en.inviteCreate`).
 
 ### Me tab
 
@@ -790,7 +790,7 @@ The Me tab renders no edition list, no rarity explanation, no passkey form and n
 
 `/settings` renders `SettingsScreen` (`frontend/src/settings/SettingsScreen.tsx`), wired in `frontend/src/App.tsx` with `isAdmin`, `theme`, `onToggleTheme`, `installPromptAvailable`, `onPromptInstall` and `onLogout`. Rows are `SettingsRow` components (minimum height 44px, optional value and chevron):
 
-- **Account:** Passkeys (`/settings/passkeys`), Notifications (`/settings/notifications`).
+- **Account:** Passkeys (`/settings/passkeys`), Notifications (`/settings/notifications`), Invite someone (`/settings/invite`, shown to all signed-in users).
 - **App:** Appearance (value shows Dark or Light and toggles the theme), Sync (`/settings/sync`), Install guide (`/install-guide`), and Install app, rendered when `installPromptAvailable` is true.
 - **Help:** Device check (`/device-check`), About & attribution (`/about`).
 - **Administration:** Admin (`/admin`), rendered when `isAdmin` is true.
@@ -804,9 +804,13 @@ The Me tab renders no edition list, no rarity explanation, no passkey form and n
 
 `/settings/sync` renders `SyncScreen` (`frontend/src/settings/SyncScreen.tsx`, given the sync manager in `frontend/src/App.tsx`) with a back button to `/settings`. It shows the current phase, the last sync as date and time via `formatDateTime` (`frontend/src/lib/formatDate.ts`, `DD.MM.YYYY HH:MM`), a memory-only warning when applicable, and a Sync now button (labelled Retry in the error phase, disabled while syncing). The "Waiting to sync" (`/outbox`) and "Pending scans" (`/pending-scans`) rows are rendered below the status card in the same component, so they stay reachable from this page. Sync status and the Sync now button live only on this page — not in the authenticated home shell or other tabs.
 
+### Invite someone subpage (E12-S3)
+
+`/settings/invite` renders `InviteScreen` (`frontend/src/settings/InviteScreen.tsx`, via `frontend/src/api/invites.ts` `createInvite()`) with a back button to `/settings` (`frontend/src/App.tsx`). It shows an `h1` "Invite someone" (`en.inviteCreate.title`), a short description (`en.inviteCreate.description`) and a primary "Create invite link" button that shows "Creating…" and is busy while `POST /api/invites` is in flight. On success a card shows the created link in a labelled, read-only input (`id="invite-url"`, `min-h-11`), a Copy/Copied button (clipboard, `en.common.copy`/`en.common.copied`), a Share button using Web Share (`navigator.share`) with a clipboard-copy fallback when Web Share is unavailable (dismissing the share sheet is not an error), and a muted expiry line via `formatDateTime` (`DD.MM.YYYY HH:MM`). Tapping Create again replaces the shown link with a fresh one. Errors are shown in a `role="alert"` line using `userFacingError` (ApiError message, `en.common.networkError` for network errors, `en.inviteCreate.errors.createFailed` fallback); the Create button stays available for retry. The row is visible to all signed-in users, including admins; listing and revoking invites stay admin-only (see [Invite-only accounts](#invite-only-accounts)).
+
 ### Back navigation
 
-- Settings subpages (`/settings/passkeys`, `/settings/sync`, `/settings/notifications`) back to `/settings`.
+- Settings subpages (`/settings/passkeys`, `/settings/sync`, `/settings/notifications`, `/settings/invite`) back to `/settings`.
 - `/outbox` and `/pending-scans` back to `/settings/sync`.
 - `/collection`, `/wishlist`, `/points` and `/settings` back to the Me tab (set tab `me`, navigate to `/`).
 - `/admin`, `/device-check`, `/install-guide`, `/about` and `/account/delete` back to `/settings`; Device check and Install guide fall back to `/` when there is no signed-in user (`frontend/src/App.tsx`).
@@ -921,10 +925,11 @@ The Wrapped screen (`WrappedScreen`, `frontend/src/wrapped/WrappedScreen.tsx`) i
 
 ### Invite-only accounts
 
-- Admin creates invite through Settings > Administration > **Admin** (the Administration group is rendered for admins only; see [Me, Points and Settings (E12-S2)](#me-points-and-settings-e12-s2)).
-- Invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days).
+- Any signed-in member or admin creates an invite through Settings > Account > **Invite someone** (`/settings/invite`, E12-S3; see [Invite someone subpage (E12-S3)](#invite-someone-subpage-e12-s3)), which calls `POST /api/invites` and returns `{id, token, url, expiresAt}` with `Cache-Control: no-store`. Admins can also create invites through Settings > Administration > **Admin** (the Administration group is rendered for admins only; see [Me, Points and Settings (E12-S2)](#me-points-and-settings-e12-s2)).
+- Invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days). Only the token hash is stored, with the creator's user id in `created_by`; the raw token is returned once and not logged.
 - Invitee opens public `/invite/{token}` link and sets up their own passkey in two steps: `POST /invite/{token}/accept` with `{displayName}` returns WebAuthn creation options, completed via `/api/auth/passkeys/complete`, which consumes the invite atomically and creates the MEMBER account.
-- Invites can be revoked before use; revocation invalidates the token immediately.
+- Only admins can list or revoke invites (`GET`/`POST /api/admin/users/invites`, `DELETE /api/admin/users/{id}/invite`); members get 403 `ADMIN_REQUIRED`. Revocation invalidates the token immediately.
+- An invite stays usable if the creator's account is later deleted; validity depends on the token, not on the creator still existing.
 
 ### First-run admin
 
@@ -946,8 +951,8 @@ Sessions use HttpOnly `SameSite=Lax` cookies (`Secure` for HTTPS; configurable b
 
 ### Roles
 
-- **ADMIN:** manage users, invites, recovery links, soft-delete/restore editions (E3-S5; edition-only scope).
-- **MEMBER:** create/correct/merge (E3-S3)/undo merges (E3-S4), manage own collection.
+- **ADMIN:** manage users, list/revoke invites, recovery links, soft-delete/restore editions (E3-S5; edition-only scope).
+- **MEMBER:** create/correct/merge (E3-S3)/undo merges (E3-S4), manage own collection, create invite links (E12-S3).
 
 ### Member self-delete policy
 
@@ -958,7 +963,7 @@ When a member deletes their own account:
 - **Discoveries kept as "Former member":** per active canonical cluster, the earliest find with a photo (ordered `effective_found_at`, `received_at`, `id`) is kept with its photo as title photo; the user row is anonymised to `display_name` "Former member" with `disabled_at`/`deleted_at` set. Kept finds keep attribution, `effective_found_at` and title photo, but their `place_text`/`place_country` are cleared. Sync changes are recorded for both the kept find's edition and its canonical edition, so other clients refresh cluster state (owner count, discoverer, points, places). `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users.
 - **Collection removed:** all other finds of the user are deleted (with sync changes); title photos are recomputed for touched clusters.
 - **Rarity/points recomputed:** points, rarity and ranking are computed read-time, so they recompute automatically once the user is inactive; a kept discoverer's bonus is no longer counted as active (`activeBonus` false).
-- **Sessions, passkeys, push subscriptions, wishlist, extra photos, `user_achievements`, `notification_preferences`, `wrapped_snapshots`, `client_mutations`, `recovery_tokens` and `webauthn_challenges` deleted.** Extra photos are all user photos except kept discoverer title photos: DB rows are deleted in the transaction and files are removed only after commit, so a rollback never deletes files whose rows still exist. (Soft deletes do not fire FK cascades, so all of these are deleted explicitly per [ADR-014](adr/ADR-014-account-deletion-keeps-discoveries-as-former-member.md) — see [Wish list](#wish-list).) Invites created by a deleted admin remain usable.
+- **Sessions, passkeys, push subscriptions, wishlist, extra photos, `user_achievements`, `notification_preferences`, `wrapped_snapshots`, `client_mutations`, `recovery_tokens` and `webauthn_challenges` deleted.** Extra photos are all user photos except kept discoverer title photos: DB rows are deleted in the transaction and files are removed only after commit, so a rollback never deletes files whose rows still exist. (Soft deletes do not fire FK cascades, so all of these are deleted explicitly per [ADR-014](adr/ADR-014-account-deletion-keeps-discoveries-as-former-member.md) — see [Wish list](#wish-list).) Invites created by a deleted user remain usable.
 - **Achievements and feed on deletion:** the deleted user's `user_achievements` rows are deleted via `AchievementRepository.deleteByUserId` (see [Achievements](#achievements-e6-s1)); other users' rows stay. Past `feed_events` actor snapshots are anonymised to `"Former member"` with `actor_user_id` `NULL` (E7-S1, `feed_events` V17).
 - **Display-name reuse:** since V20, display-name uniqueness is a partial unique index on active users only (`WHERE deleted_at IS NULL`), so a new account may reuse a deleted user's old name and several deleted rows may share "Former member". V20 also anonymises pre-existing admin-deleted rows to "Former member"; their legacy finds/photos/preferences/Wrapped rows are not retroactively cleaned.
 

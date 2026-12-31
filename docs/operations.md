@@ -162,7 +162,7 @@ The configured `PUBLIC_ORIGIN` is used for invite/recovery links and as the pass
 
 ### Create/revoke/rotate invite
 
-Admins create invites through **Settings → Admin → Manage users**. Each invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days). Invitees open the public `/invite/{token}` link and set up their own passkey. Invites can be revoked before use; revocation invalidates the token immediately.
+Any signed-in member creates an invite through **Settings → Account → Invite someone**; admins can also create, list and revoke invites through **Settings → Administration → Admin → Manage users**. Each invite is a single-use hashed token valid for `AUTH_INVITE_TTL_HOURS` (default 7 days). Invitees open the public `/invite/{token}` link and set up their own passkey. Revocation is admin-only and invalidates the token immediately.
 
 ### Recovery link for lost phone
 
@@ -219,7 +219,7 @@ When a member deletes their own account:
 - Discoveries are kept as "Former member" with title photo/attribution preserved (earliest find with a photo per canonical cluster).
 - Collection (all other finds) is removed; title photos are recomputed for touched clusters.
 - Rarity/points are recomputed for all members (read-time computation).
-- Sessions, passkeys, push subscriptions, wishlist, extra photos, `user_achievements`, `notification_preferences`, `wrapped_snapshots`, `client_mutations`, `recovery_tokens` and `webauthn_challenges` are deleted; the user row is anonymised to "Former member". Extra-photo files are removed only after the deletion transaction commits. Kept discoverer finds lose their place text/country but keep attribution, discovery time and title photo. Invites created by a deleted admin remain usable. Accounts deleted by an admin before E9-S1 (V20) are anonymised to "Former member" by the migration, but their legacy finds/photos/preferences/Wrapped rows are not retroactively cleaned.
+- Sessions, passkeys, push subscriptions, wishlist, extra photos, `user_achievements`, `notification_preferences`, `wrapped_snapshots`, `client_mutations`, `recovery_tokens` and `webauthn_challenges` are deleted; the user row is anonymised to "Former member". Extra-photo files are removed only after the deletion transaction commits. Kept discoverer finds lose their place text/country but keep attribution, discovery time and title photo. Invites created by a deleted user remain usable. Accounts deleted by an admin before E9-S1 (V20) are anonymised to "Former member" by the migration, but their legacy finds/photos/preferences/Wrapped rows are not retroactively cleaned.
 - The feed shows Former member for deleted users' discoveries (E7-S1, `feed_events` V17); `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users.
 - The deleted user's `user_achievements` rows are deleted via `AchievementRepository.deleteByUserId`; other users' rows stay. Past feed actor snapshots are anonymised to `"Former member"` with `actor_user_id` `NULL`.
 

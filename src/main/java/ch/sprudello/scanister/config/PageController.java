@@ -31,6 +31,7 @@ public class PageController {
     "/settings",
     "/settings/device-check",
     "/settings/device-check/scan",
+    "/settings/invite",
     "/settings/notifications",
     "/settings/passkeys",
     "/settings/sync",

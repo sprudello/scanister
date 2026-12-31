@@ -27,7 +27,7 @@ Scanister lets a small group of friends track which drink can editions they have
 - Award achievements (50 data-driven definitions, 11 secret) and show a feed of discoveries, new entries, and achievements.
 - Run offline-first: catalogue delta sync, outbox with client UUID idempotency, effective time clamp against wrong clocks.
 - Keep host load minimal: single container, SQLite, no background jobs, no websockets or polling; memory limit 256 MiB, target idle RSS ≤150 MiB.
-- Invite-only accounts with passkeys only (no passwords/TOTP); admin recovery links for lost phones.
+- Invite-only accounts with passkeys only (no passwords/TOTP); invite links created by any active member or admin, listing/revocation admin-only; admin recovery links for lost phones.
 
 ### Product feature set
 
@@ -43,7 +43,7 @@ See [`docs/features.md`](features.md) for detailed behavior. High-level features
 - **Achievements:** 50 data-driven definitions in [`docs/achievements.md`](achievements.md), 11 secret shown as a locked placeholder (hidden code/name/description/icon/tier/rule type/sortOrder) until earned, bronze/silver/gold, rules data not code, evaluated synchronously on mutations and on read, earned rows never revoked on merge/undo.
 - **Feed and push:** feed events (new discoveries, new collection entries, achievements, first-place takeover); endpoint pagination, no websocket/polling; push opt-in off by default per category, iOS home-screen only, permission after tap, bundled with 15-min cooldown aggregating on next mutation, generic payload, 404/410 disabling.
 - **Wrapped:** completed year swipeable cards: cans owned, discoveries, rarest can, favourite brand, best place, achievements earned, rank in group; computed lazily into immutable `wrapped_snapshots` on first request after year ends, no background job.
-- **Accounts and privacy:** invite-only, admin invite single-use hashed token 7d default; first-run admin; passkeys only (no passwords/TOTP), registration/login/management, admin recovery link single-use short TTL revokes old passkeys; sessions cookie; roles ADMIN/MEMBER; member self-delete policy (discoveries kept as Former member); admin disable/enable/delete, last-admin guard.
+- **Accounts and privacy:** invite-only, single-use hashed invite tokens (7d default) created by any active member or admin via `POST /api/invites` (admin listing/revocation via the admin endpoints); first-run admin; passkeys only (no passwords/TOTP), registration/login/management, admin recovery link single-use short TTL revokes old passkeys; sessions cookie; roles ADMIN/MEMBER; member self-delete policy (discoveries kept as Former member); admin disable/enable/delete, last-admin guard.
 
 ---
 
@@ -189,7 +189,7 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 |---|---|---|
 | id | TEXT (UUID) | Primary key |
 | token_hash | TEXT | SHA-256 hash of invite token (never store raw token) |
-| created_by | TEXT | Foreign key to `users.id` (admin who created invite) |
+| created_by | TEXT | Foreign key to `users.id` (member or admin who created invite) |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 | expires_at | TEXT | ISO-8601 UTC timestamp; TTL from `AUTH_INVITE_TTL_HOURS` |
 | used_at | TEXT | Nullable; set when invitee accepts invite |
@@ -522,14 +522,20 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 | PATCH | `/api/account/passkeys/{id}` | Rename passkey label |
 | DELETE | `/api/account/passkeys/{id}` | Delete a passkey |
 
+### Invites
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| POST | `/api/invites` | Authenticated member or admin (E12-S3): creates a single-use hashed invite, stored with `created_by` set to the caller; returns `{id, token, url, expiresAt}` with `Cache-Control: no-store`; the raw token is returned once and never logged |
+
 ### Admin
 
 | Method | Endpoint | Notes |
 |---|---|---|
 | GET | `/api/admin/users` | List all users |
-| GET | `/api/admin/users/invites` | List invites with status PENDING/USED/REVOKED/EXPIRED; no raw tokens returned |
-| POST | `/api/admin/users/invites` | Create invite (returns token) |
-| DELETE | `/api/admin/users/{id}/invite` | Revoke user's pending invite (`{id}` is the invite id from creation) |
+| GET | `/api/admin/users/invites` | Admin only (`ADMIN_REQUIRED` for members): list invites with status PENDING/USED/REVOKED/EXPIRED; no raw tokens returned |
+| POST | `/api/admin/users/invites` | Admin only: create invite (returns token) |
+| DELETE | `/api/admin/users/{id}/invite` | Admin only: revoke user's pending invite (`{id}` is the invite id from creation) |
 | POST | `/api/admin/users/{id}/recovery` | Generate recovery link for user; returns `{token, url, expiresAt}` |
 | PUT | `/api/admin/users/{id}` | Update user (`{disabled: boolean, role: "ADMIN"|"MEMBER"}`) |
 | DELETE | `/api/admin/users/{id}` | Delete user via the shared `AccountDeletionService` (E9-S1, same consequences as self-delete): discoverer finds kept as "Former member" with title photo, other finds and extra photos removed, and sessions, passkeys, push subscriptions, wishlist, `user_achievements`, `notification_preferences`, `wrapped_snapshots`, `client_mutations`, `recovery_tokens` and `webauthn_challenges` deleted explicitly (soft-deleting the user row does not fire FK cascades) |
@@ -687,7 +693,7 @@ Payload (stable key order, ISO UTC timestamps): `{userId, year, cansOwned, disco
 | GET | `/recover/{token}` | 🔓 Validates recovery token; returns user display name plus WebAuthn creation options (`publicKey`) or error if expired/used. Browser navigation (Accept: text/html) serves the SPA page; JSON is returned for fetch/API requests. |
 | POST | `/recover/{token}/complete` | 🔓 Accepts `{credential}`; registers new passkey, revokes old passkeys and sessions, marks token used, creates session |
 
-Client routes `/admin`, `/admin/users`, `/admin/recycle`, `/device-check`, `/settings/device-check`, `/device-check/scan`, `/settings/device-check/scan`, `/install-guide`, `/about`, `/scan`, `/create`, `/catalog`, `/catalog/brands/{id}`, `/catalog/flavours/{id}`, `/collection`, `/wishlist`, `/search`, `/leaderboard`, `/members/{userId}`, `/outbox`, `/pending-scans`, `/wrapped`, `/points`, `/settings`, `/settings/passkeys`, `/settings/sync`, and `/editions/{id}` are served the SPA `index.html` by `PageController` (including on refresh/deep links). Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path. Member routes such as `/outbox`, `/pending-scans`, `/search`, `/wishlist`, `/leaderboard`, `/members/{userId}`, `/wrapped`, `/points`, `/settings`, `/settings/passkeys` and `/settings/sync` are gated client-side: the app renders them only after the auth loading/status/!user guards, so an unauthenticated direct visit shows AuthScreen/Onboarding (the server-side HTML mapping stays public static HTML like the other app routes). Admin routes such as `/admin/users` and `/admin/recycle` are likewise gated client-side by the admin guard: a non-admin or unauthenticated direct visit never sees the admin UI (the backend still enforces admin-only endpoints).
+Client routes `/admin`, `/admin/users`, `/admin/recycle`, `/device-check`, `/settings/device-check`, `/device-check/scan`, `/settings/device-check/scan`, `/install-guide`, `/about`, `/scan`, `/create`, `/catalog`, `/catalog/brands/{id}`, `/catalog/flavours/{id}`, `/collection`, `/wishlist`, `/search`, `/leaderboard`, `/members/{userId}`, `/outbox`, `/pending-scans`, `/wrapped`, `/points`, `/settings`, `/settings/passkeys`, `/settings/sync`, `/settings/invite`, and `/editions/{id}` are served the SPA `index.html` by `PageController` (including on refresh/deep links). Unauthenticated invite/recovery links work by opening the SPA route and fetching JSON from the same path. Member routes such as `/outbox`, `/pending-scans`, `/search`, `/wishlist`, `/leaderboard`, `/members/{userId}`, `/wrapped`, `/points`, `/settings`, `/settings/passkeys`, `/settings/sync` and `/settings/invite` are gated client-side: the app renders them only after the auth loading/status/!user guards, so an unauthenticated direct visit shows AuthScreen/Onboarding (the server-side HTML mapping stays public static HTML like the other app routes). Admin routes such as `/admin/users` and `/admin/recycle` are likewise gated client-side by the admin guard: a non-admin or unauthenticated direct visit never sees the admin UI (the backend still enforces admin-only endpoints).
 
 **Offline startup:** after one successful sign-in, the app caches the last known user in localStorage (`scanister.lastUser`). If the startup status request fails due to network, the app starts offline with that cached user and an offline hint; saved catalogue screens render from the local copy instead of showing API errors. The server still requires a valid session cookie (401 clears the cache). When no cached user exists on authenticated startup, the app checks the stored catalogue meta: if its `userId` differs from the active user or is unknown/null, local catalogue/outbox and pending scans are cleared; same-user data with matching meta is kept. The `/device-check/scan` test page is accessible offline via service worker shell.
 
@@ -698,7 +704,7 @@ Client routes `/admin`, `/admin/users`, `/admin/recycle`, `/device-check`, `/set
 ### Security
 
 - **Passkeys only:** no passwords or TOTP; WebAuthn for all authentication. Passkey RP ID/domain must be final before friends register (changing it invalidates passkeys).
-- **Invite-only accounts:** admin creates single-use hashed invite tokens (7d default TTL).
+- **Invite-only accounts:** any active member or admin creates single-use hashed invite tokens via `POST /api/invites` (admin UI also via the admin endpoint) with a 7d default TTL; listing and revocation are admin-only.
 - **Recovery links:** admin-generated, single-use, short TTL (60min default), revokes old passkeys when used. Admin CLI command `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` prints link once to stdout and never logs it.
 - **Sessions:** HttpOnly `SameSite=Lax` cookies (`Secure` for HTTPS; configurable behind trusted proxies).
 - **Rate limiting:** failed login attempts rate-limited per client (`AUTH_RATE_LIMIT_MAX_FAILURES` per `AUTH_RATE_LIMIT_WINDOW_SECONDS`).

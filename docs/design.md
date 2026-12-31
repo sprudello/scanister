@@ -641,6 +641,7 @@ ACCOUNT
 ┌─────────────────────────────┐
 │ Passkeys                    ›│
 │ Notifications               ›│
+│ Invite someone              ›│
 └─────────────────────────────┘
 APP
 ┌─────────────────────────────┐
@@ -667,7 +668,7 @@ ADMINISTRATION                ← group rendered for admins only
 └─────────────────────────────┘
 ```
 
-Route `/settings` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the single Settings row on the Me tab. Rendered by `SettingsScreen` (`frontend/src/settings/SettingsScreen.tsx`) with `isAdmin`, `theme`, `onToggleTheme`, `installPromptAvailable`, `onPromptInstall` and `onLogout` from `frontend/src/App.tsx`. Group headings are small, uppercase and muted (`en.settings.sectionAccount`/`sectionApp`/`sectionHelp`/`sectionAdministration`); rows are `SettingsRow` components (`frontend/src/components/ui/SettingsRow.tsx`) in card groups divided by hairlines, each `min-h-11` (≥44px), with an optional muted value and chevron. Appearance shows the current theme as its value (`en.theme.dark`/`en.theme.light`). The Administration group is rendered only when `isAdmin` is true. Delete account is separated from Log out by a top border and padding and uses the `danger` prop, which renders its label with `text-danger` (the `--color-danger` token). All strings live in the `settings` and `me` i18n blocks.
+Route `/settings` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the single Settings row on the Me tab. Rendered by `SettingsScreen` (`frontend/src/settings/SettingsScreen.tsx`) with `isAdmin`, `theme`, `onToggleTheme`, `installPromptAvailable`, `onPromptInstall` and `onLogout` from `frontend/src/App.tsx`. Group headings are small, uppercase and muted (`en.settings.sectionAccount`/`sectionApp`/`sectionHelp`/`sectionAdministration`); rows are `SettingsRow` components (`frontend/src/components/ui/SettingsRow.tsx`) in card groups divided by hairlines, each `min-h-11` (≥44px), with an optional muted value and chevron. Appearance shows the current theme as its value (`en.theme.dark`/`en.theme.light`). The Administration group is rendered only when `isAdmin` is true. Delete account is separated from Log out by a top border and padding and uses the `danger` prop, which renders its label with `text-danger` (the `--color-danger` token). All strings live in the `settings`, `me` and `inviteCreate` i18n blocks.
 
 ### Sync subpage (E12-S2)
 
@@ -676,6 +677,10 @@ Route `/settings/sync` (authenticated member route, served on refresh/deep links
 ### Passkeys subpage (E12-S2)
 
 Route `/settings/passkeys` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from Settings > Account > Passkeys; the back button navigates to `/settings`. Rendered by `PasskeyList` (`frontend/src/components/settings/PasskeyList.tsx`): a list of passkey cards (label, created/last-used dates via `formatDate`, rename and delete with inline confirmation) and an Add passkey form below. Passkey management is not rendered on the Me tab.
+
+### Invite someone subpage (E12-S3)
+
+Route `/settings/invite` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from Settings > Account > Invite someone; the back button in the app header navigates to `/settings`. Rendered by `InviteScreen` (`frontend/src/settings/InviteScreen.tsx`): an `h1` in the accent token, a muted description, then a primary "Create invite link" button (busy/"Creating…" while in flight). On success a `Card` shows a muted label above a read-only link input (`min-h-11`, `text-base`) with a secondary Copy/Copied button, a secondary Share button below, and a muted expiry line (`Expires {date}` via `formatDateTime`, `DD.MM.YYYY HH:MM`). Errors render as a `role="alert"` line in the danger token. Buttons and the input are ≥44px; dark/light theme tokens only; all strings live in the `inviteCreate` i18n block (reusing `en.common.copy`/`copied`, `en.common.networkError` and `en.settings.back`).
 
 ### Wrapped cards (E8-S2)
 

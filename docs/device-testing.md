@@ -8,7 +8,7 @@ This checklist is for testing Scanister on a real iPhone. It is used by early st
 
 - **iPhone** with Safari iOS 16.4+ (current iOS recommended).
 - **HTTPS test URL** (e.g. `https://cans.example.com` or a tunnel like ngrok).
-- **Invite link/code** from an admin account.
+- **Invite link/code** from an admin or member account (any signed-in user can create invites in Settings → Account → Invite someone).
 - **A few real cans** with EAN barcodes (test both successful scans and unknown EANs).
 
 ---

@@ -39,6 +39,11 @@ export default function SettingsScreen({
             chevron
             onClick={() => navigate('/settings/notifications')}
           />
+          <SettingsRow
+            label={en.inviteCreate.title}
+            chevron
+            onClick={() => navigate('/settings/invite')}
+          />
         </div>
       </section>
 

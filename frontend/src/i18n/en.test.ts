@@ -46,5 +46,18 @@ describe('en', () => {
     expect(en.sync.title).toBe('Sync')
     expect(en.deleteAccount.back).toBe('Back to Settings')
     expect(en.points.rarityExplanation).toContain('10-point bonus')
+    expect(en.inviteCreate.title).toBe('Invite someone')
+    expect(en.inviteCreate.description).toBe(
+      'Create an invite link for a friend. Each link works once and expires automatically.',
+    )
+    expect(en.inviteCreate.createButton).toBe('Create invite link')
+    expect(en.inviteCreate.creating).toBe('Creating…')
+    expect(en.inviteCreate.createdLabel).toBe('Invite link (share securely):')
+    expect(en.inviteCreate.expires).toBe('Expires {date}')
+    expect(en.inviteCreate.shareButton).toBe('Share')
+    expect(en.inviteCreate.shareTitle).toBe('Scanister invite')
+    expect(en.inviteCreate.errors.createFailed).toBe('Failed to create invite link')
+    expect(en.inviteCreate.errors.copyFailed).toBe('Failed to copy to clipboard')
+    expect(en.inviteCreate.errors.shareFailed).toBe('Failed to share invite link')
   })
 })

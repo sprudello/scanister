@@ -389,6 +389,22 @@ export const en = {
     sectionAdministration: 'Administration',
     appearance: 'Appearance',
   },
+  inviteCreate: {
+    title: 'Invite someone',
+    description:
+      'Create an invite link for a friend. Each link works once and expires automatically.',
+    createButton: 'Create invite link',
+    creating: 'Creating…',
+    createdLabel: 'Invite link (share securely):',
+    expires: 'Expires {date}',
+    shareButton: 'Share',
+    shareTitle: 'Scanister invite',
+    errors: {
+      createFailed: 'Failed to create invite link',
+      copyFailed: 'Failed to copy to clipboard',
+      shareFailed: 'Failed to share invite link',
+    },
+  },
   deleteAccount: {
     back: 'Back to Settings',
     title: 'Delete account',

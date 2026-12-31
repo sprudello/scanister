@@ -69,9 +69,10 @@ friend requests. Most users have iPhones and install the web app on the home scr
 - **Wrapped:** completed year swipeable cards: cans owned, discoveries, rarest can, favourite brand,
   best place, achievements earned, rank in group; computed lazily into immutable `wrapped_snapshots` on
   first request after year ends, no background job. Year boundaries use configurable group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`).
-- **Accounts and privacy:** invite-only, admin invite single-use hashed token 7d default; first-run
-  admin; passkeys only (no passwords/TOTP), registration/login/management, admin recovery link
-  single-use short TTL revokes old passkeys; sessions cookie; roles ADMIN/MEMBER; member self-delete
+- **Accounts and privacy:** invite-only, single-use hashed invite links (7d default), any member can
+  create, admins list/revoke; first-run admin; passkeys only (no passwords/TOTP),
+  registration/login/management, admin recovery link single-use short TTL revokes old passkeys;
+  sessions cookie; roles ADMIN/MEMBER; member self-delete
   policy (discoveries kept as Former member, title photo/attribution preserved, collection removed,
   rarity/points recomputed, sessions/passkeys/push/wishlist/extra photos deleted, feed shows Former
   member, achievements rows deleted); admin disable/enable/delete, last-admin guard. Public only
@@ -119,7 +120,7 @@ docker compose up --build
 ```
 
 Open <http://localhost:24751>. On first run, create the admin account in the setup screen; later
-visits use the login screen. **Before inviting friends:** set your final domain in `PUBLIC_ORIGIN` and `WEBAUTHN_RP_ID` (changing the RP ID later invalidates all existing passkeys). Invite friends through **Settings → Admin → Manage users**. If the only admin loses their phone, create a recovery link via server CLI: `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` (prints once to stdout, never logged). For clean-host
+visits use the login screen. **Before inviting friends:** set your final domain in `PUBLIC_ORIGIN` and `WEBAUTHN_RP_ID` (changing the RP ID later invalidates all existing passkeys). Invite friends through **Settings → Account → Invite someone** (admins can also list and revoke invites via **Settings → Administration → Admin**). If the only admin loses their phone, create a recovery link via server CLI: `docker compose exec app java -jar /app/app.jar --create-recovery-link <admin-display-name>` (prints once to stdout, never logged). For clean-host
 deployment, backups, restores, and upgrades, follow the [operations runbook](docs/operations.md).
 
 `docker compose up` runs the small JRE-only runtime image (~395 MiB); Spotless/Maven use the test-profile `dev` service only when needed.

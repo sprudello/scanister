@@ -41,6 +41,7 @@ class SpaPageControllerTest {
         "/settings",
         "/settings/device-check",
         "/settings/device-check/scan",
+        "/settings/invite",
         "/settings/notifications",
         "/settings/passkeys",
         "/settings/sync",

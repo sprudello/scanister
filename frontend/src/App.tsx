@@ -41,6 +41,7 @@ import WrappedScreen from './wrapped/WrappedScreen'
 import MeScreen from './me/MeScreen'
 import SettingsScreen from './settings/SettingsScreen'
 import SyncScreen from './settings/SyncScreen'
+import InviteScreen from './settings/InviteScreen'
 import PushSettings from './push/PushSettings'
 import DeleteAccount from './account/DeleteAccount'
 import FeedScreen from './feed/FeedScreen'
@@ -959,6 +960,29 @@ export default function App() {
             </Button>
           </header>
           <SyncScreen manager={syncManager} />
+        </main>
+      </div>
+    )
+  }
+
+  // Invite route: /settings/invite, reachable from Settings > Account > Invite someone.
+  if (path === '/settings/invite') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/settings')}
+              aria-label={en.settings.back}
+            >
+              ← {en.settings.back}
+            </Button>
+          </header>
+          <InviteScreen />
         </main>
       </div>
     )

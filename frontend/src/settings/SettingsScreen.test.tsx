@@ -60,6 +60,7 @@ describe('SettingsScreen', () => {
 
     expect(screen.getByRole('button', { name: en.passkeys.title })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: en.me.notifications })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.inviteCreate.title })).toBeInTheDocument()
     expect(
       screen.getByRole('button', {
         name: new RegExp(`${en.settings.appearance}\\s+${en.theme.dark}`),
@@ -79,6 +80,7 @@ describe('SettingsScreen', () => {
     const cases: Array<[string, string]> = [
       [en.passkeys.title, '/settings/passkeys'],
       [en.me.notifications, '/settings/notifications'],
+      [en.inviteCreate.title, '/settings/invite'],
       [en.sync.title, '/settings/sync'],
       [en.me.installGuide, '/install-guide'],
       [en.me.deviceCheck, '/device-check'],
