@@ -42,6 +42,7 @@ class GroupSnapshotLoaderIntegrationTest {
   @BeforeEach
   void setUp() {
     jdbcTemplate.update("DELETE FROM feed_events");
+    jdbcTemplate.update("DELETE FROM notification_preferences");
     jdbcTemplate.update("UPDATE photos SET find_id = NULL");
     jdbcTemplate.update("DELETE FROM user_achievements");
     jdbcTemplate.update("DELETE FROM achievements");

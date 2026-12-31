@@ -387,6 +387,29 @@ class PushServiceTest {
   }
 
   @Test
+  void sendTestIsolatesBookkeepingFailurePerSubscription() {
+    var sub1 =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-1", ALICE.id(), "https://push.example.com/1", "k", "a", 0, null, null, NOW);
+    var sub2 =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-2", ALICE.id(), "https://push.example.com/2", "k", "a", 0, null, null, NOW);
+    when(repository.findActiveByUserId(ALICE.id())).thenReturn(List.of(sub1, sub2));
+    transport.result = new PushTransport.DeliveryResult(201);
+    // Bookkeeping for the first subscription throws, including the fallback failure increment.
+    org.mockito.Mockito.doThrow(new IllegalStateException("bookkeeping boom"))
+        .when(repository)
+        .updateSuccess(eq("sub-1"), eq(NOW));
+    org.mockito.Mockito.doThrow(new IllegalStateException("fallback boom"))
+        .when(repository)
+        .incrementFailure("sub-1");
+    PushService.TestSendResult result = service.sendTest(ALICE);
+    assertThat(result.delivered()).isEqualTo(1);
+    assertThat(result.failed()).isEqualTo(1);
+    verify(repository).updateSuccess(eq("sub-2"), eq(NOW));
+  }
+
+  @Test
   void sendTestStopsAfterDeadlineWithoutTouchingRemaining() {
     var sub1 =
         new PushSubscriptionRepository.PushSubscription(

@@ -39,6 +39,7 @@ class SpaPageControllerTest {
         "/feed",
         "/settings/device-check",
         "/settings/device-check/scan",
+        "/settings/notifications",
         "/install-guide",
         "/leaderboard",
         "/outbox",

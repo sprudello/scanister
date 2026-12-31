@@ -205,22 +205,28 @@ public class PushService {
       if (Duration.between(start, clock.instant()).compareTo(TEST_SEND_DEADLINE) > 0) {
         break;
       }
-      PushTransport.DeliveryResult result;
       try {
-        result = transport.send(sub.endpoint(), sub.p256dh(), sub.auth(), payload);
+        PushTransport.DeliveryResult result =
+            transport.send(sub.endpoint(), sub.p256dh(), sub.auth(), payload);
+        if (result.isSuccess()) {
+          subscriptionRepository.updateSuccess(sub.id(), now);
+          delivered++;
+        } else if (result.isGone()) {
+          subscriptionRepository.disable(sub.id(), now);
+          failed++;
+        } else {
+          subscriptionRepository.incrementFailure(sub.id());
+          failed++;
+        }
       } catch (RuntimeException e) {
-        subscriptionRepository.incrementFailure(sub.id());
-        failed++;
-        continue;
-      }
-      if (result.isSuccess()) {
-        subscriptionRepository.updateSuccess(sub.id(), now);
-        delivered++;
-      } else if (result.isGone()) {
-        subscriptionRepository.disable(sub.id(), now);
-        failed++;
-      } else {
-        subscriptionRepository.incrementFailure(sub.id());
+        // Isolate the whole per-subscription handling (transport and bookkeeping): a failure
+        // for one subscription must never stop the remaining ones.
+        log.warn("Push test send failed: {}", e.getClass().getName());
+        try {
+          subscriptionRepository.incrementFailure(sub.id());
+        } catch (RuntimeException updateFailure) {
+          log.warn("Push test failure bookkeeping failed: {}", updateFailure.getClass().getName());
+        }
         failed++;
       }
     }

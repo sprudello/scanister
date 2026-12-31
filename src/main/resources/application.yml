@@ -30,6 +30,7 @@ scanister:
     vapid-public-key: ${VAPID_PUBLIC_KEY:}
     vapid-private-key: ${VAPID_PRIVATE_KEY:}
     vapid-subject: ${VAPID_SUBJECT:mailto:you@example.com}
+    cooldown-minutes: ${PUSH_COOLDOWN_MINUTES:15}
   scan:
     max-backdate-days: ${SCAN_MAX_BACKDATE_DAYS:30}
   photos:

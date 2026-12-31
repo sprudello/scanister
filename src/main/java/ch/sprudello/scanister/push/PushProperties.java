@@ -8,6 +8,7 @@ public class PushProperties {
   private String vapidPublicKey;
   private String vapidPrivateKey;
   private String vapidSubject;
+  private long cooldownMinutes = 15;
 
   public String getVapidPublicKey() {
     return vapidPublicKey;
@@ -31,5 +32,13 @@ public class PushProperties {
 
   public void setVapidSubject(String vapidSubject) {
     this.vapidSubject = vapidSubject;
+  }
+
+  public long getCooldownMinutes() {
+    return cooldownMinutes;
+  }
+
+  public void setCooldownMinutes(long cooldownMinutes) {
+    this.cooldownMinutes = cooldownMinutes;
   }
 }

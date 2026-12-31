@@ -9,6 +9,7 @@ import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.catalog.FlavourRepository;
 import ch.sprudello.scanister.collection.FindRepository;
 import ch.sprudello.scanister.points.PointsService;
+import ch.sprudello.scanister.push.PushDispatchSignal;
 import com.webauthn4j.converter.util.ObjectConverter;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -56,6 +57,7 @@ public class FeedService {
   private final FindRepository findRepository;
   private final Clock clock;
   private final DataSource dataSource;
+  private final PushDispatchSignal pushDispatchSignal;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public FeedService(
@@ -67,7 +69,8 @@ public class FeedService {
       FlavourRepository flavourRepository,
       FindRepository findRepository,
       Clock clock,
-      DataSource dataSource) {
+      DataSource dataSource,
+      PushDispatchSignal pushDispatchSignal) {
     this.feedRepository = feedRepository;
     this.pointsService = pointsService;
     this.userRepository = userRepository;
@@ -77,6 +80,7 @@ public class FeedService {
     this.findRepository = findRepository;
     this.clock = clock;
     this.dataSource = dataSource;
+    this.pushDispatchSignal = pushDispatchSignal;
   }
 
   /**
@@ -84,6 +88,8 @@ public class FeedService {
    * callers are transactional; without an active transaction synchronization this is a no-op.
    */
   public void beforeMutation() {
+    // Clear any stale dispatch signal from a previous request on this thread.
+    pushDispatchSignal.clear();
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
       return;
     }
@@ -131,6 +137,11 @@ public class FeedService {
 
           @Override
           public void afterCompletion(int status) {
+            if (status == TransactionSynchronization.STATUS_COMMITTED) {
+              // Only mark pending here: the dispatch filter runs after the transaction
+              // completes and the pooled connection is released.
+              pushDispatchSignal.markPending();
+            }
             TransactionSynchronizationManager.unbindResourceIfPossible(TAKEOVER_SCHEDULED_KEY);
             TransactionSynchronizationManager.unbindResourceIfPossible(PREVIOUS_TOP_KEY);
           }

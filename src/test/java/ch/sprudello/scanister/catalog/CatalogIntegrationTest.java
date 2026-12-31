@@ -89,6 +89,7 @@ class CatalogIntegrationTest {
   @BeforeEach
   void setUp() {
     jdbcTemplate.update("DELETE FROM feed_events");
+    jdbcTemplate.update("DELETE FROM notification_preferences");
     mockMvc =
         MockMvcBuilders.webAppContextSetup(webApplicationContext)
             .addFilters(requestLoggingFilter, authFilter)

@@ -24,6 +24,11 @@ public class PushConfig {
           "VAPID configuration is incomplete: VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must both"
               + " be set or both be blank");
     }
+    if (properties.getCooldownMinutes() < 0) {
+      throw new IllegalStateException(
+          "Push cooldown configuration is invalid: PUSH_COOLDOWN_MINUTES"
+              + " (scanister.push.cooldown-minutes) must be zero or greater");
+    }
   }
 
   private static boolean notBlank(String value) {

@@ -54,6 +54,7 @@ class RecoveryCliWithoutOriginTest {
   @BeforeEach
   void resetDatabase() {
     jdbcTemplate.update("DELETE FROM feed_events");
+    jdbcTemplate.update("DELETE FROM notification_preferences");
     jdbcTemplate.update("DELETE FROM recovery_tokens");
     jdbcTemplate.update("DELETE FROM user_invites");
     jdbcTemplate.update("DELETE FROM passkeys");

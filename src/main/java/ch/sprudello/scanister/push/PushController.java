@@ -7,10 +7,12 @@ import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -23,11 +25,64 @@ public class PushController {
 
   private final PushProperties props;
   private final PushService pushService;
+  private final NotificationPreferencesService preferencesService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
-  public PushController(PushProperties props, PushService pushService) {
+  public PushController(
+      PushProperties props,
+      PushService pushService,
+      NotificationPreferencesService preferencesService) {
     this.props = props;
     this.pushService = pushService;
+    this.preferencesService = preferencesService;
+  }
+
+  @GetMapping("/preferences")
+  public ResponseEntity<Map<String, Object>> getPreferences(HttpServletRequest request) {
+    AuthUser user = AuthContext.require(request);
+    return ResponseEntity.ok()
+        .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+        .body(toPreferencesBody(preferencesService.get(user.id())));
+  }
+
+  @PatchMapping("/preferences")
+  public ResponseEntity<Map<String, Object>> updatePreferences(
+      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+    AuthUser user = AuthContext.require(request);
+    if (rawBody == null || rawBody.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
+    }
+    Map<String, Object> body = parseBody(rawBody);
+    Boolean discoveries = booleanValue(body, "discoveries");
+    Boolean finds = booleanValue(body, "finds");
+    Boolean achievements = booleanValue(body, "achievements");
+    Boolean ranking = booleanValue(body, "ranking");
+    NotificationPreferences updated =
+        preferencesService.update(user.id(), discoveries, finds, achievements, ranking);
+    return ResponseEntity.ok()
+        .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+        .body(toPreferencesBody(updated));
+  }
+
+  private static Map<String, Object> toPreferencesBody(NotificationPreferences prefs) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("discoveries", prefs.discoveries());
+    body.put("finds", prefs.finds());
+    body.put("achievements", prefs.achievements());
+    body.put("ranking", prefs.ranking());
+    return body;
+  }
+
+  private static Boolean booleanValue(Map<String, Object> body, String key) {
+    if (!body.containsKey(key)) {
+      return null;
+    }
+    Object value = body.get(key);
+    if (value instanceof Boolean bool) {
+      return bool;
+    }
+    throw new ApiException(
+        HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid notification preference: " + key);
   }
 
   @GetMapping("/config")

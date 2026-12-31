@@ -116,14 +116,14 @@ class FeedMigrationTest {
   }
 
   @Test
-  void freshDatabaseMigratesTo17WithEmptyFeedEvents() throws Exception {
+  void freshDatabaseMigratesTo18WithEmptyFeedEvents() throws Exception {
     Path dbFile = Files.createTempFile("scanister-e7s1-fresh-", ".db");
     try (Connection connection = openConnection(dbFile)) {
       DataSource dataSource = new SingleConnectionDataSource(connection, true);
 
       Flyway flyway =
           Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
-      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(17);
+      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(18);
 
       assertThat(tableExists(dataSource, "feed_events")).isTrue();
       assertThat(indexExists(dataSource, "idx_feed_events_created_at")).isTrue();

@@ -63,4 +63,30 @@ class PushConfigTest {
   void bothKeysNullIsAcceptedAsDisabled() {
     assertThatCode(() -> new PushConfig(new PushProperties())).doesNotThrowAnyException();
   }
+
+  @Test
+  void defaultCooldownIsFifteenMinutes() {
+    assertThatCode(() -> new PushConfig(new PushProperties())).doesNotThrowAnyException();
+    org.assertj.core.api.Assertions.assertThat(new PushProperties().getCooldownMinutes())
+        .isEqualTo(15L);
+  }
+
+  @Test
+  void zeroCooldownIsAccepted() {
+    PushProperties props = new PushProperties();
+    props.setCooldownMinutes(0);
+    assertThatCode(() -> new PushConfig(props)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void negativeCooldownFailsStartupWithoutLeakingValue() {
+    PushProperties props = new PushProperties();
+    props.setCooldownMinutes(-42);
+
+    assertThatThrownBy(() -> new PushConfig(props))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("PUSH_COOLDOWN_MINUTES")
+        .hasMessageContaining("scanister.push.cooldown-minutes")
+        .hasMessageNotContaining("-42");
+  }
 }
