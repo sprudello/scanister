@@ -26,6 +26,7 @@ public class PageController {
     "/create",
     "/device-check",
     "/device-check/scan",
+    "/feed",
     "/settings/device-check",
     "/settings/device-check/scan",
     "/install-guide",

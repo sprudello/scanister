@@ -178,6 +178,9 @@ vi.mock('./points/Leaderboard', () => ({
 vi.mock('./achievement/AchievementsScreen', () => ({
   default: () => <div data-testid="achievements-screen">achievements-screen</div>,
 }))
+vi.mock('./feed/FeedScreen', () => ({
+  default: () => <div data-testid="feed-screen">feed-screen</div>,
+}))
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
 }))
@@ -288,7 +291,7 @@ describe('App', () => {
     expect(screen.getByTestId('brand-list')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Feed' }))
-    expect(await screen.findByText('Feed coming in a later step.')).toBeInTheDocument()
+    expect(await screen.findByTestId('feed-screen')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Feed' })).toHaveAttribute('aria-current', 'page')
   })
 
@@ -1126,6 +1129,59 @@ describe('App', () => {
       expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
     })
     expect(screen.queryByTestId('achievements-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders FeedScreen when path is /feed', async () => {
+    window.history.replaceState({}, '', '/feed')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('feed-screen')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /feed navigates to / and shows the catalogue tab', async () => {
+    window.history.replaceState({}, '', '/feed')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('feed-screen')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.feed.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(screen.getByTestId('brand-list')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /feed', async () => {
+    window.history.replaceState({}, '', '/feed')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('feed-screen')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 

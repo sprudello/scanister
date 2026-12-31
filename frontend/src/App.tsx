@@ -35,6 +35,7 @@ import WishList from './collection/WishList'
 import PointsBreakdown from './points/PointsBreakdown'
 import Leaderboard from './points/Leaderboard'
 import AchievementsScreen from './achievement/AchievementsScreen'
+import FeedScreen from './feed/FeedScreen'
 import BrandList from './catalog/BrandList'
 import FlavourList from './catalog/FlavourList'
 import FlavourPage from './catalog/FlavourPage'
@@ -42,7 +43,6 @@ import CreateEditionFlow from './catalog/CreateEditionFlow'
 import { parseCreateNewEditionParams } from './catalog/createEditionLinks'
 import PasskeyList from './components/settings/PasskeyList'
 import Button from './components/ui/Button'
-import Card from './components/ui/Card'
 import ErrorState from './components/ui/ErrorState'
 import LoadingState from './components/ui/LoadingState'
 import OfflineBanner from './components/ui/OfflineBanner'
@@ -110,15 +110,6 @@ function ThemeToggle({ theme, onToggle }: ThemeToggleProps) {
     >
       {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
     </button>
-  )
-}
-
-function Placeholder({ title, message }: { title: string; message: string }) {
-  return (
-    <Card className="flex flex-col gap-2">
-      <h2 className="m-0 text-xl font-bold">{title}</h2>
-      <p className="text-text-muted">{message}</p>
-    </Card>
   )
 }
 
@@ -755,6 +746,33 @@ export default function App() {
     )
   }
 
+  // Feed route: /feed (E7-S2), reachable from the Feed tab.
+  // Authenticated member route like /leaderboard.
+  if (path === '/feed') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('catalogue')
+                navigate('/')
+              }}
+              aria-label={en.feed.back}
+            >
+              ← {en.feed.back}
+            </Button>
+          </header>
+          <FeedScreen />
+        </main>
+      </div>
+    )
+  }
+
   // Member collection route: /members/{userId} (E5-S4), reachable from the
   // leaderboard. Authenticated member route like /leaderboard.
   if (path.startsWith('/members/')) {
@@ -864,7 +882,7 @@ export default function App() {
         <BrandList />
       </div>
     ),
-    feed: <Placeholder title={en.nav.feed} message={en.shell.feedEmpty} />,
+    feed: <FeedScreen />,
     me: (
       <div className="flex flex-col gap-4">
         <p>

@@ -515,6 +515,22 @@ Route `/leaderboard` (authenticated member route, served on refresh/deep links b
 
 All points strings live in the top-level `points` i18n block (`frontend/src/i18n/en.ts`).
 
+### Feed screen (E7-S2)
+
+```
+← Back                        ← /feed header back button, returns to catalogue tab
+Feed                          ← heading
+[Refresh]                     ← secondary button, ≥44px
+┌─────────────────────────────┐
+│ (AB) Alice            30.12. │  ← initials avatar circle + actor name (button)
+│ found                        │  ← action text by event type (muted/small)
+│ Original                     │  ← edition button (gold) or muted placeholder
+└─────────────────────────────┘
+[Load more]                   ← only while a next page exists
+```
+
+Route `/feed` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), also shown as the Feed bottom-nav tab content. Each event is a shared `Card` (`data-testid="feed-card"`, `data-event-type`) with an initials avatar circle (gold-tinted, up to two uppercase initials), the actor name and date, the action text, and — for discoveries/finds — an edition button in gold or a muted non-clickable placeholder for a deleted edition. Achievement events show a small badge with a generic sparkle icon and the tier label in the existing bronze/silver/gold tier colors; masked secret achievements show only the generic "Achievement earned" fallback. Actor and edition links are separate ≥44px buttons with screen-reader-only prefixes, never nested. Refresh is manual only (button or pull-down at the top of the page); "Load more" appends pages and is replaced by a "You are all caught up." line at the end. Gold is used sparingly — edition links and the avatar tint only. All strings live in the `feed` i18n block (`frontend/src/i18n/en.ts`).
+
 ### Progress bar text "34 of 52"
 
 ```
