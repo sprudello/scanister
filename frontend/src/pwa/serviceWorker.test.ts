@@ -9,7 +9,7 @@ type Listener = (event: unknown) => void
 interface FakeEvent {
   request?: Request
   data?: unknown
-  notification?: { close: () => void }
+  notification?: { close: () => void; data?: { url?: unknown } }
 }
 
 interface DispatchedEvent extends FakeEvent {
@@ -21,6 +21,7 @@ interface DispatchedEvent extends FakeEvent {
 
 interface FakeClient {
   focus?: () => Promise<{ focused: boolean }>
+  navigate?: (url: string) => Promise<unknown>
   postMessage: (message: unknown) => void
 }
 
@@ -819,6 +820,28 @@ describe('service worker evaluation', () => {
     )
   })
 
+  it('push includes tag and data when the payload carries them', async () => {
+    const harness = createHarness({ manifest: TEST_MANIFEST })
+    const payload = { title: 'Scanister', body: 'New find', tag: 'scanister-test', url: '/' }
+    const event = harness.dispatch('push', { data: { json: () => payload } })
+    await settle(event)
+    expect(harness.showNotificationMock).toHaveBeenCalledWith(
+      'Scanister',
+      expect.objectContaining({ body: 'New find', tag: 'scanister-test', data: payload }),
+    )
+  })
+
+  it('push omits tag when the payload has no string tag', async () => {
+    const harness = createHarness({ manifest: TEST_MANIFEST })
+    const event = harness.dispatch('push', {
+      data: { json: () => ({ title: 'Hallo', body: 'Body', tag: 42 }) },
+    })
+    await settle(event)
+    const options = harness.showNotificationMock.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(options).not.toHaveProperty('tag')
+    expect(options.data).toEqual({ title: 'Hallo', body: 'Body', tag: 42 })
+  })
+
   it('push falls back to plain text when json parsing fails', async () => {
     const harness = createHarness({ manifest: TEST_MANIFEST })
     const pushData = {
@@ -853,6 +876,91 @@ describe('service worker evaluation', () => {
     const e2 = h2.dispatch('notificationclick', { notification: { close: vi.fn() } })
     await settle(e2)
     expect(h2.openWindowMock).toHaveBeenCalledWith('/')
+  })
+
+  it('notificationclick navigates an existing window to the payload url', async () => {
+    const focusMock = vi.fn(() => Promise.resolve({ focused: true }))
+    const navigateMock = vi.fn(() => Promise.resolve({}))
+    const harness = createHarness({
+      manifest: TEST_MANIFEST,
+      clientsList: [{ focus: focusMock, navigate: navigateMock, postMessage: () => {} }],
+    })
+    const event = harness.dispatch('notificationclick', {
+      notification: { close: vi.fn(), data: { url: '/feed' } },
+    })
+    await settle(event)
+    expect(navigateMock).toHaveBeenCalledWith('/feed')
+    expect(focusMock).toHaveBeenCalled()
+    expect(harness.openWindowMock).not.toHaveBeenCalled()
+  })
+
+  it('notificationclick opens the payload url when no window is open', async () => {
+    const harness = createHarness({ manifest: TEST_MANIFEST, clientsList: [] })
+    const event = harness.dispatch('notificationclick', {
+      notification: { close: vi.fn(), data: { url: '/feed' } },
+    })
+    await settle(event)
+    expect(harness.openWindowMock).toHaveBeenCalledWith('/feed')
+  })
+
+  it('notificationclick still focuses when navigate fails', async () => {
+    const focusMock = vi.fn(() => Promise.resolve({ focused: true }))
+    const navigateMock = vi.fn(() => Promise.reject(new Error('offline')))
+    const harness = createHarness({
+      manifest: TEST_MANIFEST,
+      clientsList: [{ focus: focusMock, navigate: navigateMock, postMessage: () => {} }],
+    })
+    const event = harness.dispatch('notificationclick', {
+      notification: { close: vi.fn(), data: { url: '/feed' } },
+    })
+    await settle(event)
+    expect(navigateMock).toHaveBeenCalledWith('/feed')
+    expect(focusMock).toHaveBeenCalled()
+    expect(harness.openWindowMock).not.toHaveBeenCalled()
+  })
+
+  it('push with null or non-object payload uses defaults without throwing', async () => {
+    for (const parsed of [null, [1, 2], 'text', 42]) {
+      const harness = createHarness({ manifest: TEST_MANIFEST })
+      const event = harness.dispatch('push', { data: { json: () => parsed } })
+      await settle(event)
+      expect(harness.showNotificationMock).toHaveBeenCalledWith(
+        'Scanister',
+        expect.objectContaining({ body: '', data: {} }),
+      )
+    }
+  })
+
+  it('notificationclick falls back to / for unsafe payload urls', async () => {
+    const unsafeUrls: unknown[] = [
+      '//evil.example',
+      'https://evil.example/x',
+      '/\\evil.example',
+      '/\t/evil.example',
+      '/\n/evil',
+      '/\r/evil',
+      'feed',
+      '',
+      42,
+      null,
+      undefined,
+    ]
+    for (const url of unsafeUrls) {
+      const harness = createHarness({ manifest: TEST_MANIFEST, clientsList: [] })
+      const event = harness.dispatch('notificationclick', {
+        notification: { close: vi.fn(), data: { url } },
+      })
+      await settle(event)
+      expect(harness.openWindowMock).toHaveBeenCalledWith('/')
+    }
+
+    // Missing notification data also falls back to '/'.
+    const harness = createHarness({ manifest: TEST_MANIFEST, clientsList: [] })
+    const event = harness.dispatch('notificationclick', {
+      notification: { close: vi.fn() },
+    })
+    await settle(event)
+    expect(harness.openWindowMock).toHaveBeenCalledWith('/')
   })
 
   it('message SKIP_WAITING calls skipWaiting', async () => {

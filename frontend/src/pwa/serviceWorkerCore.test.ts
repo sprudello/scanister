@@ -363,7 +363,27 @@ describe('public/service-worker.js template', () => {
   it('shows notifications with the app icon and opens the app on click', () => {
     expect(serviceWorkerSource).toContain('/icon-192.png')
     expect(serviceWorkerSource).toContain('showNotification')
-    expect(serviceWorkerSource).toContain("openWindow('/')")
+    expect(serviceWorkerSource).toContain('openWindow(url)')
+  })
+
+  it('push handler forwards a string tag and the full payload as data', () => {
+    expect(serviceWorkerSource).toContain("typeof payload.tag === 'string'")
+    expect(serviceWorkerSource).toContain('options.tag = payload.tag')
+    expect(serviceWorkerSource).toContain('data: payload')
+  })
+
+  it('notificationclick only navigates to safe same-origin paths', () => {
+    expect(serviceWorkerSource).toContain('function safeUrl(value)')
+    expect(serviceWorkerSource).toContain("value.startsWith('//')")
+    expect(serviceWorkerSource).toContain("value.includes('\\\\')")
+    expect(serviceWorkerSource).toContain('client.navigate(url)')
+    expect(serviceWorkerSource).toContain('event.notification.data && event.notification.data.url')
+  })
+
+  it('safeUrl rejects ASCII control characters and push normalizes non-object payloads', () => {
+    expect(serviceWorkerSource).toContain('\\u0000-\\u001f\\u007f')
+    expect(serviceWorkerSource).toContain('Array.isArray(parsed)')
+    expect(serviceWorkerSource).toContain("typeof parsed === 'object'")
   })
 
   it('contains every static asset path from core constants', () => {

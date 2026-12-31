@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,11 +30,25 @@ public class PushController {
     this.pushService = pushService;
   }
 
+  @GetMapping("/config")
+  public ResponseEntity<Map<String, Object>> getConfig(HttpServletRequest request) {
+    AuthContext.require(request);
+    boolean enabled = pushService.isConfigured();
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("enabled", enabled);
+    body.put("publicKey", enabled ? props.getVapidPublicKey() : null);
+    return ResponseEntity.ok(body);
+  }
+
   @GetMapping("/vapid-public-key")
   public ResponseEntity<Map<String, Object>> getVapidPublicKey(HttpServletRequest request) {
     AuthContext.require(request);
     Map<String, Object> body = new LinkedHashMap<>();
-    body.put("publicKey", props.getVapidPublicKey() != null ? props.getVapidPublicKey() : "");
+    body.put(
+        "publicKey",
+        pushService.isConfigured()
+            ? (props.getVapidPublicKey() != null ? props.getVapidPublicKey() : "")
+            : "");
     return ResponseEntity.ok(body);
   }
 
@@ -41,6 +56,12 @@ public class PushController {
   public ResponseEntity<Map<String, Object>> subscribe(
       @RequestBody(required = false) String rawBody, HttpServletRequest request) {
     AuthUser user = AuthContext.require(request);
+    if (!pushService.isConfigured()) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          "PUSH_NOT_CONFIGURED",
+          "Push notifications are not configured");
+    }
     Map<String, Object> body = parseBody(rawBody);
 
     String endpoint = getString(body, "endpoint");
@@ -84,6 +105,13 @@ public class PushController {
     }
 
     pushService.unsubscribe(user, endpoint);
+    return ResponseEntity.noContent().build();
+  }
+
+  @DeleteMapping("/subscriptions/{id}")
+  public ResponseEntity<Void> unsubscribeById(@PathVariable String id, HttpServletRequest request) {
+    AuthUser user = AuthContext.require(request);
+    pushService.unsubscribeById(user, id);
     return ResponseEntity.noContent().build();
   }
 

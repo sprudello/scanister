@@ -117,6 +117,8 @@ class PushIntegrationTest {
   @Autowired private UserRepository userRepository;
   @Autowired private SessionService sessionService;
   @Autowired private FakePushTransport fakeTransport;
+  @Autowired private PushService pushService;
+  @Autowired private PushSubscriptionRepository subscriptionRepository;
 
   private String aliceId;
   private String bobId;
@@ -139,6 +141,7 @@ class PushIntegrationTest {
     jdbcTemplate.update("DELETE FROM users");
     clock.set(START);
     rateLimiter.reset("auth:127.0.0.1");
+    pushService.clearTestRateLimits();
     fakeTransport.reset();
 
     aliceId = userRepository.insert("Alice", "ADMIN", clock.instant());
@@ -168,6 +171,22 @@ class PushIntegrationTest {
     mockMvc
         .perform(get("/api/push/vapid-public-key").cookie(aliceCookie))
         .andExpect(status().isOk())
+        .andExpect(jsonPath("$.publicKey").value("test-public-key"));
+  }
+
+  // --- Test 1b: Push config requires auth and reports enabled state ---
+
+  @Test
+  void pushConfigRequiresAuthAndReportsEnabled() throws Exception {
+    mockMvc
+        .perform(get("/api/push/config"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+
+    mockMvc
+        .perform(get("/api/push/config").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.enabled").value(true))
         .andExpect(jsonPath("$.publicKey").value("test-public-key"));
   }
 
@@ -247,7 +266,7 @@ class PushIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
-    // Upsert: same endpoint subscribed by Bob replaces the row.
+    // Cross-user takeover with different keys conflicts and leaves Alice's row.
     mockMvc
         .perform(
             post("/api/push/subscriptions")
@@ -256,6 +275,24 @@ class PushIntegrationTest {
                 .content(
                     "{\"endpoint\":\"https://push.example.com/sub/1\","
                         + "\"keys\":{\"p256dh\":\"bob-p256dh\",\"auth\":\"bob-auth\"}}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("PUSH_SUBSCRIPTION_CONFLICT"));
+    userId =
+        jdbcTemplate.queryForObject(
+            "SELECT user_id FROM push_subscriptions WHERE endpoint = ?",
+            String.class,
+            "https://push.example.com/sub/1");
+    assertThat(userId).isEqualTo(aliceId);
+
+    // Same endpoint with identical keys reassigns the row to Bob.
+    mockMvc
+        .perform(
+            post("/api/push/subscriptions")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"endpoint\":\"https://push.example.com/sub/1\","
+                        + "\"keys\":{\"p256dh\":\"p256dh-key\",\"auth\":\"auth-secret\"}}"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.ok").value(true));
 
@@ -335,6 +372,46 @@ class PushIntegrationTest {
         .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
   }
 
+  // --- Test 3b: Delete by id is ownership-scoped and hides other users' rows ---
+
+  @Test
+  void deleteByIdIsOwnershipScoped() throws Exception {
+    String endpoint = "https://push.example.com/sub/by-id";
+    subscribe(aliceCookie, endpoint);
+    String id =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM push_subscriptions WHERE endpoint = ?", String.class, endpoint);
+    assertThat(id).isNotNull();
+
+    // Unauthenticated delete by id rejected.
+    mockMvc
+        .perform(delete("/api/push/subscriptions/" + id))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+
+    // Bob deleting Alice's subscription by id: 404, row remains.
+    mockMvc
+        .perform(delete("/api/push/subscriptions/" + id).cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("PUSH_SUBSCRIPTION_NOT_FOUND"));
+    Integer count =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM push_subscriptions", Integer.class);
+    assertThat(count).isEqualTo(1);
+
+    // Missing id: 404.
+    mockMvc
+        .perform(delete("/api/push/subscriptions/no-such-id").cookie(aliceCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("PUSH_SUBSCRIPTION_NOT_FOUND"));
+
+    // Alice deletes her own subscription by id.
+    mockMvc
+        .perform(delete("/api/push/subscriptions/" + id).cookie(aliceCookie))
+        .andExpect(status().isNoContent());
+    count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM push_subscriptions", Integer.class);
+    assertThat(count).isEqualTo(0);
+  }
+
   // --- Test 5: Test send delivered updates success and counts ---
 
   @Test
@@ -357,10 +434,13 @@ class PushIntegrationTest {
             Integer.class);
     assertThat(successCount).isEqualTo(2);
 
-    // Payload captured contains type:test.
+    // Payload is the generic test payload with tag and url, no private data.
     assertThat(fakeTransport.sentCalls).hasSize(2);
     for (FakePushTransport.SendCall call : fakeTransport.sentCalls) {
-      assertThat(call.payload()).contains("\"type\":\"test\"");
+      assertThat(call.payload())
+          .isEqualTo(
+              "{\"type\":\"test\",\"title\":\"Scanister\",\"body\":\"Test notification\","
+                  + "\"tag\":\"scanister-test\",\"url\":\"/\"}");
     }
 
     // Fake transport called for both endpoints.
@@ -478,6 +558,101 @@ class PushIntegrationTest {
     assertThat(captured).doesNotContain("secret-token-abc");
     assertThat(captured).doesNotContain(p256dhSecret);
     assertThat(captured).doesNotContain(authSecret);
+  }
+
+  @Test
+  void subscribeRejectsPrivateAndNonDefaultPortEndpoints() throws Exception {
+    for (String endpoint :
+        List.of(
+            "https://127.0.0.1/sub",
+            "https://10.0.0.1/sub",
+            "https://192.168.1.1/sub",
+            "https://169.254.1.1/sub",
+            "https://[::1]/sub",
+            "https://localhost/sub",
+            "https://push.example.com:8443/sub",
+            "https://user@push.example.com/sub")) {
+      mockMvc
+          .perform(
+              post("/api/push/subscriptions")
+                  .cookie(aliceCookie)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      "{\"endpoint\":\""
+                          + endpoint
+                          + "\",\"keys\":{\"p256dh\":\"k\",\"auth\":\"a\"}}"))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
+  }
+
+  @Test
+  void subscribeCapReachedAtTwenty() throws Exception {
+    for (int i = 0; i < 20; i++) {
+      subscribe(aliceCookie, "https://push.example.com/cap/" + i);
+    }
+    mockMvc
+        .perform(
+            post("/api/push/subscriptions")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"endpoint\":\"https://push.example.com/cap/20\","
+                        + "\"keys\":{\"p256dh\":\"k\",\"auth\":\"a\"}}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("PUSH_SUBSCRIPTION_LIMIT_REACHED"));
+    // Re-subscribing an existing endpoint still works at the cap.
+    subscribe(aliceCookie, "https://push.example.com/cap/0");
+  }
+
+  @Test
+  void testSendRateLimitedPerUserAndResetsAfterWindow() throws Exception {
+    subscribe(aliceCookie, "https://push.example.com/rate/1");
+    for (int i = 0; i < 5; i++) {
+      mockMvc.perform(post("/api/push/test").cookie(aliceCookie)).andExpect(status().isOk());
+    }
+    mockMvc
+        .perform(post("/api/push/test").cookie(aliceCookie))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.error.code").value("RATE_LIMITED"));
+    clock.advance(java.time.Duration.ofSeconds(60));
+    mockMvc.perform(post("/api/push/test").cookie(aliceCookie)).andExpect(status().isOk());
+  }
+
+  @Test
+  void conditionalUpsertGuardRejectsMismatchedKeysAndAllowsMatchedAndSameUser() {
+    String endpoint = "https://push.example.com/guard/1";
+    PushSubscriptionRepository.PushSubscription aliceRow =
+        new PushSubscriptionRepository.PushSubscription(
+            "guard-alice", aliceId, endpoint, "alice-k", "alice-a", 0, null, null, START);
+    assertThat(subscriptionRepository.upsertIfAllowed(aliceRow)).isEqualTo(1);
+
+    // Cross-user with different keys: 0 rows, row untouched.
+    PushSubscriptionRepository.PushSubscription bobDifferent =
+        new PushSubscriptionRepository.PushSubscription(
+            "guard-bob", bobId, endpoint, "bob-k", "bob-a", 0, null, null, START);
+    assertThat(subscriptionRepository.upsertIfAllowed(bobDifferent)).isEqualTo(0);
+    var afterConflict = subscriptionRepository.findByEndpoint(endpoint);
+    assertThat(afterConflict).isPresent();
+    assertThat(afterConflict.get().userId()).isEqualTo(aliceId);
+    assertThat(afterConflict.get().p256dh()).isEqualTo("alice-k");
+
+    // Cross-user with identical keys: reassigns.
+    PushSubscriptionRepository.PushSubscription bobSameKeys =
+        new PushSubscriptionRepository.PushSubscription(
+            "guard-bob2", bobId, endpoint, "alice-k", "alice-a", 0, null, null, START);
+    assertThat(subscriptionRepository.upsertIfAllowed(bobSameKeys)).isEqualTo(1);
+    assertThat(subscriptionRepository.findByEndpoint(endpoint).get().userId()).isEqualTo(bobId);
+
+    // Same user updates keys.
+    PushSubscriptionRepository.PushSubscription bobUpdated =
+        new PushSubscriptionRepository.PushSubscription(
+            "guard-bob3", bobId, endpoint, "new-k", "new-a", 0, null, null, START);
+    assertThat(subscriptionRepository.upsertIfAllowed(bobUpdated)).isEqualTo(1);
+    var updated = subscriptionRepository.findByEndpoint(endpoint).get();
+    assertThat(updated.userId()).isEqualTo(bobId);
+    assertThat(updated.p256dh()).isEqualTo("new-k");
+    assertThat(updated.auth()).isEqualTo("new-a");
   }
 
   // --- Helpers ---

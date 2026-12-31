@@ -10,10 +10,12 @@ import static org.mockito.Mockito.when;
 
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
-import java.time.Clock;
+import ch.sprudello.scanister.auth.MutableClock;
+import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -27,7 +29,7 @@ class PushServiceTest {
   private PushProperties props;
   private PushSubscriptionRepository repository;
   private FakeTransport transport;
-  private Clock clock;
+  private MutableClock clock;
   private PushService service;
 
   @BeforeEach
@@ -37,9 +39,21 @@ class PushServiceTest {
     props.setVapidPrivateKey("priv-key");
     props.setVapidSubject("mailto:test@example.com");
     repository = mock(PushSubscriptionRepository.class);
+    when(repository.upsertIfAllowed(org.mockito.ArgumentMatchers.any())).thenReturn(1);
     transport = new FakeTransport();
-    clock = new FixedClock(NOW);
+    clock = new MutableClock(NOW);
     service = new PushService(props, repository, transport, clock);
+  }
+
+  private static ApiException catchApi(
+      org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {
+    return (ApiException) org.assertj.core.api.Assertions.catchThrowable(action);
+  }
+
+  private PushSubscriptionRepository.PushSubscription existingSub(
+      String userId, String endpoint, String p256dh, String auth) {
+    return new PushSubscriptionRepository.PushSubscription(
+        "existing-id", userId, endpoint, p256dh, auth, 0, null, null, NOW);
   }
 
   @Test
@@ -143,12 +157,261 @@ class PushServiceTest {
   }
 
   @Test
+  void isConfiguredReturnsFalseWhenPublicKeyWhitespaceOnly() {
+    props.setVapidPublicKey("   ");
+    assertThat(service.isConfigured()).isFalse();
+  }
+
+  @Test
+  void subscribeRejectsUserinfoEndpoint() {
+    ApiException ex =
+        catchApi(
+            () -> service.subscribe(ALICE, "https://user:pass@push.example.com/sub", "k", "a"));
+    assertThat(ex.getStatus().value()).isEqualTo(400);
+    assertThat(ex.getCode()).isEqualTo("VALIDATION_ERROR");
+  }
+
+  @Test
+  void subscribeRejectsLocalhostEndpoints() {
+    for (String endpoint : List.of("https://localhost/sub", "https://foo.localhost/sub")) {
+      ApiException ex = catchApi(() -> service.subscribe(ALICE, endpoint, "k", "a"));
+      assertThat(ex.getStatus().value()).isEqualTo(400);
+      assertThat(ex.getCode()).isEqualTo("VALIDATION_ERROR");
+    }
+  }
+
+  @Test
+  void subscribeRejectsPrivateIpLiteralEndpoints() {
+    for (String endpoint :
+        List.of(
+            "https://127.0.0.1/sub",
+            "https://10.0.0.1/sub",
+            "https://192.168.1.1/sub",
+            "https://169.254.1.1/sub",
+            "https://172.16.0.1/sub",
+            "https://[::1]/sub",
+            "https://[fe80::1]/sub",
+            "https://[fc00::1]/sub",
+            "https://0.0.0.0/sub",
+            "https://100.64.0.1/sub",
+            "https://192.0.2.1/sub",
+            "https://198.18.0.1/sub",
+            "https://203.0.113.1/sub",
+            "https://240.0.0.1/sub",
+            "https://192.0.0.1/sub",
+            "https://192.88.99.1/sub",
+            "https://198.51.100.1/sub",
+            "https://224.0.0.1/sub",
+            "https://[::ffff:10.0.0.1]/sub",
+            "https://[::ffff:100.64.0.1]/sub",
+            "https://[::127.0.0.1]/sub",
+            "https://[64:ff9b::127.0.0.1]/sub",
+            "https://[2002:7f00:1::]/sub",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/sub",
+            "https://[2001:db8::1]/sub")) {
+      ApiException ex = catchApi(() -> service.subscribe(ALICE, endpoint, "k", "a"));
+      assertThat(ex.getStatus().value()).isEqualTo(400);
+      assertThat(ex.getCode()).isEqualTo("VALIDATION_ERROR");
+    }
+  }
+
+  @Test
+  void subscribeRejectsTrailingDotLocalhostAndNumericLiterals() {
+    for (String endpoint :
+        List.of(
+            "https://localhost./sub",
+            "https://foo.localhost./sub",
+            "https://127.0.0.1./sub",
+            "https://10.0.0.1./sub")) {
+      ApiException ex = catchApi(() -> service.subscribe(ALICE, endpoint, "k", "a"));
+      assertThat(ex.getStatus().value()).isEqualTo(400);
+      assertThat(ex.getCode()).isEqualTo("VALIDATION_ERROR");
+    }
+  }
+
+  @Test
+  void subscribeAcceptsPublicIpv6Literal() {
+    service.subscribe(ALICE, "https://[2606:4700:4700::1111]/sub", "k", "a");
+    verify(repository).upsertIfAllowed(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void subscribeRejectsNonDefaultPort() {
+    ApiException ex =
+        catchApi(() -> service.subscribe(ALICE, "https://push.example.com:8443/sub", "k", "a"));
+    assertThat(ex.getStatus().value()).isEqualTo(400);
+    assertThat(ex.getCode()).isEqualTo("VALIDATION_ERROR");
+  }
+
+  @Test
+  void subscribeAcceptsExplicit443PortAndPublicHostname() {
+    service.subscribe(ALICE, "https://push.example.com:443/sub/1", "k", "a");
+    verify(repository).upsertIfAllowed(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void subscribeRejectsWhenCapReachedForNewEndpoint() {
+    when(repository.countByUserId(ALICE.id())).thenReturn(20);
+    ApiException ex =
+        catchApi(() -> service.subscribe(ALICE, "https://push.example.com/new", "k", "a"));
+    assertThat(ex.getStatus().value()).isEqualTo(409);
+    assertThat(ex.getCode()).isEqualTo("PUSH_SUBSCRIPTION_LIMIT_REACHED");
+    org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+        .upsertIfAllowed(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void subscribeSameUserUpdateAllowedAtCap() {
+    when(repository.findByEndpoint("https://push.example.com/sub"))
+        .thenReturn(
+            Optional.of(existingSub(ALICE.id(), "https://push.example.com/sub", "old-k", "old-a")));
+    when(repository.countByUserId(ALICE.id())).thenReturn(20);
+    service.subscribe(ALICE, "https://push.example.com/sub", "new-k", "new-a");
+    verify(repository).upsertIfAllowed(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void subscribeCrossUserDifferentKeysConflictsAndLeavesRowUntouched() {
+    when(repository.findByEndpoint("https://push.example.com/sub"))
+        .thenReturn(
+            Optional.of(existingSub("bob-id", "https://push.example.com/sub", "bob-k", "bob-a")));
+    ApiException ex =
+        catchApi(
+            () -> service.subscribe(ALICE, "https://push.example.com/sub", "alice-k", "alice-a"));
+    assertThat(ex.getStatus().value()).isEqualTo(409);
+    assertThat(ex.getCode()).isEqualTo("PUSH_SUBSCRIPTION_CONFLICT");
+    org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+        .upsertIfAllowed(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void subscribeCrossUserSameKeysReassigns() {
+    when(repository.findByEndpoint("https://push.example.com/sub"))
+        .thenReturn(
+            Optional.of(
+                existingSub("bob-id", "https://push.example.com/sub", "shared-k", "shared-a")));
+    service.subscribe(ALICE, "https://push.example.com/sub", "shared-k", "shared-a");
+    verify(repository).upsertIfAllowed(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void subscribeConflictsWhenConditionalUpsertAffectsZeroRows() {
+    // Pre-check sees no existing row, but the conditional upsert is the
+    // authoritative guard: 0 rows means another user with different keys
+    // now owns the endpoint, so the row must be left untouched.
+    when(repository.upsertIfAllowed(org.mockito.ArgumentMatchers.any())).thenReturn(0);
+    ApiException ex =
+        catchApi(() -> service.subscribe(ALICE, "https://push.example.com/sub", "k", "a"));
+    assertThat(ex.getStatus().value()).isEqualTo(409);
+    assertThat(ex.getCode()).isEqualTo("PUSH_SUBSCRIPTION_CONFLICT");
+  }
+
+  @Test
+  void sendTestRateLimitsAfterFiveAttemptsAndResetsAfterWindow() {
+    PushSubscriptionRepository.PushSubscription sub =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-id", ALICE.id(), "https://push.example.com/sub", "k", "a", 0, null, null, NOW);
+    when(repository.findActiveByUserId(ALICE.id())).thenReturn(List.of(sub));
+    transport.result = new PushTransport.DeliveryResult(201);
+    for (int i = 0; i < 5; i++) {
+      assertThat(service.sendTest(ALICE).delivered()).isEqualTo(1);
+    }
+    ApiException ex = catchApi(() -> service.sendTest(ALICE));
+    assertThat(ex.getStatus().value()).isEqualTo(429);
+    assertThat(ex.getCode()).isEqualTo("RATE_LIMITED");
+    clock.advance(Duration.ofSeconds(60));
+    assertThat(service.sendTest(ALICE).delivered()).isEqualTo(1);
+  }
+
+  @Test
+  void sendTestRateLimitResetsWhenClockMovesBackwards() {
+    PushSubscriptionRepository.PushSubscription sub =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-id", ALICE.id(), "https://push.example.com/sub", "k", "a", 0, null, null, NOW);
+    when(repository.findActiveByUserId(ALICE.id())).thenReturn(List.of(sub));
+    transport.result = new PushTransport.DeliveryResult(201);
+    for (int i = 0; i < 5; i++) {
+      assertThat(service.sendTest(ALICE).delivered()).isEqualTo(1);
+    }
+    ApiException ex = catchApi(() -> service.sendTest(ALICE));
+    assertThat(ex.getStatus().value()).isEqualTo(429);
+    // Clock moves backwards before the window start: the window resets.
+    clock.set(NOW.minusSeconds(30));
+    assertThat(service.sendTest(ALICE).delivered()).isEqualTo(1);
+  }
+
+  @Test
+  void sendTestRateLimitIsPerUser() {
+    AuthUser bob = new AuthUser("bob-id", "Bob", "MEMBER");
+    PushSubscriptionRepository.PushSubscription aliceSub =
+        new PushSubscriptionRepository.PushSubscription(
+            "alice-sub",
+            ALICE.id(),
+            "https://push.example.com/alice",
+            "k",
+            "a",
+            0,
+            null,
+            null,
+            NOW);
+    PushSubscriptionRepository.PushSubscription bobSub =
+        new PushSubscriptionRepository.PushSubscription(
+            "bob-sub", bob.id(), "https://push.example.com/bob", "k", "a", 0, null, null, NOW);
+    when(repository.findActiveByUserId(ALICE.id())).thenReturn(List.of(aliceSub));
+    when(repository.findActiveByUserId(bob.id())).thenReturn(List.of(bobSub));
+    transport.result = new PushTransport.DeliveryResult(201);
+    for (int i = 0; i < 5; i++) {
+      assertThat(service.sendTest(ALICE).delivered()).isEqualTo(1);
+    }
+    ApiException ex = catchApi(() -> service.sendTest(ALICE));
+    assertThat(ex.getStatus().value()).isEqualTo(429);
+    assertThat(service.sendTest(bob).delivered()).isEqualTo(1);
+  }
+
+  @Test
+  void sendTestIsolatesThrowingTransportPerSubscription() {
+    var sub1 =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-1", ALICE.id(), "https://push.example.com/1", "k", "a", 0, null, null, NOW);
+    var sub2 =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-2", ALICE.id(), "https://push.example.com/2", "k", "a", 0, null, null, NOW);
+    when(repository.findActiveByUserId(ALICE.id())).thenReturn(List.of(sub1, sub2));
+    transport.throwForEndpoints = Set.of("https://push.example.com/1");
+    transport.result = new PushTransport.DeliveryResult(201);
+    PushService.TestSendResult result = service.sendTest(ALICE);
+    assertThat(result.delivered()).isEqualTo(1);
+    assertThat(result.failed()).isEqualTo(1);
+    verify(repository).incrementFailure("sub-1");
+    verify(repository).updateSuccess(eq("sub-2"), eq(NOW));
+  }
+
+  @Test
+  void sendTestStopsAfterDeadlineWithoutTouchingRemaining() {
+    var sub1 =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-1", ALICE.id(), "https://push.example.com/1", "k", "a", 0, null, null, NOW);
+    var sub2 =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-2", ALICE.id(), "https://push.example.com/2", "k", "a", 0, null, null, NOW);
+    when(repository.findActiveByUserId(ALICE.id())).thenReturn(List.of(sub1, sub2));
+    transport.result = new PushTransport.DeliveryResult(201);
+    transport.onSend = () -> clock.advance(Duration.ofSeconds(21));
+    PushService.TestSendResult result = service.sendTest(ALICE);
+    assertThat(result.delivered()).isEqualTo(1);
+    assertThat(result.failed()).isEqualTo(0);
+    org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).incrementFailure("sub-2");
+    org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+        .updateSuccess(eq("sub-2"), org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
   void subscribeCallsRepositoryUpsert() {
     service.subscribe(ALICE, "https://push.example.com/sub", "p256dh-key", "auth-secret");
 
     ArgumentCaptor<PushSubscriptionRepository.PushSubscription> captor =
         ArgumentCaptor.forClass(PushSubscriptionRepository.PushSubscription.class);
-    verify(repository).upsert(captor.capture());
+    verify(repository).upsertIfAllowed(captor.capture());
 
     PushSubscriptionRepository.PushSubscription saved = captor.getValue();
     assertThat(saved.userId()).isEqualTo(ALICE.id());
@@ -162,12 +425,23 @@ class PushServiceTest {
   }
 
   @Test
+  void subscribeThrowsNotConfiguredWhenKeysBlank() {
+    props.setVapidPrivateKey("");
+    ApiException ex =
+        (ApiException)
+            org.assertj.core.api.Assertions.catchThrowable(
+                () -> service.subscribe(ALICE, "https://push.example.com/sub", "k", "a"));
+    assertThat(ex.getStatus().value()).isEqualTo(503);
+    assertThat(ex.getCode()).isEqualTo("PUSH_NOT_CONFIGURED");
+  }
+
+  @Test
   void sendTestThrowsNotConfiguredWhenKeysBlank() {
     props.setVapidPublicKey("");
     ApiException ex =
         (ApiException)
             org.assertj.core.api.Assertions.catchThrowable(() -> service.sendTest(ALICE));
-    assertThat(ex.getStatus().value()).isEqualTo(400);
+    assertThat(ex.getStatus().value()).isEqualTo(503);
     assertThat(ex.getCode()).isEqualTo("PUSH_NOT_CONFIGURED");
   }
 
@@ -255,7 +529,50 @@ class PushServiceTest {
     assertThat(transport.lastEndpoint).isEqualTo("https://push.example.com/sub");
     assertThat(transport.lastP256dh).isEqualTo("k");
     assertThat(transport.lastAuth).isEqualTo("a");
-    assertThat(transport.lastPayload).contains("\"type\":\"test\"");
+    assertThat(transport.lastPayload)
+        .isEqualTo(
+            "{\"type\":\"test\",\"title\":\"Scanister\",\"body\":\"Test notification\","
+                + "\"tag\":\"scanister-test\",\"url\":\"/\"}");
+  }
+
+  @Test
+  void unsubscribeByIdDeletesOwnSubscription() {
+    PushSubscriptionRepository.PushSubscription sub =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-id", ALICE.id(), "https://push.example.com/sub", "k", "a", 0, null, null, NOW);
+    when(repository.findById("sub-id")).thenReturn(java.util.Optional.of(sub));
+    when(repository.deleteByIdAndUserId("sub-id", ALICE.id())).thenReturn(1);
+
+    service.unsubscribeById(ALICE, "sub-id");
+
+    verify(repository).deleteByIdAndUserId("sub-id", ALICE.id());
+  }
+
+  @Test
+  void unsubscribeByIdThrowsNotFoundWhenMissing() {
+    when(repository.findById("missing")).thenReturn(java.util.Optional.empty());
+
+    ApiException ex =
+        (ApiException)
+            org.assertj.core.api.Assertions.catchThrowable(
+                () -> service.unsubscribeById(ALICE, "missing"));
+    assertThat(ex.getStatus().value()).isEqualTo(404);
+    assertThat(ex.getCode()).isEqualTo("PUSH_SUBSCRIPTION_NOT_FOUND");
+  }
+
+  @Test
+  void unsubscribeByIdThrowsNotFoundForAnotherUsersSubscription() {
+    PushSubscriptionRepository.PushSubscription sub =
+        new PushSubscriptionRepository.PushSubscription(
+            "sub-id", "bob-id", "https://push.example.com/sub", "k", "a", 0, null, null, NOW);
+    when(repository.findById("sub-id")).thenReturn(java.util.Optional.of(sub));
+
+    ApiException ex =
+        (ApiException)
+            org.assertj.core.api.Assertions.catchThrowable(
+                () -> service.unsubscribeById(ALICE, "sub-id"));
+    assertThat(ex.getStatus().value()).isEqualTo(404);
+    assertThat(ex.getCode()).isEqualTo("PUSH_SUBSCRIPTION_NOT_FOUND");
   }
 
   @Test
@@ -295,6 +612,8 @@ class PushServiceTest {
     String lastP256dh;
     String lastAuth;
     String lastPayload;
+    Set<String> throwForEndpoints = Set.of();
+    Runnable onSend;
 
     @Override
     public DeliveryResult send(String endpoint, String p256dh, String auth, String payload) {
@@ -302,30 +621,13 @@ class PushServiceTest {
       this.lastP256dh = p256dh;
       this.lastAuth = auth;
       this.lastPayload = payload;
+      if (throwForEndpoints.contains(endpoint)) {
+        throw new RuntimeException("transport boom");
+      }
+      if (onSend != null) {
+        onSend.run();
+      }
       return result;
-    }
-  }
-
-  private static class FixedClock extends Clock {
-    private final Instant instant;
-
-    FixedClock(Instant instant) {
-      this.instant = instant;
-    }
-
-    @Override
-    public Instant instant() {
-      return instant;
-    }
-
-    @Override
-    public ZoneId getZone() {
-      return ZoneId.of("UTC");
-    }
-
-    @Override
-    public Clock withZone(ZoneId zone) {
-      return this;
     }
   }
 }

@@ -1,6 +1,7 @@
 import {
   urlBase64ToUint8Array,
   getVapidPublicKey,
+  getPushConfig,
   pushSupported,
   enablePushNotifications,
   disablePushNotifications,
@@ -185,6 +186,76 @@ describe('getVapidPublicKey', () => {
     )
 
     await expect(getVapidPublicKey()).rejects.toThrow('UNAUTHORIZED')
+  })
+})
+
+describe('getPushConfig', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('returns enabled config with the public key', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ enabled: true, publicKey: 'BEltestkey' }))
+    vi.stubGlobal('fetch', mockFetch)
+
+    const config = await getPushConfig()
+
+    expect(config).toEqual({ enabled: true, publicKey: 'BEltestkey' })
+    expect(mockFetch).toHaveBeenCalledWith('/api/push/config', { credentials: 'include' })
+  })
+
+  it('returns disabled config with a null public key', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ enabled: false, publicKey: null })),
+    )
+
+    await expect(getPushConfig()).resolves.toEqual({ enabled: false, publicKey: null })
+  })
+
+  it('throws the backend error message on failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse({ error: { message: 'Push is disabled', code: 'PUSH_DISABLED' } }, 503),
+        ),
+    )
+
+    await expect(getPushConfig()).rejects.toThrow('Push is disabled')
+  })
+
+  it('throws NetworkError on network failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Load failed')))
+
+    await expect(getPushConfig()).rejects.toThrow(NetworkError)
+  })
+
+  it('dispatches unauthorized event on 401 UNAUTHENTICATED', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse(
+            { error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } },
+            401,
+          ),
+        ),
+    )
+    saveCachedUser({ id: '1', displayName: 'Alice', role: 'ADMIN' })
+    const unauthorizedHandler = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+    try {
+      await expect(getPushConfig()).rejects.toThrow('Authentication required')
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, unauthorizedHandler)
+    }
+    expect(unauthorizedHandler).toHaveBeenCalled()
+    expect(window.localStorage.getItem(CACHED_USER_KEY)).toBeNull()
   })
 })
 

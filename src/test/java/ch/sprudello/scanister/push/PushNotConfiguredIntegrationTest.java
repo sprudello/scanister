@@ -110,8 +110,38 @@ class PushNotConfiguredIntegrationTest {
   void testSendReturnsNotConfiguredWhenVapidKeysBlank() throws Exception {
     mockMvc
         .perform(post("/api/push/test").cookie(aliceCookie))
-        .andExpect(status().isBadRequest())
+        .andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.error.code").value("PUSH_NOT_CONFIGURED"));
+  }
+
+  @Test
+  void subscribeReturnsNotConfiguredWhenVapidKeysBlank() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/push/subscriptions")
+                .cookie(aliceCookie)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"endpoint\":\"https://push.example.com/sub/1\","
+                        + "\"keys\":{\"p256dh\":\"k\",\"auth\":\"a\"}}"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.error.code").value("PUSH_NOT_CONFIGURED"));
+  }
+
+  @Test
+  void pushConfigReportsDisabledWithNullPublicKey() throws Exception {
+    mockMvc
+        .perform(get("/api/push/config"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+
+    mockMvc
+        .perform(get("/api/push/config").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.enabled").value(false))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                .string(org.hamcrest.Matchers.containsString("\"publicKey\":null")));
   }
 
   @Test

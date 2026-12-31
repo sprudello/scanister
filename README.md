@@ -65,7 +65,7 @@ friend requests. Most users have iPhones and install the web app on the home scr
 - **Feed and push:** feed events new discoveries, new collection entries, achievements, first-place
   takeover; endpoint pagination, no websocket/polling. Push opt-in off by default per category
   (discoveries, finds, achievements, ranking), iOS home-screen only, permission after tap, bundled with
-  15-min cooldown aggregating on next mutation, generic payload, 404/410 pruning.
+  15-min cooldown aggregating on next mutation, generic payload, 404/410 disabling.
 - **Wrapped:** completed year swipeable cards: cans owned, discoveries, rarest can, favourite brand,
   best place, achievements earned, rank in group; computed lazily into immutable `wrapped_snapshots` on
   first request after year ends, no background job. Year boundaries use configurable group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`).

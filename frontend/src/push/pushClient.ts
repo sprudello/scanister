@@ -10,6 +10,8 @@ export type PushSubscriptionResult = { subscribed: boolean; message?: string }
 
 export type TestPushResult = { delivered: number; failed: number }
 
+export type PushConfig = { enabled: boolean; publicKey: string | null }
+
 type SubscriptionJsonKeys = { p256dh: string; auth: string }
 
 /**
@@ -85,6 +87,11 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
 export async function getVapidPublicKey(): Promise<string> {
   const data = await fetchJson<{ publicKey: string }>('/api/push/vapid-public-key')
   return data.publicKey
+}
+
+/** Fetch whether push is enabled on the server and its VAPID public key (null when disabled). */
+export async function getPushConfig(): Promise<PushConfig> {
+  return fetchJson<PushConfig>('/api/push/config')
 }
 
 function subscriptionKeys(subscription: PushSubscription): SubscriptionJsonKeys {

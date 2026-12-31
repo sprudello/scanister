@@ -276,13 +276,27 @@ self.addEventListener('message', (event) => {
   }
 })
 
+/** Only a same-origin absolute path is safe to navigate to; anything else falls back to '/'. */
+function safeUrl(value) {
+  if (typeof value !== 'string') return '/'
+  if (!value.startsWith('/') || value.startsWith('//')) return '/'
+  if (value.includes('\\')) return '/'
+  if (/[\u0000-\u001f\u007f]/.test(value)) return '/'
+  return value
+}
+
 // Push notifications: show a notification for the delivered payload.
 self.addEventListener('push', (event) => {
   let payload = {}
   try {
-    payload = event.data ? event.data.json() : {}
+    const parsed = event.data ? event.data.json() : {}
+    payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
   } catch {
-    payload = { body: event.data ? event.data.text() : '' }
+    try {
+      payload = { body: event.data ? event.data.text() : '' }
+    } catch {
+      payload = {}
+    }
   }
 
   const title = payload.title || 'Scanister'
@@ -292,19 +306,34 @@ self.addEventListener('push', (event) => {
     badge: '/icon-192.png',
     data: payload,
   }
+  if (typeof payload.tag === 'string' && payload.tag) {
+    options.tag = payload.tag
+  }
 
   event.waitUntil(self.registration.showNotification(title, options))
 })
 
-// Tapping a notification focuses an open app window or opens the app.
+// Tapping a notification focuses an open app window (navigating it to the
+// payload's same-origin path when possible) or opens the app at that path.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
+  const url = safeUrl(event.notification.data && event.notification.data.url)
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    (async () => {
+      const clientList = await clients.matchAll({ type: 'window', includeUncontrolled: true })
       for (const client of clientList) {
-        if ('focus' in client) return client.focus()
+        if (!('focus' in client)) continue
+        if (typeof client.navigate === 'function') {
+          try {
+            await client.navigate(url)
+          } catch {
+            // Navigation may fail (e.g. offline); still focus the existing window.
+          }
+        }
+        await client.focus()
+        return
       }
-      if (clients.openWindow) return clients.openWindow('/')
-    }),
+      if (clients.openWindow) return clients.openWindow(url)
+    })(),
   )
 })

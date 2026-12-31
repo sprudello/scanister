@@ -41,7 +41,7 @@ See [`docs/features.md`](features.md) for detailed behavior. High-level features
 - **Catalogue browse:** brand → flavour → edition with progress "34 of 52"; one search field (typo-tolerant, on-device/offline via the pure TS `frontend/src/search` engine over the local catalogue copy); filters/sort; wish list; compare collections.
 - **Points and ranking:** rarity 1–5 + fixed 10-point discoverer bonus; score = sum current rarity of owned canonical editions + discoverer bonuses (ADR-011 merge exception); ranking tie-break points desc, discoveries desc, account created earliest, user id.
 - **Achievements:** 50 data-driven definitions in [`docs/achievements.md`](achievements.md), 11 secret shown as a locked placeholder (hidden code/name/description/icon/tier/rule type/sortOrder) until earned, bronze/silver/gold, rules data not code, evaluated synchronously on mutations and on read, earned rows never revoked on merge/undo.
-- **Feed and push:** feed events (new discoveries, new collection entries, achievements, first-place takeover); endpoint pagination, no websocket/polling; push opt-in off by default per category, iOS home-screen only, permission after tap, bundled with 15-min cooldown aggregating on next mutation, generic payload, 404/410 pruning.
+- **Feed and push:** feed events (new discoveries, new collection entries, achievements, first-place takeover); endpoint pagination, no websocket/polling; push opt-in off by default per category, iOS home-screen only, permission after tap, bundled with 15-min cooldown aggregating on next mutation, generic payload, 404/410 disabling.
 - **Wrapped:** completed year swipeable cards: cans owned, discoveries, rarest can, favourite brand, best place, achievements earned, rank in group; computed lazily into immutable `wrapped_snapshots` on first request after year ends, no background job.
 - **Accounts and privacy:** invite-only, admin invite single-use hashed token 7d default; first-run admin; passkeys only (no passwords/TOTP), registration/login/management, admin recovery link single-use short TTL revokes old passkeys; sessions cookie; roles ADMIN/MEMBER; member self-delete policy (discoveries kept as Former member); admin disable/enable/delete, last-admin guard.
 
@@ -388,7 +388,7 @@ Created by migration `V12__catalog_admin_audit.sql` (E3-S5). Append-only audit t
 | p256dh | TEXT | Base64-encoded P-256 DH public key |
 | auth | TEXT | Base64-encoded auth secret |
 | failure_count | INTEGER | Number of consecutive failures (default 0); reset on success |
-| disabled_at | TEXT | Nullable; set when subscription is pruned after too many failures |
+| disabled_at | TEXT | Nullable; set when disabled (404/410 from push service; row retained) |
 | last_success_at | TEXT | Nullable; updated on successful push delivery |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 
@@ -643,11 +643,16 @@ Emission (E7-S1, `src/main/java/ch/sprudello/scanister/feed/`): `DISCOVERY`/`FIN
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/push/preferences` | Get notification preferences |
-| PATCH | `/api/push/preferences` | Update notification preferences |
-| POST | `/api/push/subscriptions` | Register push subscription (endpoint, keys) |
-| DELETE | `/api/push/subscriptions/{id}` | Unregister push subscription |
-| POST | `/api/push/test` | Send test push notification |
+| GET | `/api/push/config` | Requires a session (401 `UNAUTHENTICATED` without). Returns `{enabled, publicKey}`; `publicKey` is `null` when push is disabled. |
+| GET | `/api/push/vapid-public-key` | Requires a session. Returns `{publicKey}`; empty string when push is disabled. |
+| POST | `/api/push/subscriptions` | Requires a session. 503 `PUSH_NOT_CONFIGURED` when VAPID keys are not configured; validates an `https` endpoint (≤2048 chars, non-blank host, no userinfo, port `-1` or `443` only, no `localhost`/`*.localhost` or non-public IP literals — trailing-dot hosts are normalized, IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is classified by the embedded IPv4; IPv4-compatible (`::/96`) and NAT64/6to4/Teredo embedding prefixes are rejected, DNS names are not resolved) and non-blank `p256dh`/`auth` keys (≤512 chars), 400 `VALIDATION_ERROR` otherwise; upserts by endpoint in one transaction (`ON CONFLICT(endpoint)` resets `failure_count`, `disabled_at`, `last_success_at`, guarded by a conditional `WHERE` allowing only the same user or identical `p256dh`/`auth`; 0 rows affected returns 409 `PUSH_SUBSCRIPTION_CONFLICT` with the row untouched); returns 200 `{ok: true}`. Max 20 subscriptions per user (409 `PUSH_SUBSCRIPTION_LIMIT_REACHED` for a new endpoint at the cap); cross-user reassignment only when `p256dh` and `auth` match, else 409 `PUSH_SUBSCRIPTION_CONFLICT`. |
+| DELETE | `/api/push/subscriptions/{id}` | Requires a session. Own subscription only; 204 on delete, 404 `PUSH_SUBSCRIPTION_NOT_FOUND` for a missing id or another user's id. |
+| DELETE | `/api/push/subscriptions` | Requires a session. Body `{endpoint}`; deletes only the caller's own row for that endpoint; 204, no-op when not found. |
+| POST | `/api/push/test` | Requires a session. 503 `PUSH_NOT_CONFIGURED` when unconfigured, 404 `NO_PUSH_SUBSCRIPTION` when the caller has no active subscription, 429 `RATE_LIMITED` beyond 5 attempts per user per 60s. Sends the fixed test payload `{"type":"test","title":"Scanister","body":"Test notification","tag":"scanister-test","url":"/"}` to each active subscription and returns `{delivered, failed}`; 2xx updates `last_success_at` and resets `failure_count`, 404/410 disables the subscription (sets `disabled_at`, increments `failure_count`), other failures increment `failure_count`. Per-subscription transport exceptions are isolated; an overall 20s deadline skips remaining subscriptions without changing `failure_count` or counting them. |
+
+**Startup validation (E7-S3):** `PushConfig` requires `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` as a pair — both blank (whitespace-only counts as blank) disables push, both set enables it, and exactly one set fails startup with an `IllegalStateException` naming only the environment variable names, never key values. Only presence as a pair is validated, not key material validity; malformed keys show as enabled and the transport fails as status `0`. `StartupConfigLogger` logs only the configured/disabled state, never key values. `GET /api/push/vapid-public-key` returns `""` whenever push is not configured. Subscriptions use the existing `push_subscriptions` table (migration `V4__push_subscriptions.sql`); E7-S3 adds no migration. The `GET`/`PATCH /api/push/preferences` endpoints, the `notification_preferences` table and bundled/cooldown dispatch are not implemented yet (planned for E7-S4; push settings UI in E7-S5).
+
+**Transport (E7-S3):** `WebPushTransport` uses `nl.martijndwars` web-push 5.1.2 with BouncyCastle, `preparePost` with `Encoding.AES128GCM` (RFC 8291 `aes128gcm`, VAPID `Authorization` scheme) and an `HttpAsyncClients` client with connect 5s, socket 10s and connection-request 5s timeouts, redirects disabled, and a bounded 15s response wait; the client is closed in a `finally` block, blank keys or any error yield status `0`, and no secrets are logged. The service worker (`frontend/public/service-worker.js`) shows push notifications from the payload (tag only for a non-empty string `tag`, plain-text fallback, `null`/array/non-object payloads normalized to `{}`) and, on `notificationclick`, navigates/focuses an existing window or opens the payload `data.url` only when it is a safe same-origin path starting with a single `/` without backslashes or ASCII control characters (otherwise `/`).
 
 ### Wrapped
 
