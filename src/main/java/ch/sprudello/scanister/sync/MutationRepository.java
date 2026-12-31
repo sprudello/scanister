@@ -31,6 +31,11 @@ public class MutationRepository {
     return results.stream().findFirst();
   }
 
+  /** Deletes all stored mutation results for a user (account deletion; result_json is personal). */
+  public void deleteByUserId(String userId) {
+    jdbcTemplate.update("DELETE FROM client_mutations WHERE user_id = ?", userId);
+  }
+
   /** Records the result of a newly applied mutation. */
   public void insertResult(
       String userId, String clientMutationId, String resultJson, Instant createdAt) {

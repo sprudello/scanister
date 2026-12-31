@@ -120,6 +120,11 @@ public class WrappedRepository {
         Timestamps.format(createdAt));
   }
 
+  /** Deletes all Wrapped snapshots of a user (account deletion: snapshots are personal data). */
+  public void deleteByUserId(String userId) {
+    jdbcTemplate.update("DELETE FROM wrapped_snapshots WHERE user_id = ?", userId);
+  }
+
   /** Years with an existing snapshot row for the caller, descending. */
   public List<Integer> snapshotYears(String userId) {
     return jdbcTemplate.queryForList(

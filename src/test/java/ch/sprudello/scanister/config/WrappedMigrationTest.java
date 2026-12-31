@@ -73,14 +73,14 @@ class WrappedMigrationTest {
   }
 
   @Test
-  void freshDatabaseMigratesTo19WithWrappedSnapshots() throws Exception {
+  void freshDatabaseMigratesTo20WithWrappedSnapshots() throws Exception {
     Path dbFile = Files.createTempFile("scanister-e8s1-fresh-", ".db");
     try (Connection connection = openConnection(dbFile)) {
       DataSource dataSource = new SingleConnectionDataSource(connection, true);
 
       Flyway flyway =
           Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
-      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
+      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(20);
 
       assertThat(tableExists(dataSource, "wrapped_snapshots")).isTrue();
       assertThat(columnNames(dataSource, "wrapped_snapshots"))

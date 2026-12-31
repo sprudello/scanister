@@ -75,6 +75,22 @@ public class PhotoRepository {
     return results.stream().findFirst();
   }
 
+  /** All photo rows uploaded by a user, including soft-deleted ones. */
+  public List<PhotoRecord> findByUserId(String userId) {
+    return jdbcTemplate.query(
+        "SELECT * FROM photos WHERE user_id = ? ORDER BY created_at, id", ROW_MAPPER, userId);
+  }
+
+  /** Clears the find link on photos pointing at a find (must precede hard-deleting the find). */
+  public void clearFindLink(String findId) {
+    jdbcTemplate.update("UPDATE photos SET find_id = NULL WHERE find_id = ?", findId);
+  }
+
+  /** Hard-deletes one photo row (account deletion removes extra photos). */
+  public void deleteById(String id) {
+    jdbcTemplate.update("DELETE FROM photos WHERE id = ?", id);
+  }
+
   public List<PhotoRecord> findActiveByEditionId(String editionId) {
     return jdbcTemplate.query(
         "SELECT * FROM photos WHERE edition_id = ? AND deleted_at IS NULL ORDER BY created_at, id",

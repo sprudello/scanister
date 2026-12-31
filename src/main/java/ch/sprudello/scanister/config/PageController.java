@@ -18,6 +18,7 @@ public class PageController {
 
   @GetMapping({
     "/about",
+    "/account/delete",
     "/admin",
     "/admin/recycle",
     "/admin/users",

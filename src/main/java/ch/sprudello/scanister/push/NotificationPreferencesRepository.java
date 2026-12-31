@@ -82,6 +82,11 @@ public class NotificationPreferencesRepository {
     return results.stream().findFirst();
   }
 
+  /** Deletes a user's notification preferences row (account deletion). */
+  public void deleteByUserId(String userId) {
+    jdbcTemplate.update("DELETE FROM notification_preferences WHERE user_id = ?", userId);
+  }
+
   /**
    * Insert or update only the supplied (non-null) columns, preserving unspecified columns. A new
    * row gets defaults (0) for absent columns. Runs as a single statement.

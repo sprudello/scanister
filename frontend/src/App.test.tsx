@@ -190,6 +190,14 @@ vi.mock('./feed/FeedScreen', () => ({
 vi.mock('./push/PushSettings', () => ({
   default: () => <div data-testid="push-settings">push-settings</div>,
 }))
+vi.mock('./account/DeleteAccount', () => ({
+  default: ({ displayName, onDeleted }: { displayName: string; onDeleted: () => void }) => (
+    <div data-testid="delete-account">
+      delete-account:{displayName}
+      <button onClick={onDeleted}>confirm-delete</button>
+    </div>
+  ),
+}))
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
 }))
@@ -1163,6 +1171,110 @@ describe('App', () => {
       expect(window.location.pathname).toBe('/wrapped')
     })
     expect(screen.getByTestId('wrapped-screen')).toBeInTheDocument()
+  })
+
+  it('Me tab shows a Delete account button that navigates to /account/delete', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const deleteButton = await screen.findByRole('button', { name: en.me.deleteAccount })
+    fireEvent.click(deleteButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/account/delete')
+    })
+    expect(screen.getByTestId('delete-account')).toBeInTheDocument()
+  })
+
+  it('renders DeleteAccount when path is /account/delete', async () => {
+    window.history.replaceState({}, '', '/account/delete')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-account')).toBeInTheDocument()
+    })
+  })
+
+  it('shows AuthScreen for unauthenticated /account/delete', async () => {
+    window.history.replaceState({}, '', '/account/delete')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('delete-account')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('successful account deletion clears local data and navigates to auth', async () => {
+    window.history.replaceState({}, '', '/account/delete')
+    window.localStorage.setItem(
+      'scanister.lastUser',
+      JSON.stringify({ id: '1', displayName: 'Alice', role: 'ADMIN' }),
+    )
+    // First status check authenticates; after deletion the AuthScreen re-check
+    // must see the user as gone, otherwise it would re-save the cached user.
+    vi.mocked(webauthn.getAuthStatus)
+      .mockResolvedValueOnce({
+        authenticated: true,
+        setupRequired: false,
+        user: { ...authenticatedUser },
+      })
+      .mockResolvedValue({
+        authenticated: false,
+        setupRequired: false,
+        user: null,
+      })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-account')).toBeInTheDocument()
+    })
+    window.localStorage.setItem('scanister.eanCache.v1', '{"123":"cached"}')
+    window.localStorage.setItem('scanister.appUuid', 'uuid-1')
+    window.localStorage.setItem('scanister.wrapped.seen.2025', 'true')
+    window.localStorage.setItem('scanister.theme', 'dark')
+
+    fireEvent.click(screen.getByRole('button', { name: 'confirm-delete' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(window.localStorage.getItem('scanister.lastUser')).toBeNull()
+    expect(window.localStorage.getItem('scanister.eanCache.v1')).toBeNull()
+    expect(window.localStorage.getItem('scanister.appUuid')).toBeNull()
+    expect(window.localStorage.getItem('scanister.wrapped.seen.2025')).toBeNull()
+    // Theme is kept across account deletion.
+    expect(window.localStorage.getItem('scanister.theme')).toBe('dark')
+    const { clearPendingScans } = await import('./offline/PendingScans')
+    expect(vi.mocked(clearPendingScans)).toHaveBeenCalled()
   })
 
   it('renders WrappedScreen when path is /wrapped', async () => {

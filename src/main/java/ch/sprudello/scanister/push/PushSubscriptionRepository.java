@@ -98,6 +98,10 @@ public class PushSubscriptionRepository {
         "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?", endpoint, userId);
   }
 
+  public void deleteByUserId(String userId) {
+    jdbcTemplate.update("DELETE FROM push_subscriptions WHERE user_id = ?", userId);
+  }
+
   public int deleteByIdAndUserId(String id, String userId) {
     return jdbcTemplate.update(
         "DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?", id, userId);

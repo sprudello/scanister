@@ -67,6 +67,11 @@ public class RecoveryTokenRepository {
         id);
   }
 
+  /** Deletes all recovery tokens for a user (account deletion). */
+  public void deleteByUserId(String userId) {
+    jdbcTemplate.update("DELETE FROM recovery_tokens WHERE user_id = ?", userId);
+  }
+
   /** Marks all unused tokens for the user except {@code exceptId} as used. */
   public int invalidateOthers(String userId, String exceptId, Instant now) {
     return jdbcTemplate.update(

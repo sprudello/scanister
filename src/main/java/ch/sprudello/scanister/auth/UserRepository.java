@@ -56,10 +56,15 @@ public class UserRepository {
     return results.stream().findFirst();
   }
 
+  /**
+   * Active users only (deleted_at IS NULL): deleted rows are anonymised and must not block reuse.
+   */
   public Optional<UserRecord> findByDisplayNameIgnoreCase(String displayName) {
     List<UserRecord> results =
         jdbcTemplate.query(
-            "SELECT * FROM users WHERE display_name = ? COLLATE NOCASE", ROW_MAPPER, displayName);
+            "SELECT * FROM users WHERE display_name = ? COLLATE NOCASE AND deleted_at IS NULL",
+            ROW_MAPPER,
+            displayName);
     return results.stream().findFirst();
   }
 
@@ -148,6 +153,21 @@ public class UserRepository {
   public void markDeleted(String id, Instant deletedAt) {
     jdbcTemplate.update(
         "UPDATE users SET disabled_at = ?, deleted_at = ? WHERE id = ?",
+        Timestamps.format(deletedAt),
+        Timestamps.format(deletedAt),
+        id);
+    changeRecorder.recordUser(id);
+    recordAffectedEditionChanges(id);
+  }
+
+  /**
+   * Anonymises a deleted user (E9-S1): display name becomes "Former member" and the row is disabled
+   * and deleted. Records the user and every edition the user still has a find on (kept discoverer
+   * finds); callers record editions for finds they removed before calling this.
+   */
+  public void anonymizeDeleted(String id, Instant deletedAt) {
+    jdbcTemplate.update(
+        "UPDATE users SET display_name = 'Former member', disabled_at = ?, deleted_at = ? WHERE id = ?",
         Timestamps.format(deletedAt),
         Timestamps.format(deletedAt),
         id);

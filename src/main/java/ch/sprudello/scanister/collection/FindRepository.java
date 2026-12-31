@@ -598,6 +598,19 @@ public class FindRepository {
         args);
   }
 
+  /**
+   * Clears place text/country on a kept discoverer find (account deletion keeps attribution only).
+   */
+  public void clearPlace(String id) {
+    jdbcTemplate.update(
+        "UPDATE finds SET place_text = NULL, place_country = NULL WHERE id = ?", id);
+  }
+
+  /** Hard-deletes one find row (account deletion removes non-discoverer finds). */
+  public void deleteById(String id) {
+    jdbcTemplate.update("DELETE FROM finds WHERE id = ?", id);
+  }
+
   /** Total number of active photos (not soft-deleted) across the given editions. */
   public long countPhotosForEditionIds(List<String> editionIds) {
     if (editionIds == null || editionIds.isEmpty()) {

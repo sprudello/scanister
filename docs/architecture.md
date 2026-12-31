@@ -136,7 +136,7 @@ All timestamps are UTC ISO-8601 strings in SQLite (`TEXT` type). UUIDs are store
 | Column | Type | Notes |
 |---|---|---|
 | id | TEXT (UUID) | Primary key |
-| display_name | TEXT | Unique, case-insensitive |
+| display_name | TEXT | Unique, case-insensitive among active users only (partial unique index `idx_users_display_name_nocase ... WHERE deleted_at IS NULL`, V20); deleted rows are anonymised to "Former member" (V20 also anonymises pre-existing admin-deleted rows; their legacy finds/photos/preferences/Wrapped rows are not retroactively cleaned) |
 | role | TEXT | `ADMIN` or `MEMBER` |
 | created_at | TEXT | ISO-8601 UTC timestamp |
 | disabled_at | TEXT | Nullable; set when admin disables account |
@@ -515,7 +515,7 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 |---|---|---|
 | GET | `/api/account` | Get own account details |
 | PATCH | `/api/account` | Update own account (display_name, notification preferences) |
-| DELETE | `/api/account` | Self-delete account (discoveries kept as Former member) |
+| DELETE | `/api/account` | Self-delete account (E9-S1): body `{confirmDisplayName}` must exactly match the caller's display name; discoveries kept as Former member via the shared `AccountDeletionService` |
 | GET | `/api/account/passkeys` | List own passkeys |
 | POST | `/api/account/passkeys/options` | Generate WebAuthn registration options for new passkey |
 | POST | `/api/account/passkeys/complete` | Complete WebAuthn registration for new passkey |
@@ -532,7 +532,7 @@ All endpoints return JSON. Error responses use the shape `{"error":{"code":"..."
 | DELETE | `/api/admin/users/{id}/invite` | Revoke user's pending invite (`{id}` is the invite id from creation) |
 | POST | `/api/admin/users/{id}/recovery` | Generate recovery link for user; returns `{token, url, expiresAt}` |
 | PUT | `/api/admin/users/{id}` | Update user (`{disabled: boolean, role: "ADMIN"|"MEMBER"}`) |
-| DELETE | `/api/admin/users/{id}` | Soft-delete user (row kept for Former member attribution); removes sessions, passkeys and the user's wishlist rows explicitly (soft deletes do not fire the `wishlist_items` FK cascade), and deletes the user's `user_achievements` rows explicitly via `AchievementRepository.deleteByUserId` (soft delete does not fire the `user_achievements` FK cascade) |
+| DELETE | `/api/admin/users/{id}` | Delete user via the shared `AccountDeletionService` (E9-S1, same consequences as self-delete): discoverer finds kept as "Former member" with title photo, other finds and extra photos removed, and sessions, passkeys, push subscriptions, wishlist, `user_achievements`, `notification_preferences`, `wrapped_snapshots`, `client_mutations`, `recovery_tokens` and `webauthn_challenges` deleted explicitly (soft-deleting the user row does not fire FK cascades) |
 | POST | `/api/admin/editions/{id}/delete` | Soft-delete edition (admin only; E3-S5). Sets `deleted_at`/`deleted_by`, updates `updated_at`, records an `EDITION` sync change and inserts one append-only `catalog_admin_audit` row (`EDITION_DELETE`, actor = calling admin) in one transaction; returns 200 `{id, name, flavourId, editionType, deleted: true, deletedAt, deletedBy}`. Errors: unknown id → 404 `EDITION_NOT_FOUND`; already deleted → 409 `EDITION_ALREADY_DELETED`; merged alias → 409 `EDITION_MERGED` with details `{canonicalEditionId}`; canonical edition with active merged children → 409 `EDITION_HAS_MERGES` (undo merges first). Errors leave state/sync/audit unchanged. Deleted editions are hidden from public/member reads (edition detail 404, flavour/brand lists and counts, collections hide the cluster) and EAN lookup returns 404 `EAN_NOT_FOUND` for a deleted stored target; sync snapshots keep the tombstone DTO. |
 | POST | `/api/admin/editions/{id}/restore` | Restore soft-deleted edition (admin only; E3-S5). Clears `deleted_at`/`deleted_by`, updates `updated_at`, records an `EDITION` sync change and inserts one append-only `catalog_admin_audit` row (`EDITION_RESTORE`, actor = calling admin) in one transaction; returns 200 `{id, name, flavourId, editionType, deleted: false, deletedAt: null, deletedBy: null}`. Errors: unknown id → 404 `EDITION_NOT_FOUND`; not deleted → 409 `EDITION_NOT_DELETED`; merged alias → 409 `EDITION_MERGED` with `{canonicalEditionId}`; normalized name collision with another active edition in the same flavour → 409 `DUPLICATE_EDITION` with details `{existingEditionId}` (deleted edition stays deleted); since E11-S3, restoring a soft-deleted STANDARD edition when the flavour already has another active Standard → 409 `STANDARD_EDITION_EXISTS` with `{existingEditionId}` (a flavour has at most one active Standard). All finds/photos/EAN rows, bonuses and discoverer/title are unchanged. |
 | GET | `/api/admin/editions/deleted` | List soft-deleted editions (admin only; E3-S5): newest-first (`deleted_at DESC`, id tie-break) array of `{id, name, flavourId, editionType, flavourName, brandId, brandName, deleted: true, deletedAt, deletedBy, deletedByName}` (`deletedByName` = deleting admin's display name or "Former member"; null when `deleted_by` is null). |

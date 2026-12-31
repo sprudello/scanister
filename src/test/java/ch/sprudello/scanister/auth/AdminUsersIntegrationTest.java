@@ -357,12 +357,15 @@ class AdminUsersIntegrationTest {
             "SELECT COUNT(*) FROM user_sessions WHERE user_id = ?", Integer.class, bobId);
     assertThat(sessionCount).isEqualTo(0);
 
-    // Admin list still includes Bob with deletedAt non-null.
+    // Admin list still includes Bob (anonymised to "Former member") with deletedAt non-null.
     mockMvc
         .perform(get("/api/admin/users").cookie(AuthTestSupport.sessionCookie(alice.token())))
         .andExpect(status().isOk())
         .andExpect(
-            jsonPath("$[?(@.displayName == 'Bob')].deletedAt")
+            jsonPath("$[?(@.id == '" + bobId + "')].displayName")
+                .value(org.hamcrest.Matchers.hasItem("Former member")))
+        .andExpect(
+            jsonPath("$[?(@.id == '" + bobId + "')].deletedAt")
                 .value(org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.notNullValue())));
 
     // Invalid role.

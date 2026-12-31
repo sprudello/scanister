@@ -183,7 +183,7 @@ class EditionTypeMigrationTest {
 
       Flyway flyway =
           Flyway.configure().locations("classpath:db/migration").dataSource(dataSource).load();
-      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
+      assertThat(flyway.migrate().migrationsExecuted).isEqualTo(20);
 
       assertThat(columnExists(dataSource, "editions", "edition_type")).isTrue();
       assertThat(indexExists(dataSource, "idx_editions_flavour_type")).isTrue();

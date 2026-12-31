@@ -28,6 +28,7 @@ class SpaPageControllerTest {
   @ValueSource(
       strings = {
         "/about",
+        "/account/delete",
         "/admin",
         "/admin/recycle",
         "/admin/users",

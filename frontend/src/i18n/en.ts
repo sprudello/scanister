@@ -368,6 +368,19 @@ export const en = {
     about: 'About & attribution',
     outbox: 'Waiting to sync',
     pendingScans: 'Pending scans',
+    deleteAccount: 'Delete account',
+  },
+  deleteAccount: {
+    back: 'Back to Me',
+    title: 'Delete account',
+    warning:
+      'This permanently deletes your account. Your finds, photos, wishlist, achievements and notification settings will be removed. Editions you discovered stay in the catalogue, credited to “Former member”, with your first photo kept as the title photo. This cannot be undone.',
+    confirmLabel: 'Type your display name to confirm',
+    confirmPlaceholder: 'Display name',
+    confirmButton: 'Delete my account',
+    deleting: 'Deleting…',
+    error: 'Could not delete your account. Please try again.',
+    lastAdminError: 'You are the last active admin, so your account cannot be deleted.',
   },
   about: {
     title: 'About & attribution',

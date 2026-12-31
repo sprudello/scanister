@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.account.AccountDeletionService;
 import ch.sprudello.scanister.achievement.AchievementRepository;
 import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.collection.WishlistRepository;
@@ -38,6 +39,7 @@ public class AdminController {
   private final AchievementService achievementService;
   private final AchievementRepository achievementRepository;
   private final FeedService feedService;
+  private final AccountDeletionService accountDeletionService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AdminController(
@@ -51,7 +53,8 @@ public class AdminController {
       Clock clock,
       AchievementService achievementService,
       AchievementRepository achievementRepository,
-      FeedService feedService) {
+      FeedService feedService,
+      AccountDeletionService accountDeletionService) {
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
     this.passkeyRepository = passkeyRepository;
@@ -63,6 +66,7 @@ public class AdminController {
     this.achievementService = achievementService;
     this.achievementRepository = achievementRepository;
     this.feedService = feedService;
+    this.accountDeletionService = accountDeletionService;
   }
 
   @GetMapping({"", "/"})
@@ -209,7 +213,6 @@ public class AdminController {
   }
 
   @DeleteMapping("/{id}")
-  @Transactional
   public ResponseEntity<Void> deleteUser(@PathVariable String id, HttpServletRequest request) {
     AuthUser admin = AuthContext.requireAdmin(request);
 
@@ -225,24 +228,9 @@ public class AdminController {
           HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF", "You cannot modify your own account here");
     }
 
-    boolean currentlyActiveAdmin =
-        "ADMIN".equals(target.role()) && target.disabledAt() == null && target.deletedAt() == null;
-    if (currentlyActiveAdmin && userRepository.countActiveAdmins() <= 1) {
-      throw new ApiException(
-          HttpStatus.CONFLICT, "LAST_ADMIN", "Cannot demote or disable the last active admin");
-    }
-
-    feedService.beforeMutation();
-    Instant now = clock.instant();
-    userRepository.markDeleted(id, now);
-    sessionRepository.deleteByUserId(id);
-    passkeyRepository.deleteByUserId(id);
-    wishlistRepository.deleteByUserId(id);
-    achievementRepository.deleteByUserId(id);
-    feedService.anonymizeActor(id);
-
-    achievementService.evaluateAfterMutation();
-    feedService.afterMutation();
+    // Shared deletion service (E9-S1): same consequences as self-delete, including the
+    // last-admin guard; no confirmDisplayName is required on the admin path.
+    accountDeletionService.deleteUser(id);
     return ResponseEntity.noContent().build();
   }
 

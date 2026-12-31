@@ -83,6 +83,11 @@ public class ChallengeRepository {
         id);
   }
 
+  /** Deletes all outstanding challenges for a user (account deletion). */
+  public void deleteByUserId(String userId) {
+    jdbcTemplate.update("DELETE FROM webauthn_challenges WHERE user_id = ?", userId);
+  }
+
   public void incrementAttempts(String id) {
     jdbcTemplate.update("UPDATE webauthn_challenges SET attempts = attempts + 1 WHERE id = ?", id);
   }

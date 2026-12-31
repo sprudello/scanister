@@ -11,6 +11,8 @@ import {
 import { isNetworkError, userFacingError } from './lib/errors'
 import { clearCountryPreferences } from './lib/countries'
 import { getCatalogueStore } from './offline/CatalogueStore'
+import { clearEanCache } from './offline/eanCache'
+import { OFF_APP_UUID_KEY } from './scanner/EanLookup'
 import { clearPendingScans } from './offline/PendingScans'
 import { dispatchOutboxChanged } from './offline/Outbox'
 import AuthScreen from './auth/AuthScreen'
@@ -38,6 +40,7 @@ import AchievementsScreen from './achievement/AchievementsScreen'
 import WrappedScreen from './wrapped/WrappedScreen'
 import WrappedBanner from './wrapped/WrappedBanner'
 import PushSettings from './push/PushSettings'
+import DeleteAccount from './account/DeleteAccount'
 import FeedScreen from './feed/FeedScreen'
 import BrandList from './catalog/BrandList'
 import FlavourList from './catalog/FlavourList'
@@ -131,6 +134,24 @@ function clearLocalCatalogueData(): void {
   // preselect their country for the next one. Synchronous and never throws,
   // so it runs before the async store/pending-scan clears below.
   clearCountryPreferences()
+  // EAN cache, OFF app UUID and Wrapped "seen" flags belong to the previous user/install
+  // session; clear them synchronously too (theme is kept).
+  clearEanCache()
+  try {
+    localStorage.removeItem(OFF_APP_UUID_KEY)
+    const wrappedSeenKeys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith('scanister.wrapped.seen.')) {
+        wrappedSeenKeys.push(key)
+      }
+    }
+    for (const key of wrappedSeenKeys) {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore storage errors.
+  }
   // Clear the catalogue store and pending scans, then dispatch outbox-changed so
   // mounted screens (notably PendingBanner) refresh their counts after the clear.
   // Failures are non-critical: the event still fires so stale banners reset.
@@ -379,6 +400,16 @@ export default function App() {
       setOffline(false)
       setTab('catalogue')
     }
+  }
+
+  // Account deleted server-side (sessions already revoked): clear local state like logout.
+  const handleAccountDeleted = () => {
+    clearCachedUser()
+    clearLocalCatalogueData()
+    setUser(null)
+    setOffline(false)
+    setTab('catalogue')
+    navigate('/')
   }
 
   const handleNavigate = (next: NavTab) => {
@@ -776,6 +807,27 @@ export default function App() {
     )
   }
 
+  // Delete account route: /account/delete (E9-S1), reachable from the Me tab.
+  if (path === '/account/delete') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <DeleteAccount
+            displayName={user.displayName}
+            onBack={() => {
+              setTab('me')
+              navigate('/')
+            }}
+            onDeleted={handleAccountDeleted}
+          />
+        </main>
+      </div>
+    )
+  }
+
   // Push settings route: /settings/notifications (E7-S5), reachable from the Me tab.
   // Authenticated member route like /achievements.
   if (path === '/settings/notifications') {
@@ -998,6 +1050,9 @@ export default function App() {
         )}
         <Button variant="secondary" onClick={handleLogout}>
           {en.logout}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/account/delete')}>
+          {en.me.deleteAccount}
         </Button>
       </div>
     ),
