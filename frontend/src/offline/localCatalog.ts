@@ -36,7 +36,10 @@ export type LocalCollectionItem = CollectionItem & { pending?: boolean }
 export type LocalBrandWithCounts = BrandWithCounts & { pending?: boolean }
 
 /** A flavour (with counts) as read locally; `pending` marks an unsent outbox overlay. */
-export type LocalFlavourSummary = FlavourWithCounts & { pending?: boolean }
+export type LocalFlavourSummary = Omit<FlavourWithCounts, 'editions'> & {
+  editions?: LocalEditionSummary[]
+  pending?: boolean
+}
 
 /** An edition summary as read locally; `pending` marks an unsent outbox overlay. */
 export type LocalEditionSummary = EditionSummary & { pending?: boolean }
@@ -152,6 +155,39 @@ function buildFlavourBrandIndex(
   return index
 }
 
+/**
+ * Map a stored edition to a local edition summary. Shared by
+ * {@link readLocalBrand} and {@link readLocalFlavour} so both produce
+ * identical summaries (E12-S1).
+ */
+function editionSummaryFromStored(
+  edition: StoredEdition,
+  ownedIds: Set<string>,
+): LocalEditionSummary {
+  return {
+    id: edition.id,
+    flavourId: edition.flavourId,
+    name: edition.name,
+    normalizedName: edition.normalizedName,
+    source: edition.source,
+    createdBy: edition.createdBy,
+    createdAt: edition.createdAt,
+    updatedAt: edition.updatedAt,
+    // E11-S3: old cached rows may lack the field; default to SPECIAL and
+    // preserve STANDARD (pending overlays carry it on StoredEdition).
+    editionType: edition.editionType ?? 'SPECIAL',
+    titlePhotoId: edition.titlePhotoId,
+    ownerCount: edition.ownerCount,
+    discovererId: edition.discovererId,
+    discovererName: edition.discovererName,
+    discovered: Boolean(edition.discovererId || edition.ownerCount > 0),
+    owned: ownedIds.has(edition.id),
+    // Preserve the pending overlay marker so online merges only re-add
+    // not-yet-sent local rows (never server-deleted ghosts).
+    pending: edition.pending === true,
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Read adapters
 // ---------------------------------------------------------------------------
@@ -218,12 +254,27 @@ export async function readLocalBrand(
 
   const totalOwned = brandEditions.filter((e) => ownedIds.has(e.id)).length
 
+  // Group the already-fetched brand editions by flavour (E12-S1); no extra
+  // store calls. Order within each flavour follows the fetched edition list.
+  const editionsByFlavour = new Map<string, StoredEdition[]>()
+  for (const edition of brandEditions) {
+    const group = editionsByFlavour.get(edition.flavourId)
+    if (group) {
+      group.push(edition)
+    } else {
+      editionsByFlavour.set(edition.flavourId, [edition])
+    }
+  }
+
   return {
     ...brand,
     flavours: flavours.map((flavour) => ({
       ...flavour,
       editionCount: editionsPerFlavour.get(flavour.id) ?? 0,
       ownedEditionCount: ownedPerFlavour.get(flavour.id) ?? 0,
+      editions: (editionsByFlavour.get(flavour.id) ?? []).map((edition) =>
+        editionSummaryFromStored(edition, ownedIds),
+      ),
       // Preserve the pending overlay marker so online merges only re-add
       // not-yet-sent local rows (never server-deleted ghosts).
       pending: flavour.pending === true,
@@ -250,28 +301,9 @@ export async function readLocalFlavour(
   const brand = brands.find((b) => b.id === flavour.brandId)
   const ownedIds = ownedEditionIds(collection)
 
-  const editionSummaries: LocalEditionSummary[] = editions.map((edition) => ({
-    id: edition.id,
-    flavourId: edition.flavourId,
-    name: edition.name,
-    normalizedName: edition.normalizedName,
-    source: edition.source,
-    createdBy: edition.createdBy,
-    createdAt: edition.createdAt,
-    updatedAt: edition.updatedAt,
-    // E11-S3: old cached rows may lack the field; default to SPECIAL and
-    // preserve STANDARD (pending overlays carry it on StoredEdition).
-    editionType: edition.editionType ?? 'SPECIAL',
-    titlePhotoId: edition.titlePhotoId,
-    ownerCount: edition.ownerCount,
-    discovererId: edition.discovererId,
-    discovererName: edition.discovererName,
-    discovered: Boolean(edition.discovererId || edition.ownerCount > 0),
-    owned: ownedIds.has(edition.id),
-    // Preserve the pending overlay marker so online merges only re-add
-    // not-yet-sent local rows (never server-deleted ghosts).
-    pending: edition.pending === true,
-  }))
+  const editionSummaries: LocalEditionSummary[] = editions.map((edition) =>
+    editionSummaryFromStored(edition, ownedIds),
+  )
 
   const ownedEditionCount = editions.filter((e) => ownedIds.has(e.id)).length
 

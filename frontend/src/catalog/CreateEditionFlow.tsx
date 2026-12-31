@@ -64,6 +64,7 @@ import { normalizeName } from '../lib/normalizeName'
 import EditionList from './EditionList'
 import SimilarNamesWarning from './SimilarNamesWarning'
 import { editionDisplayName, editionTypeOf } from './editionDisplay'
+import { formatEditionCount } from './catalogueCounts'
 import {
   detectSimilarBrands,
   detectSimilarFlavours,
@@ -1516,7 +1517,7 @@ export default function CreateEditionFlow({
               >
                 <span className="font-bold">{brand.name}</span>
                 <span className="text-sm text-text-muted">
-                  {en.createEdition.editionsCount.replace('{count}', String(brand.editionCount))}
+                  {formatEditionCount(brand.editionCount)}
                 </span>
               </button>
             </li>
@@ -1596,7 +1597,7 @@ export default function CreateEditionFlow({
               >
                 <span className="font-bold">{flavour.name}</span>
                 <span className="text-sm text-text-muted">
-                  {en.createEdition.editionsCount.replace('{count}', String(flavour.editionCount))}
+                  {formatEditionCount(flavour.editionCount)}
                 </span>
               </button>
             </li>

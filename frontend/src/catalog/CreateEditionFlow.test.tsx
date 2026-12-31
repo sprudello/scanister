@@ -241,6 +241,17 @@ describe('CreateEditionFlow', () => {
     expect(screen.getByRole('heading', { name: 'Choose a brand' })).toBeInTheDocument()
   })
 
+  it('shows the singular "1 edition" for a brand with one edition', async () => {
+    vi.mocked(catalogApi.listBrands).mockResolvedValue([
+      makeBrand({ id: 'b1', name: 'Red Bull', editionCount: 1 }),
+    ])
+    render(<CreateEditionFlow />)
+
+    expect(await screen.findByText('Red Bull')).toBeInTheDocument()
+    expect(screen.getByText('1 edition')).toBeInTheDocument()
+    expect(screen.queryByText('1 editions')).not.toBeInTheDocument()
+  })
+
   it('shows loading state while brands load', () => {
     vi.mocked(catalogApi.listBrands).mockReturnValue(new Promise(() => {}))
     render(<CreateEditionFlow />)
@@ -387,6 +398,26 @@ describe('CreateEditionFlow', () => {
     expect(await screen.findByRole('heading', { name: 'Choose a flavour' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Original/ })).toBeInTheDocument()
     expect(screen.getByText('3 editions')).toBeInTheDocument()
+  })
+
+  it('shows the singular "1 edition" for a flavour with one edition', async () => {
+    vi.mocked(catalogApi.listBrands).mockResolvedValue([makeBrand({ id: 'b1', name: 'Red Bull' })])
+    vi.mocked(catalogApi.getBrand).mockResolvedValue({
+      ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+      flavours: [makeFlavour({ id: 'f1', name: 'Original', editionCount: 1 })],
+    })
+
+    render(<CreateEditionFlow />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Red Bull/ }))
+
+    await waitFor(() => {
+      expect(catalogApi.getBrand).toHaveBeenCalledWith('b1')
+    })
+    expect(await screen.findByRole('heading', { name: 'Choose a flavour' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Original/ })).toBeInTheDocument()
+    expect(screen.getByText('1 edition')).toBeInTheDocument()
+    expect(screen.queryByText('1 editions')).not.toBeInTheDocument()
   })
 
   it('shows only the create-flavour form for a new brand', async () => {

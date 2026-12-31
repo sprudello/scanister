@@ -16,13 +16,7 @@ import EditionList from './EditionList'
 import NameEditor from './NameEditor'
 import RevisionHistory from './RevisionHistory'
 import { buildCreateNewEditionUrl } from './createEditionLinks'
-
-/** Format "34 of 52" progress text (E1-S8). */
-function formatProgress(owned: number, total: number): string {
-  return en.catalogBrowse.progress
-    .replace('{owned}', String(owned))
-    .replace('{total}', String(total))
-}
+import { brandProgressText } from './catalogueCounts'
 
 type Props = {
   flavourId: string
@@ -114,7 +108,12 @@ export default function FlavourPage({ flavourId }: Props) {
           const apiIds = new Set(data.editions.map((e) => e.id))
           const pending = local.editions.filter((e) => e.pending === true && !apiIds.has(e.id))
           if (pending.length > 0) {
-            setFlavour({ ...data, editions: [...data.editions, ...pending] })
+            setFlavour({
+              ...data,
+              editions: [...data.editions, ...pending],
+              ownedEditionCount:
+                (data.ownedEditionCount ?? 0) + pending.filter((e) => e.owned === true).length,
+            })
           } else {
             setFlavour(data)
           }
@@ -216,7 +215,7 @@ export default function FlavourPage({ flavourId }: Props) {
         <p className="m-0 text-sm text-text-muted">{flavour.brandName}</p>
         <h2 className="m-0 text-xl font-bold text-text">{flavour.name}</h2>
         <p className="mt-1 text-sm text-text-muted">
-          {formatProgress(ownedEditions, totalEditions)}
+          {brandProgressText(ownedEditions, totalEditions)}
         </p>
         {online ? (
           <NameEditor

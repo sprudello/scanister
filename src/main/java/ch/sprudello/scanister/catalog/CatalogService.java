@@ -170,6 +170,17 @@ public class CatalogService {
     List<FlavourRepository.FlavourRecord> flavours = flavourRepository.findByBrandIdActive(id);
     Map<String, FlavourRepository.FlavourStats> statsByFlavourId =
         flavourRepository.statsByBrand(id, userId);
+    // Bulk edition load for the whole brand (no per-flavour queries): group the repo-ordered
+    // editions by flavourId and reuse the cluster-aware summaries of flavour detail (E12-S1).
+    List<EditionRepository.EditionRecord> editions = editionRepository.findByBrandIdActive(id);
+    Set<String> ownedIds = editionRepository.findEditionIdsOwnedByUserInBrand(id, userId);
+    int activeMembers = pointsService.activeMemberCount();
+    Map<String, List<Map<String, Object>>> editionsByFlavourId = new LinkedHashMap<>();
+    for (EditionRepository.EditionRecord edition : editions) {
+      editionsByFlavourId
+          .computeIfAbsent(edition.flavourId(), key -> new java.util.ArrayList<>())
+          .add(editionSummaryClusterAware(edition, ownedIds.contains(edition.id()), activeMembers));
+    }
     List<Map<String, Object>> flavourMaps =
         flavours.stream()
             .map(f -> {
@@ -177,6 +188,7 @@ public class CatalogService {
               FlavourRepository.FlavourStats stats = statsByFlavourId.get(f.id());
               fm.put("editionCount", stats != null ? stats.editionCount() : 0);
               fm.put("ownedEditionCount", stats != null ? stats.ownedEditionCount() : 0);
+              fm.put("editions", editionsByFlavourId.getOrDefault(f.id(), List.of()));
               return fm;
             })
             .toList();

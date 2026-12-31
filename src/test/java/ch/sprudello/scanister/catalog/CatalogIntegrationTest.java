@@ -584,8 +584,11 @@ class CatalogIntegrationTest {
         Timestamps.format(now));
   }
 
-  /** Inserts a find with a photo for the user; the photo becomes the discoverer's title photo. */
-  private void insertFindWithPhoto(String editionId, String userId) {
+  /**
+   * Inserts a find with a photo for the user; the photo becomes the discoverer's title photo.
+   * Returns the inserted photo id.
+   */
+  private String insertFindWithPhoto(String editionId, String userId) {
     String findId = UUID.randomUUID().toString();
     String photoId = UUID.randomUUID().toString();
     Instant now = clock.instant();
@@ -610,6 +613,7 @@ class CatalogIntegrationTest {
         Timestamps.format(now),
         Timestamps.format(now));
     jdbcTemplate.update("UPDATE photos SET find_id = ? WHERE id = ?", findId, photoId);
+    return photoId;
   }
 
   @AfterAll
@@ -1992,6 +1996,159 @@ class CatalogIntegrationTest {
         .andExpect(jsonPath("$.editions[0].name").value("Apple"))
         .andExpect(jsonPath("$.editions[1].name").value("banana"))
         .andExpect(jsonPath("$.editions[2].name").value("zebra"));
+  }
+
+  @Test
+  void brandDetailIncludesClusterAwareEditionsPerFlavour() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String f1 = createFlavour(bobCookie, brandId, "Original");
+    String f2 = createFlavour(bobCookie, brandId, "Zero");
+
+    // Flavour 1 editions created out of order; expected order is case-insensitive by name.
+    String zebraId = createEdition(bobCookie, f1, "zebra");
+    String appleId = createEdition(bobCookie, f1, "Apple");
+    String bananaId = createEdition(bobCookie, f1, "banana");
+    String deletedId = createEdition(bobCookie, f1, "Deleted One");
+    String aliasId = createEdition(bobCookie, f1, "Limited Edition");
+
+    // Flavour 2 editions, also created out of order.
+    String fiveHundredId = createEdition(bobCookie, f2, "500ml");
+    String twoFiftyId = createEdition(bobCookie, f2, "250ml");
+
+    // Bob finds only the merged alias (with photo); Alice discovers banana (with photo);
+    // Bob finds 250ml without a photo.
+    String bobAliasPhotoId = insertFindWithPhoto(aliasId, bobId);
+    String aliceBananaPhotoId = insertFindWithPhoto(bananaId, aliceId);
+    // Title photos are flagged is_title=1 (as real find creation does).
+    jdbcTemplate.update("UPDATE photos SET is_title = 1 WHERE id = ?", bobAliasPhotoId);
+    jdbcTemplate.update("UPDATE photos SET is_title = 1 WHERE id = ?", aliceBananaPhotoId);
+    insertFind(twoFiftyId, bobId);
+
+    // Soft-delete one edition and merge the alias into Apple.
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        deletedId);
+    jdbcTemplate.update("UPDATE editions SET merged_into_id = ? WHERE id = ?", appleId, aliasId);
+
+    // Bob: Apple is owned via the alias cluster and its summary is cluster-aware (discoverer,
+    // title photo and owner count come from the alias find); banana is not his; 250ml is his.
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(brandId))
+        .andExpect(jsonPath("$.name").value("Red Bull"))
+        .andExpect(jsonPath("$.ownedEditionCount").value(2))
+        .andExpect(jsonPath("$.flavours[0].id").value(f1))
+        .andExpect(jsonPath("$.flavours[0].editionCount").value(3))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions").isArray())
+        .andExpect(jsonPath("$.flavours[0].editions.length()").value(3))
+        .andExpect(jsonPath("$.flavours[0].editions[0].id").value(appleId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].flavourId").value(f1))
+        .andExpect(jsonPath("$.flavours[0].editions[0].name").value("Apple"))
+        .andExpect(jsonPath("$.flavours[0].editions[0].normalizedName").value("apple"))
+        .andExpect(jsonPath("$.flavours[0].editions[0].editionType").value("SPECIAL"))
+        .andExpect(jsonPath("$.flavours[0].editions[0].source").value("OURS"))
+        .andExpect(jsonPath("$.flavours[0].editions[0].createdBy").value(bobId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].createdAt").isNotEmpty())
+        .andExpect(jsonPath("$.flavours[0].editions[0].updatedAt").isNotEmpty())
+        .andExpect(jsonPath("$.flavours[0].editions[0].titlePhotoId").value(bobAliasPhotoId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].discovererId").value(bobId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].discovererName").value("Bob"))
+        .andExpect(jsonPath("$.flavours[0].editions[0].discovered").value(true))
+        .andExpect(jsonPath("$.flavours[0].editions[0].ownerCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions[0].points.ownerCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions[0].points.activeMembers").value(2))
+        .andExpect(jsonPath("$.flavours[0].editions[0].owned").value(true))
+        .andExpect(jsonPath("$.flavours[0].editions[1].id").value(bananaId))
+        .andExpect(jsonPath("$.flavours[0].editions[1].titlePhotoId").value(aliceBananaPhotoId))
+        .andExpect(jsonPath("$.flavours[0].editions[1].discovererId").value(aliceId))
+        .andExpect(jsonPath("$.flavours[0].editions[1].discovererName").value("Alice"))
+        .andExpect(jsonPath("$.flavours[0].editions[1].discovered").value(true))
+        .andExpect(jsonPath("$.flavours[0].editions[1].ownerCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions[1].owned").value(false))
+        .andExpect(jsonPath("$.flavours[0].editions[2].id").value(zebraId))
+        .andExpect(jsonPath("$.flavours[0].editions[2].discovered").value(false))
+        .andExpect(jsonPath("$.flavours[0].editions[2].ownerCount").value(0))
+        .andExpect(jsonPath("$.flavours[0].editions[2].points.ownerCount").value(0))
+        .andExpect(jsonPath("$.flavours[0].editions[2].owned").value(false))
+        .andExpect(jsonPath("$.flavours[1].id").value(f2))
+        .andExpect(jsonPath("$.flavours[1].editionCount").value(2))
+        .andExpect(jsonPath("$.flavours[1].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[1].editions.length()").value(2))
+        .andExpect(jsonPath("$.flavours[1].editions[0].id").value(twoFiftyId))
+        .andExpect(jsonPath("$.flavours[1].editions[0].discovered").value(false))
+        .andExpect(jsonPath("$.flavours[1].editions[0].ownerCount").value(1))
+        .andExpect(jsonPath("$.flavours[1].editions[0].owned").value(true))
+        .andExpect(jsonPath("$.flavours[1].editions[1].id").value(fiveHundredId))
+        .andExpect(jsonPath("$.flavours[1].editions[1].ownerCount").value(0))
+        .andExpect(jsonPath("$.flavours[1].editions[1].owned").value(false));
+
+    // Alice: same cluster-aware fields, but ownership is scoped to her own finds.
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions[0].titlePhotoId").value(bobAliasPhotoId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].discovererId").value(bobId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].ownerCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions[0].owned").value(false))
+        .andExpect(jsonPath("$.flavours[0].editions[1].owned").value(true))
+        .andExpect(jsonPath("$.flavours[1].editions[0].owned").value(false));
+
+    // The brand-detail summaries match flavour detail for the same caller (Bob).
+    mockMvc
+        .perform(get("/api/catalog/flavours/" + f1).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.editions.length()").value(3))
+        .andExpect(jsonPath("$.editions[0].id").value(appleId))
+        .andExpect(jsonPath("$.editions[0].titlePhotoId").value(bobAliasPhotoId))
+        .andExpect(jsonPath("$.editions[0].discovererId").value(bobId))
+        .andExpect(jsonPath("$.editions[0].discovered").value(true))
+        .andExpect(jsonPath("$.editions[0].ownerCount").value(1))
+        .andExpect(jsonPath("$.editions[0].points.ownerCount").value(1))
+        .andExpect(jsonPath("$.editions[0].points.activeMembers").value(2))
+        .andExpect(jsonPath("$.editions[0].owned").value(true))
+        .andExpect(jsonPath("$.editions[1].id").value(bananaId))
+        .andExpect(jsonPath("$.editions[1].owned").value(false))
+        .andExpect(jsonPath("$.editions[2].id").value(zebraId));
+  }
+
+  @Test
+  void brandDetailExcludesDeletedFlavourAndItsEditions() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String activeFlavourId = createFlavour(bobCookie, brandId, "Original");
+    String activeEditionId = createEdition(bobCookie, activeFlavourId, "250ml");
+    String deletedFlavourId = createFlavour(bobCookie, brandId, "Zero");
+    String deletedEditionId = createEdition(bobCookie, deletedFlavourId, "500ml");
+
+    // Bob owns both editions, so a leak of the deleted flavour would raise the owned counts.
+    insertFind(activeEditionId, bobId);
+    insertFind(deletedEditionId, bobId);
+
+    softDeleteFlavour(deletedFlavourId);
+
+    mockMvc
+        .perform(get("/api/catalog/brands/" + brandId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(brandId))
+        .andExpect(jsonPath("$.name").value("Red Bull"))
+        .andExpect(jsonPath("$.ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours.length()").value(1))
+        .andExpect(
+            jsonPath("$.flavours[*].id")
+                .value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(deletedFlavourId))))
+        .andExpect(
+            jsonPath("$.flavours[*].editions[*].id")
+                .value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(deletedEditionId))))
+        .andExpect(jsonPath("$.flavours[0].id").value(activeFlavourId))
+        .andExpect(jsonPath("$.flavours[0].editionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].ownedEditionCount").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions.length()").value(1))
+        .andExpect(jsonPath("$.flavours[0].editions[0].id").value(activeEditionId))
+        .andExpect(jsonPath("$.flavours[0].editions[0].owned").value(true));
   }
 
   // --- Helpers ---

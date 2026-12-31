@@ -76,6 +76,21 @@ public class EditionRepository {
         flavourId);
   }
 
+  /**
+   * Active editions under the given brand (all active flavours of the brand), ordered by flavour
+   * id, then name case-insensitively, then id — the same per-flavour ordering as {@link
+   * #findByFlavourIdActive(String)}. Deleted and merged-away editions are excluded, as are editions
+   * under a soft-deleted flavour.
+   */
+  public List<EditionRecord> findByBrandIdActive(String brandId) {
+    return jdbcTemplate.query(
+        "SELECT e.* FROM editions e JOIN flavours f ON f.id = e.flavour_id"
+            + " WHERE f.brand_id = ? AND f.deleted_at IS NULL AND e.deleted_at IS NULL"
+            + " AND e.merged_into_id IS NULL ORDER BY e.flavour_id, e.name COLLATE NOCASE, e.id",
+        ROW_MAPPER,
+        brandId);
+  }
+
   /** All editions including soft-deleted and merged ones (for sync delta). */
   public List<EditionRecord> findAll() {
     return jdbcTemplate.query(
@@ -340,6 +355,34 @@ public class EditionRepository {
                 + " u.disabled_at IS NULL AND u.deleted_at IS NULL)",
             String.class,
             flavourId,
+            userId);
+    return new HashSet<>(ids);
+  }
+
+  /**
+   * Canonical edition ids under the given brand owned by the given user (single query, no N+1):
+   * mirrors {@link #findEditionIdsOwnedByUserInFlavour(String, String)} but scopes to all active
+   * flavours of the brand instead of one flavour. A find on any non-deleted edition of a
+   * canonical's cluster counts as ownership of the canonical edition (E3-S3).
+   */
+  public Set<String> findEditionIdsOwnedByUserInBrand(String brandId, String userId) {
+    List<String> ids =
+        jdbcTemplate.queryForList(
+            "WITH RECURSIVE canon(id, root) AS ("
+                + " SELECT id, id FROM editions WHERE merged_into_id IS NULL"
+                + " UNION ALL"
+                + " SELECT e.id, c.root FROM editions e JOIN canon c ON e.merged_into_id = c.id"
+                + ")"
+                + " SELECT DISTINCT e.id FROM editions e JOIN flavours f ON f.id = e.flavour_id"
+                + " JOIN canon c ON c.id = e.id"
+                + " WHERE f.brand_id = ? AND f.deleted_at IS NULL AND e.deleted_at IS NULL"
+                + " AND e.merged_into_id IS NULL"
+                + " AND EXISTS (SELECT 1 FROM finds fi JOIN users u ON u.id = fi.user_id JOIN canon"
+                + " src ON src.id = fi.edition_id JOIN editions se ON se.id = src.id WHERE"
+                + " src.root = c.id AND se.deleted_at IS NULL AND fi.user_id = ? AND"
+                + " u.disabled_at IS NULL AND u.deleted_at IS NULL)",
+            String.class,
+            brandId,
             userId);
     return new HashSet<>(ids);
   }

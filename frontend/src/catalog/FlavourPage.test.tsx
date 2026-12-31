@@ -105,7 +105,44 @@ describe('FlavourPage', () => {
       expect(screen.getByText('Red Bull')).toBeInTheDocument()
     })
     expect(screen.getByText('Original')).toBeInTheDocument()
-    expect(screen.getByText('2 of 2')).toBeInTheDocument()
+    expect(screen.getByText('All 2 editions collected')).toBeInTheDocument()
+    expect(screen.queryByText('2 of 2')).not.toBeInTheDocument()
+  })
+
+  it('shows labelled partial progress', async () => {
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 1,
+        editions: [
+          makeEdition({ id: 'e1', name: '330ml' }),
+          makeEdition({ id: 'e2', name: '500ml' }),
+        ],
+      }),
+    )
+    render(<FlavourPage flavourId="f1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('You have 1 of 2 editions')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('1 of 2')).not.toBeInTheDocument()
+  })
+
+  it('shows singular progress for one edition', async () => {
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 0,
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
+    )
+    render(<FlavourPage flavourId="f1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('You have 0 of 1 edition')).toBeInTheDocument()
+    })
   })
 
   it('renders editions with photos first and placeholders', async () => {
@@ -197,7 +234,7 @@ describe('FlavourPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Original')).toBeInTheDocument()
     })
-    expect(screen.getByText('0 of 1')).toBeInTheDocument()
+    expect(screen.getByText('You have 0 of 1 edition')).toBeInTheDocument()
 
     unmount()
 
@@ -215,7 +252,7 @@ describe('FlavourPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Original')).toBeInTheDocument()
     })
-    expect(screen.getByText('1 of 1')).toBeInTheDocument()
+    expect(screen.getByText('All 1 edition collected')).toBeInTheDocument()
   })
 
   it('saves a trimmed name, reloads the flavour and refetches revision history', async () => {
@@ -390,48 +427,68 @@ describe('FlavourPage', () => {
 
   it('refreshes silently on CATALOGUE_UPDATED_EVENT', async () => {
     vi.mocked(catalogApi.getFlavour).mockResolvedValue(
-      makeFlavour({ id: 'f1', name: 'Original', ownedEditionCount: 0, editions: [] }),
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 0,
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
     )
     render(<FlavourPage flavourId="f1" />)
 
     await waitFor(() => {
-      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('You have 0 of 1 edition')).toBeInTheDocument()
     })
     expect(catalogApi.getFlavour).toHaveBeenCalledTimes(1)
 
     vi.mocked(catalogApi.getFlavour).mockResolvedValue(
-      makeFlavour({ id: 'f1', name: 'Original', ownedEditionCount: 2, editions: [] }),
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 2,
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
     )
     act(() => {
       window.dispatchEvent(new Event(CATALOGUE_UPDATED_EVENT))
     })
 
     await waitFor(() => {
-      expect(screen.getByText('2 of 0')).toBeInTheDocument()
+      expect(screen.getByText('All 1 edition collected')).toBeInTheDocument()
     })
     expect(catalogApi.getFlavour).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes silently on OUTBOX_CHANGED_EVENT', async () => {
     vi.mocked(catalogApi.getFlavour).mockResolvedValue(
-      makeFlavour({ id: 'f1', name: 'Original', ownedEditionCount: 0, editions: [] }),
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 0,
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
     )
     render(<FlavourPage flavourId="f1" />)
 
     await waitFor(() => {
-      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('You have 0 of 1 edition')).toBeInTheDocument()
     })
     expect(catalogApi.getFlavour).toHaveBeenCalledTimes(1)
 
     vi.mocked(catalogApi.getFlavour).mockResolvedValue(
-      makeFlavour({ id: 'f1', name: 'Original', ownedEditionCount: 3, editions: [] }),
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 3,
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
     )
     act(() => {
       window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
     })
 
     await waitFor(() => {
-      expect(screen.getByText('3 of 0')).toBeInTheDocument()
+      expect(screen.getByText('All 1 edition collected')).toBeInTheDocument()
     })
     expect(catalogApi.getFlavour).toHaveBeenCalledTimes(2)
   })
@@ -479,6 +536,7 @@ describe('FlavourPage', () => {
         {
           ...makeEdition({ id: 'e-pending', name: 'Offline Edition' }),
           pending: true,
+          owned: false,
         } as LocalEditionSummary,
       ],
     })
@@ -486,11 +544,46 @@ describe('FlavourPage', () => {
 
     render(<FlavourPage flavourId="f1" />)
 
-    // Both editions should be rendered.
+    // Both editions should be rendered, and the unowned pending edition
+    // leaves the header progress unchanged.
     await waitFor(() => {
       expect(screen.getByText('330ml')).toBeInTheDocument()
       expect(screen.getByText('Offline Edition')).toBeInTheDocument()
     })
+    expect(screen.getByText('You have 0 of 2 editions')).toBeInTheDocument()
+  })
+
+  it('counts a pending owned edition merged online in the header progress', async () => {
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        ownedEditionCount: 0,
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
+    )
+    const localFlavour: LocalFlavourDetail = makeFlavour({
+      id: 'f1',
+      name: 'Original',
+      ownedEditionCount: 0,
+      editions: [
+        makeEdition({ id: 'e1', name: '330ml' }),
+        {
+          ...makeEdition({ id: 'e-pending', name: 'Offline Edition' }),
+          pending: true,
+          owned: true,
+        } as LocalEditionSummary,
+      ],
+    })
+    vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(localFlavour)
+
+    render(<FlavourPage flavourId="f1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('You have 1 of 2 editions')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('You have 0 of 2 editions')).not.toBeInTheDocument()
+    expect(screen.getByText('Offline Edition')).toBeInTheDocument()
   })
 
   it('does not show a non-pending local edition missing from the API response', async () => {

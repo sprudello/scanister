@@ -279,6 +279,23 @@ describe('localCatalog adapters', () => {
     expect(flavB?.editionCount).toBe(1)
     expect(flavB?.ownedEditionCount).toBe(0)
 
+    // Each flavour carries its edition summaries (E12-S1), with owned flags
+    // matching the flavour counts above.
+    expect(flavA?.editions).toHaveLength(1)
+    const flavAEdition = flavA?.editions?.find((e) => e.id === 'e1')
+    expect(flavAEdition?.flavourId).toBe('f1')
+    expect(flavAEdition?.name).toBe('E1')
+    expect(flavAEdition?.owned).toBe(true)
+    expect(flavAEdition?.discovered).toBe(false)
+    expect(flavAEdition?.editionType).toBe('SPECIAL')
+    expect(flavAEdition?.pending).toBe(false)
+
+    expect(flavB?.editions).toHaveLength(1)
+    const flavBEdition = flavB?.editions?.find((e) => e.id === 'e2')
+    expect(flavBEdition?.flavourId).toBe('f2')
+    expect(flavBEdition?.owned).toBe(false)
+    expect(flavBEdition?.pending).toBe(false)
+
     expect(detail?.ownedEditionCount).toBe(1)
 
     const missing = await readLocalBrand('nonexistent', store)
@@ -320,6 +337,61 @@ describe('localCatalog adapters', () => {
     const pendingFlavour = detail?.flavours.find((f) => f.id === 'local-f2')
     expect(pendingFlavour?.name).toBe('Offline Flavour')
     expect(pendingFlavour?.pending).toBe(true)
+    expect(pendingFlavour?.editions).toEqual([])
+
+    store.close()
+  })
+
+  it('readLocalBrand includes per-flavour editions with editionType and pending flags', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 210,
+        brands: [brand('b1', 'Test Brand')],
+        flavours: [flavour('f1', 'b1', 'Flav A')],
+        editions: [
+          edition('e-std', 'f1', 'Standard Edition', {
+            editionType: 'STANDARD',
+            ownerCount: 2,
+            discovererId: 'u1',
+          }),
+          edition('e-special', 'f1', 'Special Edition'),
+        ],
+        myFinds: [find('e-std')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-create-edition-brand-pending',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e2', flavourId: 'f1', name: 'Offline Edition' },
+      status: 'pending',
+      createdAt: '2026-01-11T00:00:00Z',
+    })
+
+    const detail = await readLocalBrand('b1', store)
+    expect(detail).not.toBeNull()
+    const flavA = detail?.flavours.find((f) => f.id === 'f1')
+    expect(flavA?.editionCount).toBe(3)
+    expect(flavA?.ownedEditionCount).toBe(1)
+    expect(flavA?.editions).toHaveLength(3)
+
+    const std = flavA?.editions?.find((e) => e.id === 'e-std')
+    expect(std?.editionType).toBe('STANDARD')
+    expect(std?.owned).toBe(true)
+    expect(std?.discovered).toBe(true)
+    expect(std?.pending).toBe(false)
+
+    const special = flavA?.editions?.find((e) => e.id === 'e-special')
+    expect(special?.editionType).toBe('SPECIAL')
+    expect(special?.owned).toBe(false)
+    expect(special?.pending).toBe(false)
+
+    const pendingEdition = flavA?.editions?.find((e) => e.id === 'local-e2')
+    expect(pendingEdition?.name).toBe('Offline Edition')
+    expect(pendingEdition?.editionType).toBe('SPECIAL')
+    expect(pendingEdition?.owned).toBe(false)
+    expect(pendingEdition?.pending).toBe(true)
 
     store.close()
   })
@@ -996,6 +1068,99 @@ describe('localCatalog adapters', () => {
     const pendingEdition = detail?.editions.find((e) => e.id === 'local-e1')
     expect(pendingEdition?.pending).toBe(true)
     expect(pendingEdition?.editionType).toBe('STANDARD')
+
+    store.close()
+  })
+
+  it('pending CREATE_EDITION_FIND yields owned true in readLocalBrand and readLocalFlavour', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 285,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Synced Edition')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-create-edition-find-owned',
+      type: 'CREATE_EDITION_FIND',
+      payload: { localId: 'local-e1', flavourId: 'f1', name: 'Offline Edition Find' },
+      status: 'pending',
+      scanTime: '2026-01-14T00:00:00Z',
+      createdAt: '2026-01-14T00:00:00Z',
+    })
+
+    const brandDetail = await readLocalBrand('b1', store)
+    expect(brandDetail).not.toBeNull()
+    expect(brandDetail?.ownedEditionCount).toBe(1)
+    const flav = brandDetail?.flavours.find((f) => f.id === 'f1')
+    expect(flav?.editionCount).toBe(2)
+    expect(flav?.ownedEditionCount).toBe(1)
+    expect(flav?.editions?.find((e) => e.id === 'e1')?.owned).toBe(false)
+    const pendingInBrand = flav?.editions?.find((e) => e.id === 'local-e1')
+    expect(pendingInBrand?.name).toBe('Offline Edition Find')
+    expect(pendingInBrand?.pending).toBe(true)
+    expect(pendingInBrand?.owned).toBe(true)
+
+    const flavourDetail = await readLocalFlavour('f1', store)
+    expect(flavourDetail).not.toBeNull()
+    expect(flavourDetail?.editions).toHaveLength(2)
+    expect(flavourDetail?.ownedEditionCount).toBe(1)
+    expect(flavourDetail?.editions.find((e) => e.id === 'e1')?.owned).toBe(false)
+    const pendingInFlavour = flavourDetail?.editions.find((e) => e.id === 'local-e1')
+    expect(pendingInFlavour?.pending).toBe(true)
+    expect(pendingInFlavour?.owned).toBe(true)
+
+    store.close()
+  })
+
+  it('pending CREATE_EDITION plus pending CREATE_FIND yields owned true in readLocalBrand and readLocalFlavour', async () => {
+    const store = await openCatalogueStore({ indexedDBFactory: null })
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 286,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e1', 'f1', 'Synced Edition')],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'mut-create-edition-owned',
+      type: 'CREATE_EDITION',
+      payload: { localId: 'local-e2', flavourId: 'f1', name: 'Offline Edition' },
+      status: 'pending',
+      createdAt: '2026-01-15T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-find-local-e2',
+      type: 'CREATE_FIND',
+      payload: { localId: 'local-find-e2', editionId: 'local-e2' },
+      status: 'pending',
+      scanTime: '2026-01-15T00:01:00Z',
+      createdAt: '2026-01-15T00:01:00Z',
+    })
+
+    const brandDetail = await readLocalBrand('b1', store)
+    expect(brandDetail).not.toBeNull()
+    expect(brandDetail?.ownedEditionCount).toBe(1)
+    const flav = brandDetail?.flavours.find((f) => f.id === 'f1')
+    expect(flav?.editionCount).toBe(2)
+    expect(flav?.ownedEditionCount).toBe(1)
+    expect(flav?.editions?.find((e) => e.id === 'e1')?.owned).toBe(false)
+    const pendingInBrand = flav?.editions?.find((e) => e.id === 'local-e2')
+    expect(pendingInBrand?.pending).toBe(true)
+    expect(pendingInBrand?.owned).toBe(true)
+
+    const flavourDetail = await readLocalFlavour('f1', store)
+    expect(flavourDetail).not.toBeNull()
+    expect(flavourDetail?.editions).toHaveLength(2)
+    expect(flavourDetail?.ownedEditionCount).toBe(1)
+    const pendingInFlavour = flavourDetail?.editions.find((e) => e.id === 'local-e2')
+    expect(pendingInFlavour?.pending).toBe(true)
+    expect(pendingInFlavour?.owned).toBe(true)
 
     store.close()
   })

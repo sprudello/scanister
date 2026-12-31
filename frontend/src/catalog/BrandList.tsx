@@ -12,18 +12,12 @@ import { isLocalCatalogueSynced, readLocalBrands } from '../offline/localCatalog
 import type { LocalBrandWithCounts } from '../offline/localCatalog'
 import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
 import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
-
-/** Format "34 of 52" progress text (E1-S8). */
-function formatProgress(owned: number, total: number): string {
-  return en.catalogBrowse.progress
-    .replace('{owned}', String(owned))
-    .replace('{total}', String(total))
-}
+import { brandProgressText, brandSummaryLine } from './catalogueCounts'
 
 /**
  * Brand list for the catalogue tab (E1-S8). Loads all brands with counts,
- * shows progress "X of Y" owned editions per brand, and navigates to the
- * flavour list on tap.
+ * shows a labelled flavour/edition summary and labelled edition progress
+ * per brand (E12-S1), and navigates to the flavour list on tap.
  */
 export default function BrandList() {
   const online = useOnlineStatus()
@@ -171,24 +165,52 @@ export default function BrandList() {
     <div className="flex flex-col gap-4">
       <h2 className="m-0 text-lg font-bold text-text">{en.catalogBrowse.brandsTitle}</h2>
       <ul className="m-0 flex list-none flex-col gap-3 p-0">
-        {brands.map((brand) => (
-          <li key={brand.id}>
-            <button
-              type="button"
-              onClick={() => handleOpenBrand(brand.id)}
-              aria-label={`${en.catalogBrowse.openBrand} ${brand.name}`}
-              className="flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg bg-card p-4 text-left text-text hover:bg-text/5"
-            >
-              <span className="font-bold">{brand.name}</span>
-              <span className="text-sm text-text-muted">
-                {formatProgress(brand.ownedEditionCount ?? 0, brand.editionCount)}
-              </span>
-              <span className="text-sm text-text-muted">
-                {en.catalogBrowse.flavoursCount.replace('{count}', String(brand.flavourCount))}
-              </span>
-            </button>
-          </li>
-        ))}
+        {brands.map((brand) => {
+          const summary = brandSummaryLine(brand.flavourCount, brand.editionCount)
+          const owned = brand.ownedEditionCount ?? 0
+          const total = brand.editionCount
+          const progress = total > 0 ? brandProgressText(owned, total) : null
+          const percent =
+            total > 0 ? Math.min(100, Math.max(0, Math.round((owned / total) * 100))) : 0
+          return (
+            <li key={brand.id}>
+              <button
+                type="button"
+                onClick={() => handleOpenBrand(brand.id)}
+                aria-label={`${en.catalogBrowse.openBrand} ${brand.name}, ${summary}${
+                  progress ? `, ${progress}` : ''
+                }`}
+                className="flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg bg-card p-4 text-left text-text hover:bg-text/5"
+              >
+                <span className="font-bold">{brand.name}</span>
+                <span className="text-sm text-text-muted">{summary}</span>
+                {total > 0 &&
+                  progress &&
+                  (owned >= total ? (
+                    <span className="flex items-center gap-1 text-sm text-accent-text">
+                      <span aria-hidden="true">✓</span>
+                      {progress}
+                    </span>
+                  ) : (
+                    <>
+                      <span
+                        data-testid="brand-progress-bar"
+                        aria-hidden="true"
+                        className="h-2 w-full overflow-hidden rounded-full bg-text/25"
+                      >
+                        <span
+                          data-testid="brand-progress-fill"
+                          className="block h-full rounded-full bg-accent"
+                          style={{ width: `${percent}%` }}
+                        />
+                      </span>
+                      <span className="text-sm text-text-muted">{progress}</span>
+                    </>
+                  ))}
+              </button>
+            </li>
+          )
+        })}
       </ul>
     </div>
   )

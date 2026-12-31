@@ -51,6 +51,11 @@ export type FlavourWithCounts = Flavour & {
   editionCount: number
   /** Distinct editions owned by the current user (E1-S8). */
   ownedEditionCount?: number
+  /**
+   * Active cluster-aware edition summaries for this flavour, included in
+   * brand detail responses (E12-S1).
+   */
+  editions?: EditionSummary[]
 }
 
 export type BrandDetail = Brand & {

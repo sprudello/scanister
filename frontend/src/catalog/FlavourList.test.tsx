@@ -2,8 +2,17 @@ import { render, screen, fireEvent, waitFor, within, act } from '@testing-librar
 import FlavourList from './FlavourList'
 import * as catalogApi from '../api/catalog'
 import * as router from '../app/router'
-import type { BrandDetail, ContentRevision, FlavourWithCounts } from '../api/catalog'
-import type { LocalBrandDetail, LocalFlavourSummary } from '../offline/localCatalog'
+import type {
+  BrandDetail,
+  ContentRevision,
+  EditionSummary,
+  FlavourWithCounts,
+} from '../api/catalog'
+import type {
+  LocalBrandDetail,
+  LocalEditionSummary,
+  LocalFlavourSummary,
+} from '../offline/localCatalog'
 import { en } from '../i18n/en'
 import { NetworkError } from '../lib/errors'
 import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
@@ -24,6 +33,20 @@ vi.mock('../offline/localCatalog', () => ({
 
 import useOnlineStatus from '../lib/useOnlineStatus'
 import * as localCatalog from '../offline/localCatalog'
+
+function makeEdition(
+  overrides: Partial<EditionSummary> & { id: string; name: string },
+): EditionSummary {
+  return {
+    flavourId: 'f1',
+    normalizedName: overrides.name.toLowerCase(),
+    source: 'OURS',
+    createdBy: 'u1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
 
 function makeFlavour(
   overrides: Partial<FlavourWithCounts> & { id: string; name: string },
@@ -87,8 +110,30 @@ describe('FlavourList', () => {
         name: 'Red Bull',
         ownedEditionCount: 3,
         flavours: [
-          makeFlavour({ id: 'f1', name: 'Original', editionCount: 5, ownedEditionCount: 2 }),
-          makeFlavour({ id: 'f2', name: 'Zero', editionCount: 3, ownedEditionCount: 1 }),
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 5,
+            ownedEditionCount: 2,
+            editions: [
+              makeEdition({ id: 'e1', name: 'Original 330ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e2', name: 'Original 500ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e3', name: 'Original 250ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e4', name: 'Original 473ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e5', name: 'Original 355ml', flavourId: 'f1' }),
+            ],
+          }),
+          makeFlavour({
+            id: 'f2',
+            name: 'Zero',
+            editionCount: 3,
+            ownedEditionCount: 1,
+            editions: [
+              makeEdition({ id: 'e6', name: 'Zero 330ml', flavourId: 'f2' }),
+              makeEdition({ id: 'e7', name: 'Zero 500ml', flavourId: 'f2' }),
+              makeEdition({ id: 'e8', name: 'Zero 250ml', flavourId: 'f2' }),
+            ],
+          }),
         ],
       }),
     )
@@ -97,12 +142,243 @@ describe('FlavourList', () => {
     await waitFor(() => {
       expect(screen.getByText('Red Bull')).toBeInTheDocument()
     })
-    // Brand progress = sum of edition counts (8), owned = 3
-    expect(screen.getByText('3 of 8')).toBeInTheDocument()
-    expect(screen.getByText('Original')).toBeInTheDocument()
-    expect(screen.getByText('2 of 5')).toBeInTheDocument()
-    expect(screen.getByText('Zero')).toBeInTheDocument()
-    expect(screen.getByText('1 of 3')).toBeInTheDocument()
+    // Brand summary + labelled progress = sum of edition counts (8), owned = 3
+    expect(screen.getByText('2 flavours · 8 editions')).toBeInTheDocument()
+    expect(screen.getByText('You have 3 of 8 editions')).toBeInTheDocument()
+    expect(screen.getByTestId('brand-page-progress-bar')).toBeInTheDocument()
+    expect(screen.queryByText('3 of 8')).not.toBeInTheDocument()
+    expect(screen.getByText('Original · 2 of 5 editions')).toBeInTheDocument()
+    expect(screen.getByText('Zero · 1 of 3 editions')).toBeInTheDocument()
+    // Editions are rendered below their flavour headings.
+    expect(screen.getByRole('button', { name: 'Open edition Original 330ml' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open edition Zero 330ml' })).toBeInTheDocument()
+  })
+
+  it('shows a complete brand progress check and no bar when all editions are owned', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 2,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 2,
+            ownedEditionCount: 2,
+            editions: [
+              makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e2', name: '500ml', flavourId: 'f1' }),
+            ],
+          }),
+        ],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('All 2 editions collected')).toBeInTheDocument()
+    })
+    expect(screen.getByText('✓')).toBeInTheDocument()
+    expect(screen.queryByTestId('brand-page-progress-bar')).not.toBeInTheDocument()
+    expect(screen.queryByText('2 of 2')).not.toBeInTheDocument()
+  })
+
+  it('shows singular complete progress and clamps owned above total', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 5,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 1,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('All 1 edition collected')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Original · 1 of 1 edition')).toBeInTheDocument()
+    expect(screen.queryByTestId('brand-page-progress-bar')).not.toBeInTheDocument()
+  })
+
+  it('shows no progress bar or extra progress line when the brand has no editions', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Mate',
+            editionCount: 0,
+            ownedEditionCount: 0,
+            editions: [],
+          }),
+        ],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('1 flavour · No editions yet')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Mate · No editions yet')).toBeInTheDocument()
+    expect(screen.getByText(en.catalogBrowse.noEditions)).toBeInTheDocument()
+    expect(screen.queryByTestId('brand-page-progress-bar')).not.toBeInTheDocument()
+    expect(screen.queryByText('No editions yet')).not.toBeInTheDocument()
+  })
+
+  it('shows a partial progress bar with clamped percent', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 1,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Mate',
+            editionCount: 3,
+            ownedEditionCount: 1,
+            editions: [
+              makeEdition({ id: 'e1', name: 'Mate 330ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e2', name: 'Mate 500ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e3', name: 'Mate 250ml', flavourId: 'f1' }),
+            ],
+          }),
+        ],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('You have 1 of 3 editions')).toBeInTheDocument()
+    })
+    const bar = screen.getByTestId('brand-page-progress-bar')
+    expect(bar.firstElementChild).toHaveStyle({ width: '33%' })
+  })
+
+  it('keeps the info explanation collapsed by default and toggles it repeatedly', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({ id: 'b1', name: 'Red Bull', flavours: [] }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    const infoButton = await screen.findByRole('button', {
+      name: en.catalogBrowse.infoButtonLabel,
+    })
+    expect(infoButton).toHaveAttribute('aria-expanded', 'false')
+    expect(infoButton).toHaveAttribute('aria-controls', 'catalogue-info-explanation')
+    expect(infoButton.className).toContain('min-h-11')
+    expect(infoButton.className).toContain('min-w-11')
+    expect(screen.queryByText(en.catalogBrowse.infoExplanation)).not.toBeInTheDocument()
+    expect(document.getElementById('catalogue-info-explanation')).toBeNull()
+
+    fireEvent.click(infoButton)
+    expect(infoButton).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText(en.catalogBrowse.infoExplanation)).toBeInTheDocument()
+    expect(document.getElementById('catalogue-info-explanation')).toHaveTextContent(
+      en.catalogBrowse.infoExplanation,
+    )
+
+    fireEvent.click(infoButton)
+    expect(infoButton).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText(en.catalogBrowse.infoExplanation)).not.toBeInTheDocument()
+
+    fireEvent.click(infoButton)
+    expect(infoButton).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText(en.catalogBrowse.infoExplanation)).toBeInTheDocument()
+  })
+
+  it('renders editions below a flavour heading and navigates on edition and Yours taps', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 1,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Mate',
+            editionCount: 2,
+            ownedEditionCount: 1,
+            editions: [
+              makeEdition({ id: 'e-no-photo', name: 'Beta', flavourId: 'f1' }),
+              makeEdition({ id: 'e-photo', name: 'Alpha', flavourId: 'f1', titlePhotoId: 'p1' }),
+            ],
+          }),
+        ],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Mate · 1 of 2 editions')).toBeInTheDocument()
+    })
+    const headingButton = screen.getByRole('button', {
+      name: /^Open flavour Mate/,
+    })
+    expect(headingButton.getAttribute('aria-label')).toContain('1 of 2 editions')
+    expect(screen.getByRole('img', { name: 'Alpha' })).toBeInTheDocument()
+    expect(screen.getByText('Not discovered yet')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open edition Alpha' }))
+    expect(router.navigate).toHaveBeenCalledWith('/editions/e-photo')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Yours Alpha' }))
+    expect(router.navigate).toHaveBeenCalledWith('/editions/e-photo?addFind=1')
+  })
+
+  it('encodes special characters in edition ids when navigating', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Mate',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e with spaces', name: 'Special', flavourId: 'f1' })],
+          }),
+        ],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open edition Special' }))
+    expect(router.navigate).toHaveBeenCalledWith('/editions/e%20with%20spaces')
+    fireEvent.click(screen.getByRole('button', { name: 'Yours Special' }))
+    expect(router.navigate).toHaveBeenCalledWith('/editions/e%20with%20spaces?addFind=1')
+  })
+
+  it('falls back to editionCount when a flavour has no editions array', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 1,
+        flavours: [makeFlavour({ id: 'f1', name: 'Mate', editionCount: 2, ownedEditionCount: 1 })],
+      }),
+    )
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Mate · 1 of 2 editions')).toBeInTheDocument()
+    })
+    expect(screen.getByText('1 flavour · 2 editions')).toBeInTheDocument()
+    expect(screen.getByText(en.catalogBrowse.noEditions)).toBeInTheDocument()
   })
 
   it('shows empty state when brand has no flavours', async () => {
@@ -138,9 +414,11 @@ describe('FlavourList', () => {
     render(<FlavourList brandId="b1" />)
 
     await waitFor(() => {
-      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('Original · 0 of 2 editions')).toBeInTheDocument()
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Open flavour Original' }))
+    const button = screen.getByRole('button', { name: /^Open flavour Original/ })
+    expect(button.getAttribute('aria-label')).toContain('0 of 2 editions')
+    fireEvent.click(button)
     expect(router.navigate).toHaveBeenCalledWith('/catalog/flavours/f-1')
   })
 
@@ -154,7 +432,7 @@ describe('FlavourList', () => {
     )
     render(<FlavourList brandId="b1" />)
 
-    const button = await screen.findByRole('button', { name: 'Open flavour Test Flavour' })
+    const button = await screen.findByRole('button', { name: /^Open flavour Test Flavour/ })
     fireEvent.click(button)
     expect(router.navigate).toHaveBeenCalledWith('/catalog/flavours/f%20with%20spaces')
   })
@@ -167,8 +445,27 @@ describe('FlavourList', () => {
         name: 'Red Bull',
         ownedEditionCount: 0,
         flavours: [
-          makeFlavour({ id: 'f1', name: 'Original', editionCount: 2, ownedEditionCount: 0 }),
-          makeFlavour({ id: 'f2', name: 'Zero', editionCount: 3, ownedEditionCount: 0 }),
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 2,
+            ownedEditionCount: 0,
+            editions: [
+              makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e2', name: '500ml', flavourId: 'f1' }),
+            ],
+          }),
+          makeFlavour({
+            id: 'f2',
+            name: 'Zero',
+            editionCount: 3,
+            ownedEditionCount: 0,
+            editions: [
+              makeEdition({ id: 'e3', name: 'Zero 330ml', flavourId: 'f2' }),
+              makeEdition({ id: 'e4', name: 'Zero 500ml', flavourId: 'f2' }),
+              makeEdition({ id: 'e5', name: 'Zero 250ml', flavourId: 'f2' }),
+            ],
+          }),
         ],
       }),
     )
@@ -178,9 +475,9 @@ describe('FlavourList', () => {
       expect(screen.getByText('Red Bull')).toBeInTheDocument()
     })
     // Brand aggregate progress is distinct from each flavour's progress.
-    expect(screen.getByText('0 of 5')).toBeInTheDocument()
-    expect(screen.getByText('0 of 2')).toBeInTheDocument()
-    expect(screen.getByText('0 of 3')).toBeInTheDocument()
+    expect(screen.getByText('You have 0 of 5 editions')).toBeInTheDocument()
+    expect(screen.getByText('Original · 0 of 2 editions')).toBeInTheDocument()
+    expect(screen.getByText('Zero · 0 of 3 editions')).toBeInTheDocument()
 
     unmount()
 
@@ -191,8 +488,27 @@ describe('FlavourList', () => {
         name: 'Red Bull',
         ownedEditionCount: 1,
         flavours: [
-          makeFlavour({ id: 'f1', name: 'Original', editionCount: 2, ownedEditionCount: 1 }),
-          makeFlavour({ id: 'f2', name: 'Zero', editionCount: 3, ownedEditionCount: 0 }),
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 2,
+            ownedEditionCount: 1,
+            editions: [
+              makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e2', name: '500ml', flavourId: 'f1' }),
+            ],
+          }),
+          makeFlavour({
+            id: 'f2',
+            name: 'Zero',
+            editionCount: 3,
+            ownedEditionCount: 0,
+            editions: [
+              makeEdition({ id: 'e3', name: 'Zero 330ml', flavourId: 'f2' }),
+              makeEdition({ id: 'e4', name: 'Zero 500ml', flavourId: 'f2' }),
+              makeEdition({ id: 'e5', name: 'Zero 250ml', flavourId: 'f2' }),
+            ],
+          }),
         ],
       }),
     )
@@ -201,9 +517,9 @@ describe('FlavourList', () => {
     await waitFor(() => {
       expect(screen.getByText('Red Bull')).toBeInTheDocument()
     })
-    expect(screen.getByText('1 of 5')).toBeInTheDocument()
-    expect(screen.getByText('1 of 2')).toBeInTheDocument()
-    expect(screen.getByText('0 of 3')).toBeInTheDocument()
+    expect(screen.getByText('You have 1 of 5 editions')).toBeInTheDocument()
+    expect(screen.getByText('Original · 1 of 2 editions')).toBeInTheDocument()
+    expect(screen.getByText('Zero · 0 of 3 editions')).toBeInTheDocument()
   })
 
   it('saves a trimmed name, reloads the brand and refetches revision history', async () => {
@@ -286,7 +602,15 @@ describe('FlavourList', () => {
       makeBrand({
         id: 'b1',
         name: 'Red Bull',
-        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
       }),
     )
     render(<FlavourList brandId="b1" />)
@@ -294,7 +618,8 @@ describe('FlavourList', () => {
     await waitFor(() => {
       expect(screen.getByText('Red Bull')).toBeInTheDocument()
     })
-    expect(screen.getByText('Original')).toBeInTheDocument()
+    expect(screen.getByText('Original · 0 of 1 edition')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open edition 330ml' })).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -322,7 +647,15 @@ describe('FlavourList', () => {
       makeBrand({
         id: 'b1',
         name: 'Red Bull',
-        flavours: [makeFlavour({ id: 'f1', name: 'Original' })],
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
       }),
     )
     render(<FlavourList brandId="b1" />)
@@ -330,6 +663,8 @@ describe('FlavourList', () => {
     await waitFor(() => {
       expect(screen.getByText('Red Bull')).toBeInTheDocument()
     })
+    expect(screen.getByText('Original · 0 of 1 edition')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open edition 330ml' })).toBeInTheDocument()
     expect(catalogApi.getBrand).not.toHaveBeenCalled()
   })
 
@@ -377,49 +712,65 @@ describe('FlavourList', () => {
   })
 
   it('refreshes silently on CATALOGUE_UPDATED_EVENT', async () => {
+    const flavour = (owned: number) =>
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        editionCount: 1,
+        ownedEditionCount: owned,
+        editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+      })
     vi.mocked(catalogApi.getBrand).mockResolvedValue(
-      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 0, flavours: [] }),
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 0, flavours: [flavour(0)] }),
     )
     render(<FlavourList brandId="b1" />)
 
     await waitFor(() => {
-      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+      expect(screen.getByText('You have 0 of 1 edition')).toBeInTheDocument()
     })
     expect(catalogApi.getBrand).toHaveBeenCalledTimes(1)
 
     vi.mocked(catalogApi.getBrand).mockResolvedValue(
-      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 2, flavours: [] }),
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 1, flavours: [flavour(1)] }),
     )
     act(() => {
       window.dispatchEvent(new Event(CATALOGUE_UPDATED_EVENT))
     })
 
     await waitFor(() => {
-      expect(screen.getByText('2 of 0')).toBeInTheDocument()
+      expect(screen.getByText('All 1 edition collected')).toBeInTheDocument()
     })
     expect(catalogApi.getBrand).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes silently on OUTBOX_CHANGED_EVENT', async () => {
+    const flavour = (owned: number) =>
+      makeFlavour({
+        id: 'f1',
+        name: 'Original',
+        editionCount: 1,
+        ownedEditionCount: owned,
+        editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+      })
     vi.mocked(catalogApi.getBrand).mockResolvedValue(
-      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 0, flavours: [] }),
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 0, flavours: [flavour(0)] }),
     )
     render(<FlavourList brandId="b1" />)
 
     await waitFor(() => {
-      expect(screen.getByText('Red Bull')).toBeInTheDocument()
+      expect(screen.getByText('You have 0 of 1 edition')).toBeInTheDocument()
     })
     expect(catalogApi.getBrand).toHaveBeenCalledTimes(1)
 
     vi.mocked(catalogApi.getBrand).mockResolvedValue(
-      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 3, flavours: [] }),
+      makeBrand({ id: 'b1', name: 'Red Bull', ownedEditionCount: 1, flavours: [flavour(1)] }),
     )
     act(() => {
       window.dispatchEvent(new Event(OUTBOX_CHANGED_EVENT))
     })
 
     await waitFor(() => {
-      expect(screen.getByText('3 of 0')).toBeInTheDocument()
+      expect(screen.getByText('All 1 edition collected')).toBeInTheDocument()
     })
     expect(catalogApi.getBrand).toHaveBeenCalledTimes(2)
   })
@@ -465,7 +816,22 @@ describe('FlavourList', () => {
       flavours: [
         makeFlavour({ id: 'f1', name: 'Original', editionCount: 5 }),
         {
-          ...makeFlavour({ id: 'f-pending', name: 'Offline Flavour', editionCount: 0 }),
+          ...makeFlavour({
+            id: 'f-pending',
+            name: 'Offline Flavour',
+            editionCount: 0,
+            editions: [
+              {
+                ...makeEdition({
+                  id: 'e-pending',
+                  name: 'Offline Edition',
+                  flavourId: 'f-pending',
+                }),
+                pending: true,
+                owned: false,
+              } as LocalEditionSummary,
+            ],
+          }),
           pending: true,
         } as LocalFlavourSummary,
       ],
@@ -474,11 +840,230 @@ describe('FlavourList', () => {
 
     render(<FlavourList brandId="b1" />)
 
-    // Both flavours should be rendered.
+    // Both flavours should be rendered, pending flavour keeps its local edition.
     await waitFor(() => {
-      expect(screen.getByText('Original')).toBeInTheDocument()
-      expect(screen.getByText('Offline Flavour')).toBeInTheDocument()
+      expect(screen.getByText('Original · 0 of 5 editions')).toBeInTheDocument()
+      expect(screen.getByText('Offline Flavour · 0 of 1 edition')).toBeInTheDocument()
     })
+    expect(screen.getByRole('button', { name: 'Open edition Offline Edition' })).toBeInTheDocument()
+  })
+
+  it('merges pending local-only editions into a matching API flavour when online', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
+      }),
+    )
+    const localBrand: LocalBrandDetail = makeBrand({
+      id: 'b1',
+      name: 'Red Bull',
+      ownedEditionCount: 0,
+      flavours: [
+        {
+          ...makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [
+              makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' }),
+              {
+                ...makeEdition({ id: 'e-pending', name: 'Offline Edition', flavourId: 'f1' }),
+                pending: true,
+                owned: false,
+              } as LocalEditionSummary,
+            ],
+          }),
+        } as LocalFlavourSummary,
+      ],
+    })
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(localBrand)
+
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Original · 0 of 2 editions')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Open edition 330ml' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open edition Offline Edition' })).toBeInTheDocument()
+    // The pending edition is not owned, so the prior counts stay unchanged.
+    expect(screen.getByText('You have 0 of 2 editions')).toBeInTheDocument()
+  })
+
+  it('counts a pending owned edition merged into an API flavour in heading and brand header', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Mate',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
+      }),
+    )
+    const localBrand: LocalBrandDetail = makeBrand({
+      id: 'b1',
+      name: 'Red Bull',
+      ownedEditionCount: 0,
+      flavours: [
+        {
+          ...makeFlavour({
+            id: 'f1',
+            name: 'Mate',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [
+              makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' }),
+              {
+                ...makeEdition({ id: 'e-pending', name: 'Offline Edition', flavourId: 'f1' }),
+                pending: true,
+                owned: true,
+              } as LocalEditionSummary,
+            ],
+          }),
+        } as LocalFlavourSummary,
+      ],
+    })
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(localBrand)
+
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Mate · 1 of 2 editions')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Mate · 0 of 2 editions')).not.toBeInTheDocument()
+    expect(screen.getByText('You have 1 of 2 editions')).toBeInTheDocument()
+    const bar = screen.getByTestId('brand-page-progress-bar')
+    expect(bar.firstElementChild).toHaveStyle({ width: '50%' })
+    expect(screen.getByRole('button', { name: 'Open edition Offline Edition' })).toBeInTheDocument()
+  })
+
+  it('counts owned editions of a pending local-only flavour in the brand header', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
+      }),
+    )
+    const localBrand: LocalBrandDetail = makeBrand({
+      id: 'b1',
+      name: 'Red Bull',
+      ownedEditionCount: 0,
+      flavours: [
+        makeFlavour({
+          id: 'f1',
+          name: 'Original',
+          editionCount: 1,
+          ownedEditionCount: 0,
+          editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+        }),
+        {
+          ...makeFlavour({
+            id: 'f-pending',
+            name: 'Offline Flavour',
+            editionCount: 1,
+            ownedEditionCount: 1,
+            editions: [
+              {
+                ...makeEdition({
+                  id: 'e-pending',
+                  name: 'Offline Edition',
+                  flavourId: 'f-pending',
+                }),
+                pending: true,
+                owned: true,
+              } as LocalEditionSummary,
+            ],
+          }),
+          pending: true,
+        } as LocalFlavourSummary,
+      ],
+    })
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(localBrand)
+
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Offline Flavour · 1 of 1 edition')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Original · 0 of 1 edition')).toBeInTheDocument()
+    expect(screen.getByText('You have 1 of 2 editions')).toBeInTheDocument()
+    const bar = screen.getByTestId('brand-page-progress-bar')
+    expect(bar.firstElementChild).toHaveStyle({ width: '50%' })
+  })
+
+  it('does not merge a non-pending local edition missing from the API flavour', async () => {
+    vi.mocked(catalogApi.getBrand).mockResolvedValue(
+      makeBrand({
+        id: 'b1',
+        name: 'Red Bull',
+        ownedEditionCount: 0,
+        flavours: [
+          makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' })],
+          }),
+        ],
+      }),
+    )
+    const localBrand: LocalBrandDetail = makeBrand({
+      id: 'b1',
+      name: 'Red Bull',
+      ownedEditionCount: 0,
+      flavours: [
+        {
+          ...makeFlavour({
+            id: 'f1',
+            name: 'Original',
+            editionCount: 1,
+            ownedEditionCount: 0,
+            editions: [
+              makeEdition({ id: 'e1', name: '330ml', flavourId: 'f1' }),
+              makeEdition({ id: 'e2', name: 'Ghost Edition', flavourId: 'f1' }),
+            ],
+          }),
+        } as LocalFlavourSummary,
+      ],
+    })
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue(localBrand)
+
+    render(<FlavourList brandId="b1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Original · 0 of 1 edition')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Open edition 330ml' })).toBeInTheDocument()
+    expect(screen.queryByText('Ghost Edition')).not.toBeInTheDocument()
   })
 
   it('does not show a non-pending local flavour missing from the API response', async () => {
@@ -506,8 +1091,9 @@ describe('FlavourList', () => {
     render(<FlavourList brandId="b1" />)
 
     await waitFor(() => {
-      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('Original · 0 of 5 editions')).toBeInTheDocument()
     })
     expect(screen.queryByText('Ghost Flavour')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Ghost Flavour ·/)).not.toBeInTheDocument()
   })
 })
