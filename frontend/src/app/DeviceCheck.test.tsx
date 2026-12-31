@@ -472,6 +472,20 @@ describe('DeviceCheck', () => {
     expect(screen.getByRole('button', { name: 'Send test notification' })).toBeDisabled()
   })
 
+  it('navigates to "/" when Back is clicked without onBack', () => {
+    render(<DeviceCheck />)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(assignSpy).toHaveBeenCalledWith('/')
+  })
+
+  it('calls onBack when Back is clicked and does not assign location', () => {
+    const onBack = vi.fn()
+    render(<DeviceCheck onBack={onBack} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(assignSpy).not.toHaveBeenCalled()
+  })
+
   it('navigates to the scan test page when the button is clicked', () => {
     render(<DeviceCheck />)
     fireEvent.click(screen.getByRole('button', { name: 'Open live scanner test' }))

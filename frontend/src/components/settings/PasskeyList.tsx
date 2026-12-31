@@ -123,7 +123,7 @@ export default function PasskeyList() {
 
   return (
     <section className="flex flex-col gap-4">
-      <h2 className="m-0 text-xl font-bold">{en.passkeys.title}</h2>
+      <h1 className="m-0 text-xl font-bold">{en.passkeys.title}</h1>
 
       {passkeys.length === 0 ? (
         <p className="text-text-muted">{en.passkeys.empty}</p>

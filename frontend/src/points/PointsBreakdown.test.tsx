@@ -121,6 +121,10 @@ describe('PointsBreakdown', () => {
       expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
     })
 
+    expect(
+      screen.getByRole('heading', { level: 1, name: en.points.breakdownTitle }),
+    ).toBeInTheDocument()
+
     // Check score
     expect(screen.getByText('42 points')).toBeInTheDocument()
 

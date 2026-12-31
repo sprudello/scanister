@@ -27,7 +27,11 @@ function StatusBadge({ label, value }: { label: string; value: string }) {
   )
 }
 
-export default function DeviceCheck() {
+type Props = {
+  onBack?: () => void
+}
+
+export default function DeviceCheck({ onBack }: Props = {}) {
   // Synchronous capability checks (safe to compute during render, like Onboarding).
   const standalone = isStandalone()
   const passkeySupported = isPasskeySupported()
@@ -226,7 +230,7 @@ export default function DeviceCheck() {
     <main className="shell flex flex-col gap-4">
       <header className="flex items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-accent-text">{en.deviceCheck.title}</h1>
-        <Button variant="ghost" onClick={() => window.location.assign('/')}>
+        <Button variant="ghost" onClick={onBack ?? (() => window.location.assign('/'))}>
           {en.deviceCheck.back}
         </Button>
       </header>

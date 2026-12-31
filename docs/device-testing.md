@@ -40,7 +40,7 @@ This checklist is for testing Scanister on a real iPhone. It is used by early st
 
 ### 2. Device check page
 
-Open the device check page: tap **Me → Device check**, or go directly to `/device-check` (also available at `/settings/device-check`). The page includes a **Live scanner test** card with an **Open live scanner test** button that opens `/device-check/scan`. Verify:
+Open the device check page: tap **Settings → Help → Device check**, or go directly to `/device-check` (also available at `/settings/device-check`). The page includes a **Live scanner test** card with an **Open live scanner test** button that opens `/device-check/scan`. Verify:
 
 - [ ] **Standalone:** reports "yes" (app is running in standalone mode, not Safari).
 - [ ] **Camera permission:** granted or prompt shown.
@@ -168,9 +168,17 @@ practice, safe areas, reduced motion, or any populated content. Everything
 below must be done by hand on a real iPhone; the items marked **real iPhone
 only** cannot be verified automatically at all.
 
-- [ ] **Me tab scroll:** open Me, scroll to the bottom; all buttons (including
-      Delete account) stay reachable above the home indicator, and the bottom
-      nav never covers content.
+- [ ] **Me and Settings navigation:** open Me and check the home dashboard:
+      profile card (opens Points), Latest cans row with See all, the four
+      tiles (Achievements, Leaderboard, Wish list, Wrapped) and the single
+      Settings row; then open Settings and check its groups and subpages —
+      Account (Passkeys, Notifications), App (Appearance, Sync, Install
+      guide, Install app when the prompt is available), Help (Device check,
+      About & attribution), Administration (Admin, admin-only), Log out, and
+      the separated red Delete account row. From Settings → App → Sync,
+      check Sync now plus Waiting to sync and Pending scans. All controls
+      stay reachable above the home indicator, and the bottom nav never
+      covers content.
 - [ ] **Wrapped:** open Wrapped from Me; swipe between cards, use prev/next and
       the progress dots; year selector switches years. **Real iPhone only:**
       swipe feel with a finger, January banner appearance, populated cards
@@ -179,13 +187,13 @@ only** cannot be verified automatically at all.
       Refresh and Load more work; empty state shows when there are no events.
       **Real iPhone only:** all interactions with populated events (the
       automated check only visited the empty state).
-- [ ] **Push settings:** open Me → Notifications; category switches toggle;
+- [ ] **Push settings:** open Settings → Account → Notifications; category switches toggle;
       enable/disable and test notification flow works. **Real iPhone only:**
       push delivery on the lock screen and the cooldown behaviour.
 - [ ] **Leaderboard and Achievements:** rows open member collections; badges
       render earned/unearned/secret states. **Real iPhone only:** populated
       rows/badges (the automated check only saw empty states).
-- [ ] **Delete account:** open Me → Delete account; confirm button stays
+- [ ] **Delete account:** open Settings → Delete account; confirm button stays
       disabled until the display name matches exactly; **do not actually
       delete** during the polish check (use a throwaway account if testing
       deletion itself). **Real iPhone only:** the disabled-until-exact-match
@@ -280,7 +288,7 @@ build on a fresh server (`docker compose build app`, scratch container on
 port 24752, script `/tmp/opencode/browser-e9/check.cjs` via the `e2e`
 compose service). Screenshots in `/tmp/opencode/browser-e9/screenshots/`.
 
-- ✅ Signed in as admin; Me tab scrolled to the bottom.
+- ✅ Signed in as admin; Me dashboard and Settings groups/subpages verified.
 - ✅ Wrapped route (empty state), Feed, Push settings, Leaderboard,
   Achievements, Delete account route (visited only, not deleted).
 - ✅ Light-theme toggle sets `data-theme="light"` and back.

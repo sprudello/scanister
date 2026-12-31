@@ -26,7 +26,11 @@ type Invite = {
   status: 'PENDING' | 'USED' | 'EXPIRED' | 'REVOKED'
 }
 
-export default function AdminUsers() {
+type Props = {
+  onBack?: () => void
+}
+
+export default function AdminUsers({ onBack }: Props = {}) {
   const [users, setUsers] = useState<User[]>([])
   const [invites, setInvites] = useState<Invite[]>([])
   const [loading, setLoading] = useState(true)
@@ -383,7 +387,7 @@ export default function AdminUsers() {
   return (
     <main className="shell flex flex-col gap-6">
       <header className="flex items-center justify-between">
-        <Button variant="ghost" onClick={() => window.location.assign('/')}>
+        <Button variant="ghost" onClick={onBack ?? (() => window.location.assign('/'))}>
           {en.admin.back}
         </Button>
         <h1 className="text-2xl font-bold text-accent-text">{en.admin.title}</h1>

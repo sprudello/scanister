@@ -669,6 +669,47 @@ describe('AdminUsers', () => {
     expect(assign).toHaveBeenCalledWith('/')
   })
 
+  it('calls onBack when Back button is clicked and does not assign location', async () => {
+    const mockFetch = vi.fn((url: string) => {
+      if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      } else {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, pathname: '/admin', assign },
+      writable: true,
+      configurable: true,
+    })
+
+    const onBack = vi.fn()
+    render(<AdminUsers onBack={onBack} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(assign).not.toHaveBeenCalled()
+  })
+
   it('renders formatted dates for invites and users', async () => {
     const mockFetch = vi.fn((url: string) => {
       if (url.includes('/api/admin/users/invites')) {

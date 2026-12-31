@@ -82,7 +82,7 @@ export default function PointsBreakdown() {
 
   return (
     <Card data-testid="points-breakdown" className="flex flex-col gap-3">
-      <h2>{en.points.breakdownTitle}</h2>
+      <h1 className="m-0 text-xl font-bold">{en.points.breakdownTitle}</h1>
 
       <div className="flex items-center gap-1 text-2xl font-bold text-accent-text">
         <span aria-hidden="true">★</span>

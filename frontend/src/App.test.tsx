@@ -2,9 +2,33 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import App from './App'
 import * as webauthn from './auth/webauthn'
 import * as installPrompt from './pwa/installPrompt'
+import * as pointsApi from './api/points'
+import * as collectionApi from './api/collection'
+import * as localCatalog from './offline/localCatalog'
 import { en } from './i18n/en'
 
 vi.mock('./auth/webauthn')
+vi.mock('./api/points', () => ({
+  getMyPoints: vi.fn(),
+  getRanking: vi.fn(async () => []),
+}))
+vi.mock('./api/collection', () => ({
+  getMyCollection: vi.fn(),
+}))
+vi.mock('./offline/localCatalog', () => ({
+  readLocalCollection: vi.fn(async () => []),
+}))
+vi.mock('./lib/useOnlineStatus', () => ({
+  default: () => true,
+}))
+vi.mock('./settings/SyncScreen', () => ({
+  default: ({ manager }: { manager: unknown }) => (
+    <div data-testid="sync-screen">sync-screen:{manager ? 'with-manager' : 'no-manager'}</div>
+  ),
+}))
+vi.mock('./components/settings/PasskeyList', () => ({
+  default: () => <div data-testid="passkey-list">passkey-list</div>,
+}))
 vi.mock('./offline/CatalogueStore', () => ({
   getCatalogueStore: vi.fn(async () => ({
     memoryOnly: false,
@@ -48,7 +72,12 @@ vi.mock('./app/RecoveryComplete', () => ({
   ),
 }))
 vi.mock('./app/DeviceCheck', () => ({
-  default: () => <div data-testid="device-check">device-check</div>,
+  default: ({ onBack }: { onBack?: () => void }) => (
+    <div data-testid="device-check">
+      device-check{onBack ? ' with-back' : ''}
+      {onBack && <button onClick={onBack}>back</button>}
+    </div>
+  ),
 }))
 vi.mock('./app/InstallGuide', () => ({
   default: ({ onDismiss }: { onDismiss?: () => void }) => (
@@ -59,7 +88,12 @@ vi.mock('./app/InstallGuide', () => ({
   ),
 }))
 vi.mock('./app/AdminUsers', () => ({
-  default: () => <div data-testid="admin-users">admin-users</div>,
+  default: ({ onBack }: { onBack?: () => void }) => (
+    <div data-testid="admin-users">
+      admin-users{onBack ? ' with-back' : ''}
+      {onBack && <button onClick={onBack}>back</button>}
+    </div>
+  ),
 }))
 vi.mock('./app/About', () => ({
   default: ({ onBack }: { onBack?: () => void }) => (
@@ -191,9 +225,18 @@ vi.mock('./push/PushSettings', () => ({
   default: () => <div data-testid="push-settings">push-settings</div>,
 }))
 vi.mock('./account/DeleteAccount', () => ({
-  default: ({ displayName, onDeleted }: { displayName: string; onDeleted: () => void }) => (
+  default: ({
+    displayName,
+    onBack,
+    onDeleted,
+  }: {
+    displayName: string
+    onBack?: () => void
+    onDeleted: () => void
+  }) => (
     <div data-testid="delete-account">
       delete-account:{displayName}
+      {onBack && <button onClick={onBack}>back</button>}
       <button onClick={onDeleted}>confirm-delete</button>
     </div>
   ),
@@ -240,6 +283,20 @@ describe('App', () => {
     // Reset pathname to root for most tests. Done before any location stub is
     // installed so the real history API is used.
     window.history.replaceState({}, '', '/')
+    // Real MeScreen fetches on mount; default to a minimal points payload and
+    // an empty collection so no test sees unhandled rejections.
+    vi.mocked(pointsApi.getMyPoints).mockResolvedValue({
+      score: 42,
+      rank: 1,
+      discoveries: 3,
+      activeMembers: 5,
+      raritySum: 30,
+      bonusSum: 12,
+      breakdown: [],
+      rarityExplanation: '',
+    })
+    vi.mocked(collectionApi.getMyCollection).mockResolvedValue([])
+    vi.mocked(localCatalog.readLocalCollection).mockResolvedValue([])
   })
   it('shows loading state initially', () => {
     vi.mocked(webauthn.getAuthStatus).mockReturnValue(new Promise(() => {}))
@@ -286,9 +343,19 @@ describe('App', () => {
     expect(screen.getByTestId('pending-banner')).toBeInTheDocument()
     // Default tab is Catalogue; switch to Me for account content
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
-    expect(await screen.findByText(/Signed in as/)).toBeInTheDocument()
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
     expect(screen.getByTestId('signed-in-name')).toHaveTextContent('Alice')
-    expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument()
+    expect(screen.getByText(en.me.latestCans)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.seeAll })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.achievements })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.points.leaderboardButton })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.wishlist.button })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.wrapped })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.settings })).toBeInTheDocument()
+    // Old Me-tab controls are gone.
+    expect(screen.queryByTestId('points-breakdown')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('passkey-list')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Log out' })).not.toBeInTheDocument()
   })
 
   it('switches tab content when navigating', async () => {
@@ -358,6 +425,7 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const logoutButton = await screen.findByRole('button', { name: 'Log out' })
     fireEvent.click(logoutButton)
@@ -423,6 +491,7 @@ describe('App', () => {
     expect(window.localStorage.getItem('scanister.countryPicker.recent')).toBe('["CH"]')
 
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const logoutButton = await screen.findByRole('button', { name: 'Log out' })
     fireEvent.click(logoutButton)
@@ -515,7 +584,7 @@ describe('App', () => {
     expect(screen.getByTestId('device-check')).toBeInTheDocument()
   })
 
-  it('shows a device check link in the Me tab that navigates to /device-check', async () => {
+  it('shows a device check row in Settings that navigates to /device-check', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -529,6 +598,7 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const deviceCheckButton = await screen.findByRole('button', { name: 'Device check' })
     fireEvent.click(deviceCheckButton)
@@ -536,9 +606,10 @@ describe('App', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/device-check')
     })
+    expect(screen.getByTestId('device-check')).toBeInTheDocument()
   })
 
-  it('shows an install guide link in the Me tab that navigates to /install-guide', async () => {
+  it('shows an install guide row in Settings that navigates to /install-guide', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -552,12 +623,92 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const installGuideButton = await screen.findByRole('button', { name: 'Install guide' })
     fireEvent.click(installGuideButton)
 
     await waitFor(() => {
       expect(window.location.pathname).toBe('/install-guide')
+    })
+    expect(screen.getByTestId('install-guide')).toBeInTheDocument()
+  })
+
+  it('authenticated /device-check back navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/device-check')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    // Wait until the authenticated user is applied (pending banner appears)
+    // so the onBack closure sees the user and targets /settings.
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-banner')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
+  })
+
+  it('unauthenticated /device-check back navigates to /', async () => {
+    window.history.replaceState({}, '', '/device-check')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('device-check')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+  })
+
+  it('authenticated /install-guide dismiss navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/install-guide')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-banner')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'dismiss' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
+  })
+
+  it('unauthenticated /install-guide dismiss navigates to /', async () => {
+    window.history.replaceState({}, '', '/install-guide')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    expect(screen.getByTestId('install-guide')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'dismiss' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
     })
   })
 
@@ -592,7 +743,7 @@ describe('App', () => {
     expect(screen.queryByTestId('recovery-complete')).not.toBeInTheDocument()
   })
 
-  it('shows Admin button in Me tab for ADMIN user and navigates to /admin', async () => {
+  it('shows Administration Admin row in Settings for ADMIN user and navigates to /admin', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -606,16 +757,19 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
-    const adminButton = await screen.findByRole('button', { name: 'Admin' })
+    expect(await screen.findByText(en.settings.sectionAdministration)).toBeInTheDocument()
+    const adminButton = screen.getByRole('button', { name: 'Admin' })
     fireEvent.click(adminButton)
 
     await waitFor(() => {
       expect(window.location.pathname).toBe('/admin')
     })
+    expect(screen.getByTestId('admin-users')).toBeInTheDocument()
   })
 
-  it('does not show Admin button in Me tab for MEMBER user', async () => {
+  it('does not show Administration Admin row in Settings for MEMBER user', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -629,11 +783,33 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     await waitFor(() => {
-      expect(screen.getByText(/Signed in as/)).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: en.settings.title })).toBeInTheDocument()
     })
+    expect(screen.queryByText(en.settings.sectionAdministration)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Admin' })).not.toBeInTheDocument()
+  })
+
+  it('back button in /admin navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/admin')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-users')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
   })
 
   it('renders AdminUsers when path is /admin and user is ADMIN', async () => {
@@ -666,7 +842,7 @@ describe('App', () => {
     })
   })
 
-  it('shows install prompt button when available and calls promptInstall on click', async () => {
+  it('shows install prompt row in Settings when available and calls promptInstall on click', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -686,6 +862,7 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const installButton = await screen.findByRole('button', { name: 'Install app' })
     fireEvent.click(installButton)
@@ -693,6 +870,34 @@ describe('App', () => {
     await waitFor(() => {
       expect(installPrompt.promptInstall).toHaveBeenCalled()
     })
+  })
+
+  it('does not show install prompt row in Settings when not available', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+    // Explicitly report unavailable: clearAllMocks keeps the previous test's
+    // cb(true) implementation, so reset it here.
+    vi.mocked(installPrompt.onInstallPromptChange).mockImplementation((cb) => {
+      cb(false)
+      return () => {}
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: 'Install app' })).not.toBeInTheDocument()
   })
 
   it('shows Onboarding when invite button is clicked on AuthScreen', async () => {
@@ -806,6 +1011,7 @@ describe('App', () => {
     expect(loadCachedUser()).not.toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const logoutButton = await screen.findByRole('button', { name: 'Log out' })
     fireEvent.click(logoutButton)
@@ -834,7 +1040,7 @@ describe('App', () => {
     })
   })
 
-  it('shows an About & attribution link in the Me tab that navigates to /about', async () => {
+  it('shows an About & attribution row in Settings that navigates to /about', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -848,12 +1054,34 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const aboutButton = await screen.findByRole('button', { name: 'About & attribution' })
     fireEvent.click(aboutButton)
 
     await waitFor(() => {
       expect(window.location.pathname).toBe('/about')
+    })
+    expect(screen.getByTestId('about-page')).toBeInTheDocument()
+  })
+
+  it('back button in /about navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/about')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('about-page')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
     })
   })
 
@@ -962,9 +1190,11 @@ describe('App', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/')
     })
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
+    expect(screen.getByTestId('signed-in-name')).toHaveTextContent('Alice')
   })
 
-  it('shows My collection button in Me tab that navigates to /collection', async () => {
+  it('shows See all in Me tab latest cans that navigates to /collection', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -979,7 +1209,7 @@ describe('App', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
 
-    const collectionButton = await screen.findByRole('button', { name: 'My collection' })
+    const collectionButton = await screen.findByRole('button', { name: en.me.seeAll })
     fireEvent.click(collectionButton)
 
     await waitFor(() => {
@@ -988,7 +1218,7 @@ describe('App', () => {
     expect(screen.getByTestId('my-collection')).toBeInTheDocument()
   })
 
-  it('Me tab shows points breakdown and a Leaderboard button that navigates to /leaderboard', async () => {
+  it('Me tab profile card navigates to /points and back returns to the Me tab', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -1003,7 +1233,35 @@ describe('App', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
 
-    expect(await screen.findByTestId('points-breakdown')).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('me-profile-card'))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/points')
+    })
+    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: en.settings.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
+  })
+
+  it('Me tab shows a Leaderboard tile that navigates to /leaderboard', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
 
     const leaderboardButton = await screen.findByRole('button', { name: 'Leaderboard' })
     fireEvent.click(leaderboardButton)
@@ -1049,8 +1307,8 @@ describe('App', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/')
     })
-    // Deep-linked back lands on Me tab with points breakdown visible
-    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    // Deep-linked back lands on the Me tab.
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
   })
 
   it('renders AuthScreen when unauthenticated user visits /leaderboard', async () => {
@@ -1129,7 +1387,7 @@ describe('App', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/')
     })
-    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
   })
 
   it('renders AuthScreen when unauthenticated user visits /achievements', async () => {
@@ -1173,7 +1431,7 @@ describe('App', () => {
     expect(screen.getByTestId('wrapped-screen')).toBeInTheDocument()
   })
 
-  it('Me tab shows a Delete account button that navigates to /account/delete', async () => {
+  it('Settings shows a Delete account row that navigates to /account/delete', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -1187,6 +1445,7 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const deleteButton = await screen.findByRole('button', { name: en.me.deleteAccount })
     fireEvent.click(deleteButton)
@@ -1195,6 +1454,26 @@ describe('App', () => {
       expect(window.location.pathname).toBe('/account/delete')
     })
     expect(screen.getByTestId('delete-account')).toBeInTheDocument()
+  })
+
+  it('back button in /account/delete navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/account/delete')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-account')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
   })
 
   it('renders DeleteAccount when path is /account/delete', async () => {
@@ -1311,7 +1590,7 @@ describe('App', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/')
     })
-    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
   })
 
   it('renders AuthScreen when unauthenticated user visits /wrapped', async () => {
@@ -1331,7 +1610,7 @@ describe('App', () => {
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 
-  it('Me tab shows a Notifications button that navigates to /settings/notifications', async () => {
+  it('Settings shows a Notifications row that navigates to /settings/notifications', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -1345,6 +1624,7 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
     const notificationsButton = await screen.findByRole('button', { name: en.me.notifications })
     fireEvent.click(notificationsButton)
@@ -1370,7 +1650,7 @@ describe('App', () => {
     })
   })
 
-  it('back button in /settings/notifications navigates to / and shows the Me tab', async () => {
+  it('back button in /settings/notifications navigates to /settings', async () => {
     window.history.replaceState({}, '', '/settings/notifications')
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
@@ -1387,9 +1667,9 @@ describe('App', () => {
     fireEvent.click(backButton)
 
     await waitFor(() => {
-      expect(window.location.pathname).toBe('/')
+      expect(window.location.pathname).toBe('/settings')
     })
-    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: en.settings.title })).toBeInTheDocument()
   })
 
   it('renders AuthScreen when unauthenticated user visits /settings/notifications', async () => {
@@ -1535,7 +1815,7 @@ describe('App', () => {
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 
-  it('shows Waiting to sync button in Me tab that navigates to /outbox', async () => {
+  it('Settings Sync row navigates to /settings/sync with a manager', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
       setupRequired: false,
@@ -1549,39 +1829,14 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
 
-    const outboxButton = await screen.findByRole('button', { name: 'Waiting to sync' })
-    fireEvent.click(outboxButton)
-
-    await waitFor(() => {
-      expect(window.location.pathname).toBe('/outbox')
-    })
-    expect(screen.getByTestId('outbox-screen')).toBeInTheDocument()
-  })
-
-  it('shows Pending scans button in Me tab that navigates to /pending-scans', async () => {
-    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
-      authenticated: true,
-      setupRequired: false,
-      user: { ...authenticatedUser },
-    })
-    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
-
-    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: en.sync.title }))
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+      expect(window.location.pathname).toBe('/settings/sync')
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
-
-    // Exact-name match so the button is not confused with the screen's back label.
-    const pendingButton = await screen.findByRole('button', { name: /^Pending scans$/ })
-    fireEvent.click(pendingButton)
-
-    await waitFor(() => {
-      expect(window.location.pathname).toBe('/pending-scans')
-    })
-    expect(screen.getByTestId('pending-scans-screen')).toBeInTheDocument()
+    expect(screen.getByTestId('sync-screen')).toHaveTextContent('sync-screen:with-manager')
   })
 
   it('renders AuthScreen when unauthenticated user visits /pending-scans', async () => {
@@ -1602,7 +1857,7 @@ describe('App', () => {
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 
-  it('authenticated /pending-scans renders PendingScansScreen with a back button', async () => {
+  it('authenticated /pending-scans renders PendingScansScreen with a back button to /settings/sync', async () => {
     window.history.replaceState({}, '', '/pending-scans')
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
@@ -1615,12 +1870,13 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pending-scans-screen')).toBeInTheDocument()
     })
-    // The screen receives onBack; clicking it navigates home.
+    // The screen receives onBack; clicking it navigates to the sync screen.
     fireEvent.click(screen.getByRole('button', { name: 'back' }))
 
     await waitFor(() => {
-      expect(window.location.pathname).toBe('/')
+      expect(window.location.pathname).toBe('/settings/sync')
     })
+    expect(screen.getByTestId('sync-screen')).toBeInTheDocument()
   })
 
   it('renders AuthScreen when unauthenticated user visits /collection', async () => {
@@ -1676,6 +1932,7 @@ describe('App', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/')
     })
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
   })
 
   it('shows Wish list button in Me tab that navigates to /wishlist', async () => {
@@ -1759,6 +2016,14 @@ describe('App', () => {
     // The click should not throw; notifyMutation is called internally
     // (We cannot easily assert notifyMutation was called without mocking SyncManager,
     //  but the test verifies the button exists and is clickable.)
+
+    // Back navigates to the sync screen.
+    fireEvent.click(screen.getByRole('button', { name: 'back' }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings/sync')
+    })
+    expect(screen.getByTestId('sync-screen')).toBeInTheDocument()
   })
 
   it('renders CreateEditionFlow when path is /create with scan context query params', async () => {
@@ -2266,6 +2531,331 @@ describe('App', () => {
     })
     // Should show AuthScreen, not SearchScreen
     expect(screen.queryByTestId('search-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('Me tab renders MeScreen without the old full-width controls', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
+    expect(screen.getByTestId('signed-in-name')).toHaveTextContent('Alice')
+    expect(screen.getByText(en.me.latestCans)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.seeAll })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.achievements })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.points.leaderboardButton })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.wishlist.button })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.wrapped })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.settings })).toBeInTheDocument()
+    expect(screen.queryByTestId('points-breakdown')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('passkey-list')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'My collection' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Waiting to sync' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Pending scans$/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.me.notifications })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.me.admin })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.me.deviceCheck })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.me.installGuide })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.me.about })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.me.deleteAccount })).not.toBeInTheDocument()
+  })
+
+  it('Me Settings row navigates to /settings', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+    fireEvent.click(await screen.findByRole('button', { name: en.me.settings }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
+    expect(await screen.findByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+  })
+
+  it('renders SettingsScreen with groups and rows for ADMIN at /settings', async () => {
+    window.history.replaceState({}, '', '/settings')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+    expect(screen.getByText(en.settings.sectionAccount)).toBeInTheDocument()
+    expect(screen.getByText(en.settings.sectionApp)).toBeInTheDocument()
+    expect(screen.getByText(en.settings.sectionHelp)).toBeInTheDocument()
+    expect(screen.getByText(en.settings.sectionAdministration)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.passkeys.title })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.notifications })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: new RegExp(en.settings.appearance) }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.sync.title })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.installGuide })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.deviceCheck })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.about })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.admin })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: en.me.deleteAccount })).toBeInTheDocument()
+  })
+
+  it('Settings Appearance row toggles theme and persists it to localStorage', async () => {
+    window.history.replaceState({}, '', '/settings')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    const appearance = await screen.findByRole('button', {
+      name: new RegExp(en.settings.appearance),
+    })
+    fireEvent.click(appearance)
+
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(window.localStorage.getItem('scanister.theme')).toBe('light')
+
+    fireEvent.click(appearance)
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(window.localStorage.getItem('scanister.theme')).toBe('dark')
+  })
+
+  it('Settings Passkeys row navigates to /settings/passkeys', async () => {
+    window.history.replaceState({}, '', '/settings')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.passkeys.title }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings/passkeys')
+    })
+    expect(screen.getByTestId('passkey-list')).toBeInTheDocument()
+  })
+
+  it('renders PointsBreakdown when path is /points', async () => {
+    window.history.replaceState({}, '', '/points')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /points navigates to / and shows the Me tab', async () => {
+    window.history.replaceState({}, '', '/points')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.settings.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /points', async () => {
+    window.history.replaceState({}, '', '/points')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('points-breakdown')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('back button in /settings navigates to / and shows the Me tab', async () => {
+    window.history.replaceState({}, '', '/settings')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.settings.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(await screen.findByTestId('me-profile-card')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /settings', async () => {
+    window.history.replaceState({}, '', '/settings')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('heading', { name: en.settings.title })).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders PasskeyList stub when path is /settings/passkeys', async () => {
+    window.history.replaceState({}, '', '/settings/passkeys')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('passkey-list')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /settings/passkeys navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/settings/passkeys')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('passkey-list')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.settings.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
+    expect(await screen.findByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /settings/passkeys', async () => {
+    window.history.replaceState({}, '', '/settings/passkeys')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('passkey-list')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('renders SyncScreen stub with a manager when path is /settings/sync', async () => {
+    window.history.replaceState({}, '', '/settings/sync')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sync-screen')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('sync-screen')).toHaveTextContent('sync-screen:with-manager')
+  })
+
+  it('back button in /settings/sync navigates to /settings', async () => {
+    window.history.replaceState({}, '', '/settings/sync')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sync-screen')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.settings.back }))
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings')
+    })
+    expect(await screen.findByRole('heading', { name: en.settings.title })).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /settings/sync', async () => {
+    window.history.replaceState({}, '', '/settings/sync')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('sync-screen')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 })

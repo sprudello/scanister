@@ -40,7 +40,7 @@ This checklist is for testing Scanister on a real iPhone. It is used by early st
 
 ### 2. Device check page
 
-Open the device check page: tap **Me → Device check**, or go directly to `/device-check` (also available at `/settings/device-check`). The page includes a **Live scanner test** card with an **Open live scanner test** button that opens `/device-check/scan`. Verify:
+Open the device check page: tap **Settings → Help → Device check**, or go directly to `/device-check` (also available at `/settings/device-check`). The page includes a **Live scanner test** card with an **Open live scanner test** button that opens `/device-check/scan`. Verify:
 
 - [ ] **Standalone:** reports "yes" (app is running in standalone mode, not Safari).
 - [ ] **Camera permission:** granted or prompt shown.

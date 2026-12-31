@@ -38,7 +38,9 @@ import PointsBreakdown from './points/PointsBreakdown'
 import Leaderboard from './points/Leaderboard'
 import AchievementsScreen from './achievement/AchievementsScreen'
 import WrappedScreen from './wrapped/WrappedScreen'
-import WrappedBanner from './wrapped/WrappedBanner'
+import MeScreen from './me/MeScreen'
+import SettingsScreen from './settings/SettingsScreen'
+import SyncScreen from './settings/SyncScreen'
 import PushSettings from './push/PushSettings'
 import DeleteAccount from './account/DeleteAccount'
 import FeedScreen from './feed/FeedScreen'
@@ -461,26 +463,30 @@ export default function App() {
     )
   }
 
-  // Device check route: capability diagnostics, reachable from the Me tab.
+  // Device check route: capability diagnostics, reachable from Settings > Help
+  // (and as a pre-auth fallback).
   if (path === '/device-check' || path.startsWith('/settings/device-check')) {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
         <PendingBanner active={Boolean(user)} />
-        <DeviceCheck />
+        <DeviceCheck onBack={() => navigate(user ? '/settings' : '/')} />
       </div>
     )
   }
 
-  // Install guide route: re-accessible from the Me tab.
+  // Install guide route: re-accessible from Settings > App (and pre-auth/onboarding).
   if (path === '/install-guide') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
         <PendingBanner active={Boolean(user)} />
-        <InstallGuide onDismiss={() => navigate('/')} />
+        <InstallGuide
+          onDismiss={() => navigate(user ? '/settings' : '/')}
+          dismissLabel={user ? en.installGuide.back : undefined}
+        />
       </div>
     )
   }
@@ -530,7 +536,8 @@ export default function App() {
     )
   }
 
-  // Admin routes: only accessible to authenticated ADMIN users.
+  // Admin routes: reachable from Settings > Administration; only accessible
+  // to authenticated ADMIN users.
   if (path === '/admin' || path === '/admin/users' || path === '/admin/recycle') {
     if (user.role !== 'ADMIN') {
       return (
@@ -561,19 +568,19 @@ export default function App() {
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
         <PendingBanner active={Boolean(user)} />
-        <AdminUsers />
+        <AdminUsers onBack={() => navigate('/settings')} />
       </div>
     )
   }
 
-  // About & attribution route: reachable from the Me tab and the scan screen.
+  // About & attribution route: reachable from Settings > Help and the scan screen.
   if (path === '/about') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
         <OfflineBanner forcedOffline={offline} />
         <PendingBanner active={Boolean(user)} />
-        <About onBack={() => navigate('/')} />
+        <About onBack={() => navigate('/settings')} />
       </div>
     )
   }
@@ -654,7 +661,8 @@ export default function App() {
     )
   }
 
-  // Outbox route: mutations waiting to sync, reachable from the Me tab.
+  // Outbox route: mutations waiting to sync, reachable from Settings > App > Sync
+  // (and the global PendingBanner).
   // Authenticated member route: unauthenticated visitors get the auth screen.
   if (path === '/outbox') {
     return (
@@ -664,7 +672,7 @@ export default function App() {
         <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <OutboxScreen
-            onBack={() => navigate('/')}
+            onBack={() => navigate('/settings/sync')}
             onSynced={() => syncManager.notifyMutation()}
           />
         </main>
@@ -673,7 +681,8 @@ export default function App() {
   }
 
   // Pending scans route: offline-saved scans awaiting resolution, reachable
-  // from the Me tab. Authenticated member route like /outbox.
+  // from Settings > App > Sync (and the global PendingBanner).
+  // Authenticated member route like /outbox.
   if (path === '/pending-scans') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
@@ -681,13 +690,17 @@ export default function App() {
         <OfflineBanner forcedOffline={offline} />
         <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
-          <PendingScansScreen onBack={() => navigate('/')} syncNow={() => syncManager.syncNow()} />
+          <PendingScansScreen
+            onBack={() => navigate('/settings/sync')}
+            syncNow={() => syncManager.syncNow()}
+          />
         </main>
       </div>
     )
   }
 
-  // My collection route: /collection (E1-S9).
+  // My collection route: /collection (E1-S9), via the Me "See all" link and
+  // edition/leaderboard links.
   if (path === '/collection') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
@@ -696,7 +709,14 @@ export default function App() {
         <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
-            <Button variant="ghost" onClick={() => navigate('/')} aria-label={en.collection.back}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('me')
+                navigate('/')
+              }}
+              aria-label={en.collection.back}
+            >
               ← {en.collection.back}
             </Button>
           </header>
@@ -706,7 +726,7 @@ export default function App() {
     )
   }
 
-  // Wish list route: /wishlist (E5-S3), reachable from the Me tab.
+  // Wish list route: /wishlist (E5-S3), reachable from the Me Wish list tile.
   // Authenticated member route like /collection.
   if (path === '/wishlist') {
     return (
@@ -716,7 +736,14 @@ export default function App() {
         <PendingBanner active={Boolean(user)} />
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <header>
-            <Button variant="ghost" onClick={() => navigate('/')} aria-label={en.wishlist.back}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('me')
+                navigate('/')
+              }}
+              aria-label={en.wishlist.back}
+            >
               ← {en.wishlist.back}
             </Button>
           </header>
@@ -726,7 +753,7 @@ export default function App() {
     )
   }
 
-  // Leaderboard route: /leaderboard (E4-S3), reachable from the Me tab.
+  // Leaderboard route: /leaderboard (E4-S3), reachable from the Me tiles.
   // Authenticated member route like /collection.
   if (path === '/leaderboard') {
     return (
@@ -753,7 +780,7 @@ export default function App() {
     )
   }
 
-  // Achievements route: /achievements (E6-S2), reachable from the Me tab.
+  // Achievements route: /achievements (E6-S2), reachable from the Me tiles.
   // Authenticated member route like /leaderboard.
   if (path === '/achievements') {
     return (
@@ -780,7 +807,7 @@ export default function App() {
     )
   }
 
-  // Wrapped route: /wrapped (E8-S2), reachable from the Me tab.
+  // Wrapped route: /wrapped (E8-S2), reachable from the Me tiles.
   // Authenticated member route like /achievements.
   if (path === '/wrapped') {
     return (
@@ -807,7 +834,7 @@ export default function App() {
     )
   }
 
-  // Delete account route: /account/delete (E9-S1), reachable from the Me tab.
+  // Delete account route: /account/delete (E9-S1), reachable from Settings.
   if (path === '/account/delete') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
@@ -817,10 +844,7 @@ export default function App() {
         <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
           <DeleteAccount
             displayName={user.displayName}
-            onBack={() => {
-              setTab('me')
-              navigate('/')
-            }}
+            onBack={() => navigate('/settings')}
             onDeleted={handleAccountDeleted}
           />
         </main>
@@ -828,9 +852,9 @@ export default function App() {
     )
   }
 
-  // Push settings route: /settings/notifications (E7-S5), reachable from the Me tab.
+  // Points route: /points, reachable from the Me tab.
   // Authenticated member route like /achievements.
-  if (path === '/settings/notifications') {
+  if (path === '/points') {
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
@@ -844,6 +868,117 @@ export default function App() {
                 setTab('me')
                 navigate('/')
               }}
+              aria-label={en.settings.back}
+            >
+              ← {en.settings.back}
+            </Button>
+          </header>
+          <PointsBreakdown />
+        </main>
+      </div>
+    )
+  }
+
+  // Settings route: /settings, reachable from the Me tab.
+  // Authenticated member route like /achievements.
+  if (path === '/settings') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('me')
+                navigate('/')
+              }}
+              aria-label={en.settings.back}
+            >
+              ← {en.settings.back}
+            </Button>
+          </header>
+          <SettingsScreen
+            isAdmin={user.role === 'ADMIN'}
+            theme={theme}
+            onToggleTheme={handleThemeToggle}
+            installPromptAvailable={installPromptAvailable}
+            onPromptInstall={() => {
+              void promptInstall()
+            }}
+            onLogout={() => {
+              void handleLogout()
+            }}
+          />
+        </main>
+      </div>
+    )
+  }
+
+  // Passkeys route: /settings/passkeys, reachable from Settings.
+  // Authenticated member route like /achievements.
+  if (path === '/settings/passkeys') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/settings')}
+              aria-label={en.settings.back}
+            >
+              ← {en.settings.back}
+            </Button>
+          </header>
+          <PasskeyList />
+        </main>
+      </div>
+    )
+  }
+
+  // Sync route: /settings/sync, reachable from Settings.
+  // Authenticated member route like /achievements.
+  if (path === '/settings/sync') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/settings')}
+              aria-label={en.settings.back}
+            >
+              ← {en.settings.back}
+            </Button>
+          </header>
+          <SyncScreen manager={syncManager} />
+        </main>
+      </div>
+    )
+  }
+
+  // Push settings route: /settings/notifications (E7-S5), reachable from
+  // Settings > Account > Notifications.
+  // Authenticated member route like /achievements.
+  if (path === '/settings/notifications') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => navigate('/settings')}
               aria-label={en.pushSettings.back}
             >
               ← {en.pushSettings.back}
@@ -992,70 +1127,7 @@ export default function App() {
       </div>
     ),
     feed: <FeedScreen />,
-    me: (
-      <div className="flex flex-col gap-4">
-        <p>
-          {en.shell.signedInAs} <span data-testid="signed-in-name">{user.displayName}</span>
-        </p>
-        <WrappedBanner onOpen={() => navigate('/wrapped')} />
-        <PointsBreakdown />
-        <Button variant="secondary" onClick={() => navigate('/collection')}>
-          {en.collection.title}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/wishlist')}>
-          {en.wishlist.button}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/leaderboard')}>
-          {en.points.leaderboardButton}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/achievements')}>
-          {en.me.achievements}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/wrapped')}>
-          {en.me.wrapped}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/settings/notifications')}>
-          {en.me.notifications}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/outbox')}>
-          {en.me.outbox}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/pending-scans')}>
-          {en.me.pendingScans}
-        </Button>
-        <PasskeyList />
-        {user.role === 'ADMIN' && (
-          <Button variant="secondary" onClick={() => navigate('/admin')}>
-            {en.me.admin}
-          </Button>
-        )}
-        <Button variant="secondary" onClick={() => navigate('/device-check')}>
-          {en.me.deviceCheck}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/install-guide')}>
-          {en.me.installGuide}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/about')}>
-          {en.me.about}
-        </Button>
-        {installPromptAvailable && (
-          <Button
-            variant="secondary"
-            onClick={() => {
-              void promptInstall()
-            }}
-          >
-            {en.me.installApp}
-          </Button>
-        )}
-        <Button variant="secondary" onClick={handleLogout}>
-          {en.logout}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate('/account/delete')}>
-          {en.me.deleteAccount}
-        </Button>
-      </div>
-    ),
+    me: <MeScreen displayName={user.displayName} />,
   }
 
   return (

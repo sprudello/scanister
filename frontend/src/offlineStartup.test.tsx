@@ -4,6 +4,27 @@ import * as webauthn from './auth/webauthn'
 import { loadCachedUser, saveCachedUser } from './auth/authCache'
 
 vi.mock('./auth/webauthn')
+vi.mock('./api/points', () => ({
+  getMyPoints: vi.fn(async () => ({
+    score: 0,
+    rank: null,
+    discoveries: 0,
+    activeMembers: 1,
+    raritySum: 0,
+    bonusSum: 0,
+    breakdown: [],
+    rarityExplanation: '',
+  })),
+}))
+vi.mock('./api/collection', () => ({
+  getMyCollection: vi.fn(async () => []),
+}))
+vi.mock('./lib/useOnlineStatus', () => ({
+  default: vi.fn(() => true),
+}))
+vi.mock('./offline/localCatalog', () => ({
+  readLocalCollection: vi.fn(async () => []),
+}))
 vi.mock('./offline/CatalogueStore', () => ({
   getCatalogueStore: vi.fn(async () => ({
     memoryOnly: false,
@@ -292,6 +313,8 @@ describe('Offline startup with cached user', () => {
     expect(loadCachedUser()).not.toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
 
     const logoutButton = await screen.findByRole('button', { name: 'Log out' })
     fireEvent.click(logoutButton)

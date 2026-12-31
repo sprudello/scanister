@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import PasskeyList from './PasskeyList'
 import * as webauthn from '../../auth/webauthn'
+import { en } from '../../i18n/en'
 
 vi.mock('../../auth/webauthn')
 
@@ -13,6 +14,16 @@ describe('PasskeyList', () => {
     vi.mocked(webauthn.listPasskeys).mockReturnValue(new Promise(() => {}))
     render(<PasskeyList />)
     expect(screen.getByText('Loading passkeys…')).toBeInTheDocument()
+  })
+
+  it('renders the passkeys title as a level 1 heading', async () => {
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<PasskeyList />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: en.passkeys.title })).toBeInTheDocument()
+    })
   })
 
   it('renders empty state when no passkeys exist', async () => {

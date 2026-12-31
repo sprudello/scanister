@@ -8,9 +8,10 @@ type Props = {
   inviteUrl?: string
   inviteCode?: string
   onDismiss?: () => void
+  dismissLabel?: string
 }
 
-export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props) {
+export default function InstallGuide({ inviteUrl, inviteCode, onDismiss, dismissLabel }: Props) {
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
 
@@ -105,7 +106,7 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
 
       {onDismiss && (
         <Button variant="secondary" onClick={onDismiss}>
-          {en.installGuide.skip}
+          {dismissLabel ?? en.installGuide.skip}
         </Button>
       )}
     </main>

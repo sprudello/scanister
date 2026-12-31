@@ -134,12 +134,12 @@ Brand list → flavour list → edition list navigation on the catalogue tab (`/
 
 ### My collection (E1-S9)
 
-Two-column grid of the user's owned editions on `/collection` (opened from the Me tab).
+Two-column grid of the user's owned editions on `/collection` (opened via "See all" in the Me tab's Latest cans row, `frontend/src/me/MeScreen.tsx`).
 
 - **Grid:** mobile-first 2-column card grid; each card is a tappable button ≥44px tall with an accessible label ("Open {edition name}").
 - **Thumbnails:** square preview image filling the card top; grey placeholder card with can outline when there is no photo or the image fails to load.
 - **Text hierarchy:** brand · flavour muted and small, edition name bold, found date and place secondary/muted; discoverer badge in gold accent.
-- **Back navigation:** back button top-left ("← Back") returning home.
+- **Back navigation:** back button top-left ("← Back") returning to the Me tab (sets the tab to `me`, navigates to `/`, `frontend/src/App.tsx`).
 - **Load more:** "Load more" button at the bottom of the grid when more than 20 items exist.
 - **Empty state:** centered message with a primary Scan action navigating to `/scan`.
 - **Deleted editions:** the backend omits deleted/merged editions from `GET /api/collections/me`, so they are hidden; any item with `deleted: true` is still rendered defensively as a non-tappable "Edition removed" card (grey placeholder, no tap target).
@@ -266,7 +266,7 @@ On desktop (viewport > 600px), the app is centred in a phone-width column (max ~
 
 ### Achievement badge (E6-S2)
 
-Implemented as `AchievementBadge` (`frontend/src/achievement/AchievementBadge.tsx`) on the `/achievements` route (`AchievementsScreen`, reachable from the Me tab after the Leaderboard button; back returns to the Me tab).
+Implemented as `AchievementBadge` (`frontend/src/achievement/AchievementBadge.tsx`) on the `/achievements` route (`AchievementsScreen`, reachable from the Achievements tile on the Me tab; back returns to the Me tab).
 
 ```
 ┌──────────────────────────────┐
@@ -545,7 +545,30 @@ Owned by 1 of 3 friends   ← muted explanation line below the pill
 
 Background: transparent or subtle card background, border-radius 9999px (pill), padding 6px 12px. Gold star and gold text for the rarity value when `ownerCount > 0` and `rarity > 0`; muted grey "No owners yet" variant when `ownerCount = 0` or `rarity = 0`. Optional discoverer bonus line "+{points} discoverer bonus" in gold while the bonus is active, or muted "+{points} discoverer bonus (inactive)" for a historical inactive bonus. Tap target ≥44px.
 
-### Points breakdown card on Me (E4-S3)
+### Me dashboard (E12-S2)
+
+```
+┌─────────────────────────────┐
+│ Display name                │  ← profile card (button, opens /points)
+│ ★ 150 points · Rank #2 …    │  ← score / rank / discoveries, or loading/unavailable text
+└─────────────────────────────┘
+Latest cans            See all   ← heading + See all (opens /collection)
+┌────┐ ┌────┐ ┌────┐            ← horizontal row, up to 6 square previews
+│img │ │img │ │    │               (titlePhotoId ?? photoId, can-outline placeholder)
+└────┘ └────┘ └────┘
+┌────────────┐ ┌────────────┐
+│ Achievements›│ │ Leaderboard›│  ← 2×2 tiles, min-h-20 (≥44px)
+├────────────┤ ├────────────┤
+│ Wish list › │ │ Wrapped ›   │
+└────────────┘ └────────────┘
+┌─────────────────────────────┐
+│ Settings                    ›│  ← single Settings row (opens /settings)
+└─────────────────────────────┘
+```
+
+Rendered by `MeScreen` (`frontend/src/me/MeScreen.tsx`) as the `me` tab in `frontend/src/App.tsx`. The profile card is a button navigating to `/points`; its points line comes from a separate `getMyPoints()` fetch and shows loading or unavailable text instead of a score on failure. Latest cans shows up to 6 newest non-deleted items in a horizontally scrolling row of 64px square previews (can-outline placeholder when there is no photo or the image fails), each opening `/editions/{editionId}`; loading, empty and error states render in place of the row. The four tiles navigate to `/achievements`, `/leaderboard`, `/wishlist` and `/wrapped`. The Me tab has no edition list, rarity explanation, passkey form or stack of full-width buttons. All strings live in the `me`, `points`, `wishlist` and `collection` i18n blocks (the Settings row uses `en.me.settings`; latest-cans previews use `en.collection.openEdition`).
+
+### Points page (E4-S3, moved to `/points` in E12-S2)
 
 ```
 ┌─────────────────────────────┐
@@ -555,7 +578,7 @@ Background: transparent or subtle card background, border-radius 9999px (pill), 
 │ Rarity points      140      │  ← summary labels: raritySum, bonusSum, discoveries
 │ Discoverer bonuses    10    │
 │ Discoveries             2   │
-│ How rarity works            │  ← heading + localized `en.points.rarityExplanation` text (muted)
+│ How rarity works            │  ← heading + plain-words `en.points.rarityExplanation` text (muted)
 │ Editions                    │  ← heading; list of full-row buttons (min-h-11); tap navigates to edition page
 │ ┌─────────────────────────┐ │
 │ │ Red Bull Summer         │ │  ← edition name (bold)
@@ -567,7 +590,7 @@ Background: transparent or subtle card background, border-radius 9999px (pill), 
 └─────────────────────────────┘
 ```
 
-Rendered directly under the signed-in name on the Me tab; self-fetches `getMyPoints()` with keyed loading ("Loading your points…"), error+retry (server ApiError message or generic "Could not load your points.") and empty ("No points yet. Add a can to your collection to start earning points.") states. Tapping an edition row navigates to `/editions/{editionId}`. Standard card tokens (`--color-card`, radius 8px); gold used for the score, bonus text and star only; rows ≥44px (min-h-11).
+Rendered at `/points` (`frontend/src/points/PointsBreakdown.tsx`); the Me profile card opens it and the route's back button returns to the Me tab (sets the tab to `me`, navigates to `/`, `frontend/src/App.tsx`). It self-fetches `getMyPoints()` with keyed loading ("Loading your points…"), error+retry (server ApiError message or generic "Could not load your points.") and empty ("No points yet. Add a can to your collection to start earning points.") states. The "How rarity works" text is the plain-words `en.points.rarityExplanation` string; the `/api/points/me` `rarityExplanation` field (formula string) is not rendered. Tapping an edition row navigates to `/editions/{editionId}`. Standard card tokens (`--color-card`, radius 8px); gold used for the score, bonus text and star only; rows ≥44px (min-h-11).
 
 ### Leaderboard screen (E4-S3)
 
@@ -581,7 +604,7 @@ Leaderboard                   ← heading
 └─────────────────────────────┘
 ```
 
-Route `/leaderboard` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Me tab "Leaderboard" secondary button. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`) so deep-linked visits land on Me, not Catalogue. Tapping a breakdown edition row still navigates to the edition page (the existing edition-page Back returns to the catalogue). Self-fetches `getRanking()` with loading ("Loading leaderboard…"), error+retry ("Could not load the leaderboard." or ApiError message) and empty ("No active members yet.") states. Rows follow the API order (sequential ranks, ties in tie-break order); since E5-S4 each row is a button whose accessible name starts with a screen-reader-only "View {name}'s collection" prefix followed by the visible row content (no overriding `aria-label`) navigating to `/members/{userId}` (see [Member collection (E5-S4)](#member-collection-e5-s4)). The current user's row is highlighted with a gold accent border and `data-current-user="true"` (others false). Gold accents used sparingly; rows ≥44px.
+Route `/leaderboard` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Leaderboard tile on the Me tab. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`) so deep-linked visits land on Me, not Catalogue. Tapping a breakdown edition row still navigates to the edition page (the existing edition-page Back returns to the catalogue). Self-fetches `getRanking()` with loading ("Loading leaderboard…"), error+retry ("Could not load the leaderboard." or ApiError message) and empty ("No active members yet.") states. Rows follow the API order (sequential ranks, ties in tie-break order); since E5-S4 each row is a button whose accessible name starts with a screen-reader-only "View {name}'s collection" prefix followed by the visible row content (no overriding `aria-label`) navigating to `/members/{userId}` (see [Member collection (E5-S4)](#member-collection-e5-s4)). The current user's row is highlighted with a gold accent border and `data-current-user="true"` (others false). Gold accents used sparingly; rows ≥44px.
 
 All points strings live in the top-level `points` i18n block (`frontend/src/i18n/en.ts`).
 
@@ -603,18 +626,63 @@ Route `/feed` (authenticated member route, served on refresh/deep links by the S
 
 ### Notification settings (E7-S5)
 
-Route `/settings/notifications` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the Me tab "Notifications" button after Achievements. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`).
+Route `/settings/notifications` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from Settings > Account > Notifications. The back button navigates to `/settings`.
 
 - **Toggle rows:** the master "All notifications" switch and the four category switches (Discoveries, New finds, Achievements, Ranking) are full-width `role="switch"` rows inside a `Card`, each `min-h-11` (≥44px) with `aria-checked` and an accessible label; the switch pill uses the accent token when on and a muted token when off. No separate toggle component exists — the row is a button, so the whole row is the tap target.
 - **State precedence:** server-disabled, then iOS-not-standalone install instructions, then unsupported-browser message, then controls — in that order, with no permission prompt before the controls are shown.
 - **One-hand:** device actions (Enable/Resubscribe, Unsubscribe, Send test notification) sit below the switches in thumb reach; all buttons are ≥44px. The current subscription status is shown as a `role="status"` line above the switches. All strings live in the `pushSettings` i18n block (`frontend/src/i18n/en.ts`).
 
+### Settings page (E12-S2)
+
+```
+← Back                        ← back button, returns to Me tab (sets tab me, navigates /)
+Settings
+ACCOUNT
+┌─────────────────────────────┐
+│ Passkeys                    ›│
+│ Notifications               ›│
+└─────────────────────────────┘
+APP
+┌─────────────────────────────┐
+│ Appearance            Dark  │  ← value shows Dark/Light; tap toggles theme
+│ Sync                        ›│
+│ Install guide               ›│
+│ Install app                 │  ← only when an install prompt is available
+└─────────────────────────────┘
+HELP
+┌─────────────────────────────┐
+│ Device check                ›│
+│ About & attribution         ›│
+└─────────────────────────────┘
+ADMINISTRATION                ← group rendered for admins only
+┌─────────────────────────────┐
+│ Admin                       ›│
+└─────────────────────────────┘
+┌─────────────────────────────┐
+│ Log out                     │
+└─────────────────────────────┘
+─────────────────────────────  ← separated by a top border and spacing
+┌─────────────────────────────┐
+│ Delete account              ›│  ← danger text (text-danger)
+└─────────────────────────────┘
+```
+
+Route `/settings` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the single Settings row on the Me tab. Rendered by `SettingsScreen` (`frontend/src/settings/SettingsScreen.tsx`) with `isAdmin`, `theme`, `onToggleTheme`, `installPromptAvailable`, `onPromptInstall` and `onLogout` from `frontend/src/App.tsx`. Group headings are small, uppercase and muted (`en.settings.sectionAccount`/`sectionApp`/`sectionHelp`/`sectionAdministration`); rows are `SettingsRow` components (`frontend/src/components/ui/SettingsRow.tsx`) in card groups divided by hairlines, each `min-h-11` (≥44px), with an optional muted value and chevron. Appearance shows the current theme as its value (`en.theme.dark`/`en.theme.light`). The Administration group is rendered only when `isAdmin` is true. Delete account is separated from Log out by a top border and padding and uses the `danger` prop, which renders its label with `text-danger` (the `--color-danger` token). All strings live in the `settings` and `me` i18n blocks.
+
+### Sync subpage (E12-S2)
+
+Route `/settings/sync` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from Settings > App > Sync; the back button navigates to `/settings`. Rendered by `SyncScreen` (`frontend/src/settings/SyncScreen.tsx`) with the sync manager from `frontend/src/App.tsx`. A status card shows the phase text, the last sync as date and time via `formatDateTime` (`DD.MM.YYYY HH:MM`, `frontend/src/lib/formatDate.ts`), a memory-only warning in warning text when applicable, and a Sync now button (labelled Retry in the error phase, disabled while syncing). Below the card, "Waiting to sync" (`/outbox`) and "Pending scans" (`/pending-scans`) rows are always rendered, so both stay reachable even when nothing is waiting. The global `SyncStatus` card still renders in the home shell.
+
+### Passkeys subpage (E12-S2)
+
+Route `/settings/passkeys` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from Settings > Account > Passkeys; the back button navigates to `/settings`. Rendered by `PasskeyList` (`frontend/src/components/settings/PasskeyList.tsx`): a list of passkey cards (label, created/last-used dates via `formatDate`, rename and delete with inline confirmation) and an Add passkey form below. Passkey management is not rendered on the Me tab.
+
 ### Wrapped cards (E8-S2)
 
-Route `/wrapped` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the Me tab "Wrapped" button after Achievements. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`). A January banner on the Me tab (previous year's Wrapped available and not yet seen) also links here.
+Route `/wrapped` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the Wrapped tile on the Me tab. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`). There is no January banner on the Me tab; the tile opens Wrapped directly.
 
 - **Deck:** seven cards in fixed order — cans owned, discoveries, rarest can, favourite brand, best place, achievements earned, rank in group — in a single horizontal, transform-based carousel (`translateX(-index * 100%)`) with snap-style one-card-at-a-time movement. Navigation: touch/pointer swipe past a 50px threshold, previous/next buttons, ArrowLeft/ArrowRight when the deck is focused, and progress dots. The transition is disabled under `prefers-reduced-motion` (`motion-reduce:transition-none`).
-- **Cards:** shared `Card` style (navy `#1F2A47` in dark theme) with a gold (`#F5A623`) heading and big count/rank numerals; gold is used for headings, counts, the active progress dot, and primary buttons (the selected year button and the January banner button). The rank card shows a large "#rank" with "Rank {rank} of {activeMembers}" below it. The rarest-can card shows the title photo preview (same-origin, session cookie) or a muted "No photo" placeholder box; null fields render a muted message instead of an empty card. Achievement tiers use the existing bronze/silver/gold tier colors.
+- **Cards:** shared `Card` style (navy `#1F2A47` in dark theme) with a gold (`#F5A623`) heading and big count/rank numerals; gold is used for headings, counts, the active progress dot, and primary buttons (the selected year button). The rank card shows a large "#rank" with "Rank {rank} of {activeMembers}" below it. The rarest-can card shows the title photo preview (same-origin, session cookie) or a muted "No photo" placeholder box; null fields render a muted message instead of an empty card. Achievement tiers use the existing bronze/silver/gold tier colors.
 - **One-hand and accessibility:** previous/next buttons and progress dots are ≥44px tap targets; the deck is keyboard-focusable with a polite live region announcing "Card X of 7: <title>". The year selector uses ≥44px buttons with `aria-pressed` for the selected year. All strings live in the `wrapped` i18n block (`frontend/src/i18n/en.ts`).
 
 ### Progress bar text "34 of 52"

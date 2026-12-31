@@ -119,7 +119,7 @@ Scanister is an installable PWA for iOS home screen (Safari 16.4+). On HTTPS dep
 
 **Warning:** Safari and the home-screen app have separate storage, so install first before scanning or accepting invites. Push notifications work only in the installed app. See [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
 
-The in-app install guide is accessible from **Me → Install guide** after sign-in. It shows written step-by-step instructions (no install screenshots); see [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
+The in-app install guide is accessible from **Settings → App → Install guide** after sign-in. It shows written step-by-step instructions (no install screenshots); see [`docs/device-testing.md`](device-testing.md) for detailed testing instructions.
 
 ### Service worker offline assets
 
@@ -196,7 +196,7 @@ Only admins may soft-delete editions, and only editions — brands and flavours 
 
 ### Wipe all data (except user data)
 
-Admins can wipe all catalogue, content and activity data from **Me → Admin → Danger zone** ("Wipe all data…", E9-S3). The UI requires opening the confirmation panel, typing `WIPE ALL DATA` exactly, and confirming; the server independently enforces the admin role and the exact phrase (`POST /api/admin/wipe`). The wipe is irreversible — there is no undo.
+Admins can wipe all catalogue, content and activity data from **Settings → Administration → Admin → Danger zone** ("Wipe all data…", E9-S3). The UI requires opening the confirmation panel, typing `WIPE ALL DATA` exactly, and confirming; the server independently enforces the admin role and the exact phrase (`POST /api/admin/wipe`). The wipe is irreversible — there is no undo.
 
 **Wiped:** `feed_events`, `wrapped_snapshots`, `user_achievements`, `wishlist_items`, `catalog_admin_audit`, `edition_merges`, `content_revisions`, `edition_standard_migration_report`, `eans`, `finds`, `photos`, `editions`, `flavours`, `brands`, `client_mutations` and all old `sync_changes` rows. Photo full and preview files are deleted after the transaction commits (best-effort via `PhotoService.discardUploadedFiles` quiet deletion; a file-deletion failure does not fail the wipe).
 
@@ -212,7 +212,7 @@ See [Backup](#backup) and [Restore](#restore) sections below.
 
 ### Account deletion consequences
 
-Members can delete their own account from **Me → Delete account** (`DELETE /api/account`, E9-S1), typing their display name to confirm. The last active admin cannot self-delete (409 `LAST_ADMIN`). Admin delete uses the same shared service.
+Members can delete their own account from **Settings → Delete account** (`DELETE /api/account`, E9-S1), typing their display name to confirm. The last active admin cannot self-delete (409 `LAST_ADMIN`). Admin delete uses the same shared service.
 
 When a member deletes their own account:
 

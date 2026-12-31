@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import * as deviceDetect from '../lib/deviceDetect'
+import { en } from '../i18n/en'
 import InstallGuide from './InstallGuide'
 
 describe('InstallGuide', () => {
@@ -182,5 +183,26 @@ describe('InstallGuide', () => {
   it('does not render skip button when onDismiss is not provided', () => {
     render(<InstallGuide />)
     expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument()
+  })
+
+  it('shows the default skip label when onDismiss is provided without dismissLabel', () => {
+    const mockOnDismiss = vi.fn()
+    render(<InstallGuide onDismiss={mockOnDismiss} />)
+    const button = screen.getByRole('button', { name: en.installGuide.skip })
+    expect(button).toBeInTheDocument()
+
+    fireEvent.click(button)
+    expect(mockOnDismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows dismissLabel and calls onDismiss when dismissLabel is provided', () => {
+    const mockOnDismiss = vi.fn()
+    render(<InstallGuide onDismiss={mockOnDismiss} dismissLabel="Back" />)
+    const button = screen.getByRole('button', { name: 'Back' })
+    expect(button).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en.installGuide.skip })).not.toBeInTheDocument()
+
+    fireEvent.click(button)
+    expect(mockOnDismiss).toHaveBeenCalledTimes(1)
   })
 })

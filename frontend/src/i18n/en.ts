@@ -369,9 +369,28 @@ export const en = {
     outbox: 'Waiting to sync',
     pendingScans: 'Pending scans',
     deleteAccount: 'Delete account',
+    settings: 'Settings',
+    latestCans: 'Latest cans',
+    seeAll: 'See all',
+    noCans: 'No cans yet.',
+    discoveriesCount: '{count} discoveries',
+    discoveriesCountOne: '1 discovery',
+    pointsLoading: 'Loading points…',
+    pointsUnavailable: 'Points unavailable right now.',
+    latestCansLoading: 'Loading latest cans…',
+    latestCansLoadFailed: 'Could not load your latest cans.',
+  },
+  settings: {
+    title: 'Settings',
+    back: 'Back',
+    sectionAccount: 'Account',
+    sectionApp: 'App',
+    sectionHelp: 'Help',
+    sectionAdministration: 'Administration',
+    appearance: 'Appearance',
   },
   deleteAccount: {
-    back: 'Back to Me',
+    back: 'Back to Settings',
     title: 'Delete account',
     warning:
       'This permanently deletes your account. Your finds, photos, wishlist, achievements and notification settings will be removed. Editions you discovered stay in the catalogue, credited to “Former member”, with your first photo kept as the title photo. This cannot be undone.',
@@ -827,7 +846,7 @@ export const en = {
     leaderboardStats: '{owned} owned · {discoveries} discoveries',
     leaderboardYou: 'You',
     rarityExplanation:
-      "Rarity is 5 when you are the only active member and own the edition, and 0 when nobody owns it; otherwise it is 1 + floor(4 * (M - k) / (M - 1)), where M is the number of active members (not disabled or deleted) and k is the number of distinct active owners of the edition's canonical cluster, clamped to 1-5.",
+      'Rarer cans earn more points. An edition nobody else owns gives 5 rarity points; the more friends own it, the fewer points it gives, down to 1. Being the first to discover an edition gives you a 10-point bonus.',
   },
   achievements: {
     back: 'Back',
@@ -920,6 +939,7 @@ export const en = {
     pullRefreshHint: 'Pull down to refresh',
   },
   sync: {
+    title: 'Sync',
     idle: 'Catalogue not synced yet',
     syncing: 'Syncing catalogue…',
     synced: 'Catalogue up to date',
