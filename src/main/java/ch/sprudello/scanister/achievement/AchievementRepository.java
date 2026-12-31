@@ -105,8 +105,9 @@ public class AchievementRepository {
 
   public boolean insertEarnedIfAbsent(String userId, String code, Instant earnedAt) {
     return jdbcTemplate.update(
-            "INSERT OR IGNORE INTO user_achievements"
-                + " (user_id, achievement_code, earned_at, trigger_event_id) VALUES (?, ?, ?, NULL)",
+            "INSERT INTO user_achievements"
+                + " (user_id, achievement_code, earned_at, trigger_event_id) VALUES (?, ?, ?, NULL)"
+                + " ON CONFLICT(user_id, achievement_code) DO NOTHING",
             userId,
             code,
             Timestamps.format(earnedAt))

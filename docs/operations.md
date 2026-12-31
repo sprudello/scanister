@@ -178,7 +178,7 @@ Admins can disable, enable, or delete members through **Settings → Admin → M
 
 - **Disable:** user cannot log in; existing sessions are invalidated; their data (discoveries, collection, achievements) is retained.
 - **Enable:** re-enables a disabled account.
-- **Delete:** permanently removes the account, sessions, passkeys, push subscriptions, wishlist, and extra photos. Discoveries are kept as "Former member" with title photo/attribution preserved; rarity/points are recomputed; feed shows Former member; deletion of achievements rows is pending E6-S3 (currently preserved by the admin soft delete, which does not fire the `ON DELETE CASCADE` foreign key).
+- **Delete:** soft-deletes the user row (`disabled_at` and `deleted_at` set; `display_name` is not yet anonymised) and deletes sessions, passkeys, wishlist rows and `user_achievements` rows explicitly in `AdminController.deleteUser` via `AchievementRepository.deleteByUserId` (the user row is soft-deleted, so the `ON DELETE CASCADE` foreign key does not fire); other users' achievement rows stay. It does not delete push subscriptions, finds or extra photos; push subscription deletion, find removal/retention, extra-photo deletion and display-name anonymisation arrive with E9-S1. Feed presentation arrives with E7-S1 (`feed_events` does not exist yet; existing `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users).
 
 **Last-admin guard:** the last active admin cannot be disabled or deleted. Promote another member to admin first if needed.
 
@@ -196,14 +196,16 @@ See [Backup](#backup) and [Restore](#restore) sections below.
 
 ### Account deletion consequences
 
-When a member deletes their own account:
+**Member self-delete is policy for E9-S1 and is not implemented yet.** The bullets below describe the intended E9-S1 self-delete behaviour. Current admin delete (`AdminController.deleteUser`) soft-deletes the user row (`disabled_at` and `deleted_at` set; `display_name` is not yet anonymised) and deletes sessions, passkeys, wishlist rows and `user_achievements` rows explicitly; it does not delete push subscriptions, finds or extra photos. Push subscription deletion, find removal/retention, extra-photo deletion and display-name anonymisation arrive with E9-S1.
+
+When a member deletes their own account (E9-S1):
 
 - Discoveries are kept as "Former member" with title photo/attribution preserved.
 - Collection (finds without discovery bonus) is removed.
 - Rarity/points are recomputed for all members.
 - Sessions, passkeys, push subscriptions, wishlist, and extra photos are deleted.
-- Feed shows Former member for their discoveries.
-- Deletion of achievements rows is pending E6-S3 (currently preserved by the admin soft delete), but feed keeps a snapshot.
+- The feed will show Former member for their discoveries (E7-S1 feed is not implemented yet; existing `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users).
+- Admin deletion explicitly deletes the deleted user's `user_achievements` rows via `AchievementRepository.deleteByUserId`; other users' rows stay. `feed_events` does not exist yet; E7-S1 will keep a snapshot of the achievement name/tier at the time it was earned.
 
 ### Enable Open Food Facts contributions (optional)
 

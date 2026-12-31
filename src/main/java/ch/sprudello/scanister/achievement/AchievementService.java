@@ -155,6 +155,9 @@ public class AchievementService {
 
   private void evaluateUserSafely(
       String userId, List<AchievementDefinition> defs, GroupSnapshot snapshot) {
+    if (!isActiveMember(snapshot, userId)) {
+      return;
+    }
     Connection connection = null;
     Savepoint savepoint = null;
     try {
@@ -193,7 +196,15 @@ public class AchievementService {
   private List<EarnedAchievement> doEvaluateUser(String userId) {
     List<AchievementDefinition> defs = repository.findActive();
     GroupSnapshot snapshot = snapshotLoader.load();
+    if (!isActiveMember(snapshot, userId)) {
+      return List.of();
+    }
     return evaluateWithSnapshot(userId, defs, snapshot);
+  }
+
+  private boolean isActiveMember(GroupSnapshot snapshot, String userId) {
+    GroupSnapshot.Member member = snapshot.membersById().get(userId);
+    return member != null && member.active();
   }
 
   private List<EarnedAchievement> doEvaluateAllActiveUsers() {

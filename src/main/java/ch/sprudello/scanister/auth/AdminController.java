@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.achievement.AchievementRepository;
 import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.collection.WishlistRepository;
 import com.webauthn4j.converter.util.ObjectConverter;
@@ -34,6 +35,7 @@ public class AdminController {
   private final WishlistRepository wishlistRepository;
   private final Clock clock;
   private final AchievementService achievementService;
+  private final AchievementRepository achievementRepository;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AdminController(
@@ -45,7 +47,8 @@ public class AdminController {
       RecoveryTokenService recoveryTokenService,
       WishlistRepository wishlistRepository,
       Clock clock,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      AchievementRepository achievementRepository) {
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
     this.passkeyRepository = passkeyRepository;
@@ -55,6 +58,7 @@ public class AdminController {
     this.wishlistRepository = wishlistRepository;
     this.clock = clock;
     this.achievementService = achievementService;
+    this.achievementRepository = achievementRepository;
   }
 
   @GetMapping({"", "/"})
@@ -227,6 +231,7 @@ public class AdminController {
     sessionRepository.deleteByUserId(id);
     passkeyRepository.deleteByUserId(id);
     wishlistRepository.deleteByUserId(id);
+    achievementRepository.deleteByUserId(id);
 
     achievementService.evaluateAfterMutation();
     return ResponseEntity.noContent().build();
