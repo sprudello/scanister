@@ -8,6 +8,7 @@ import { formatDate } from '../lib/formatDate'
 import { userFacingError } from '../lib/errors'
 import { notifyUnauthorized } from '../auth/authCache'
 import { navigate } from '../app/router'
+import AdminWipeData from '../admin/AdminWipeData'
 
 type User = {
   id: string
@@ -580,6 +581,9 @@ export default function AdminUsers() {
           </ul>
         )}
       </section>
+
+      {/* Danger zone: wipe all data except user data (E9-S3) */}
+      <AdminWipeData />
     </main>
   )
 }

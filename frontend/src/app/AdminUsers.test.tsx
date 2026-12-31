@@ -923,4 +923,38 @@ describe('AdminUsers', () => {
 
     expect(router.navigate).toHaveBeenCalledWith('/admin/recycle')
   })
+
+  it('renders the wipe-all-data danger zone without calling the wipe endpoint on mount', async () => {
+    const { en } = await import('../i18n/en')
+    const mockFetch = vi.fn((url: string) => {
+      if (url.includes('/api/admin/users/invites')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+    })
+
+    vi.stubGlobal('fetch', mockFetch)
+
+    render(<AdminUsers />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: en.adminWipe.openButton })).toBeInTheDocument()
+    })
+    expect(screen.getByRole('heading', { name: en.adminWipe.title })).toBeInTheDocument()
+    expect(
+      mockFetch.mock.calls.filter(
+        ([url]) => typeof url === 'string' && url.includes('/api/admin/wipe'),
+      ),
+    ).toHaveLength(0)
+  })
 })

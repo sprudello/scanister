@@ -500,6 +500,35 @@ Edition page (admins only):
 - **Recycle page (`DeletedEditionsAdminSection`):** admin-guarded route `/admin/recycle` (also served on refresh/deep links by the SPA fallback), reached from the Admin users page via a "Deleted editions" button; has "Back to admin". Keyed loading ("Loading deleted editions…"), error+retry ("Could not load deleted editions.") and empty ("No deleted editions.") states. Rows newest first: edition name, `brandName · flavourName`, then two separate lines — "Deleted DD.MM.YYYY" and "by {deletedByName}" (the "by" line is omitted when `deletedByName` is null); each row has a Restore button with inline confirmation ("Restore this edition? It will be visible in catalogues and collections again." with Confirm restore/Cancel). Confirm shows "Restoring…" (accessible name "Restoring…") while in flight, other restore buttons are disabled during the request; success reloads the list; errors show the server message or generic "Could not restore the edition. Please try again." in an alert and keep the confirmation open.
 - **Tokens:** tap targets ≥44px, existing danger/secondary button styles, all strings under the existing `catalogAdmin` i18n block and `admin.deletedEditionsButton`; only admins see the controls.
 
+### Admin wipe danger zone (E9-S3)
+
+```
+Admin page (/admin), bottom, after the users section:
+│ Danger zone                                │  ← danger heading, full-width section
+│ Wipe all catalogue and activity data       │  ← description (muted)
+│ while keeping accounts and sign-ins.       │
+│ [Wipe all data…]                           │  ← start-aligned danger button
+│                                            │
+│ (panel open)                               │
+│ ┌───────────────────────────────────────┐  │
+│ │ Wipe all data permanently?            │  │  ← dialog card, danger border
+│ │ This permanently deletes …            │  │  ← warning + "cannot be undone"
+│ │ Will be wiped                         │  │
+│ │ • Catalogue: brands, flavours …       │  │
+│ │ Will be kept                          │  │
+│ │ • Accounts and users                  │  │
+│ │ To confirm, type the following        │  │
+│ │ phrase exactly: WIPE ALL DATA         │  │
+│ │ [Confirmation phrase        ]         │  │  ← ≥44px, 16px, mono
+│ │ [Wipe all data permanently] [Cancel]  │  │  ← confirm disabled until exact
+│ └───────────────────────────────────────┘  │
+```
+
+- **Placement and structure (`AdminWipeData`, rendered by `AdminUsers`):** a full-width `<section>` at the bottom of the `/admin` page (not nested in a user card), labelled by its "Danger zone" heading. The closed state shows only the start-aligned "Wipe all data…" button; opening it replaces the button with a confirmation panel rendered as a `Card` with `role="dialog"`, `aria-modal="true"`, `aria-labelledby` on the panel heading and `aria-describedby` on the warning. The phrase input is focused when the panel opens.
+- **Destructive styling:** danger is expressed only through the existing `--color-danger` token (`text-danger`, `border-danger`, `bg-danger/10`) in both themes — dark `#F87171`, light `#B91C1C` — with no hardcoded reds; the panel border and headings use the same token. The input uses the `bg-canvas` token so it stays legible in dark and light themes.
+- **Triple confirmation:** (1) open the panel, which lists the wiped and kept items and the irreversible warning; (2) type the exact phrase `WIPE ALL DATA` — the final "Wipe all data permanently" button is disabled until the typed text matches exactly (case-sensitive, no trimming); (3) confirm. No browser `confirm()` is used. Cancel closes the panel and resets the typed phrase and any error.
+- **Busy, success and error states:** while wiping, the confirm button shows "Wiping…" and the confirm, cancel and phrase input are disabled. Success closes the panel and shows a `role="status"` message ("All data wiped. Accounts and sign-ins are unchanged."); errors show a `role="alert"` message in danger text and keep the panel open for retry — the server `ApiError` message (or the generic `en.adminWipe.errorGeneric` fallback via `userFacingError`), the shared `en.common.networkError` for network failures, or the generic `en.adminWipe.errorGeneric` fallback for other errors. All targets are ≥44px (`min-h-11` on the input and the shared `Button`), the input uses `text-base` (16px, no zoom on iOS), and all other labels/strings come from the `adminWipe` i18n block (except the shared `en.common.networkError` for network failures).
+
 ### Points chip
 
 ```

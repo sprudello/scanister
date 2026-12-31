@@ -75,6 +75,11 @@ public class PhotoRepository {
     return results.stream().findFirst();
   }
 
+  /** All photo rows, including soft-deleted ones. */
+  public List<PhotoRecord> findAll() {
+    return jdbcTemplate.query("SELECT * FROM photos ORDER BY created_at, id", ROW_MAPPER);
+  }
+
   /** All photo rows uploaded by a user, including soft-deleted ones. */
   public List<PhotoRecord> findByUserId(String userId) {
     return jdbcTemplate.query(
