@@ -638,6 +638,28 @@ describe('CreateEditionFlow', () => {
     expect(photosApi.uploadPhoto).not.toHaveBeenCalled()
   })
 
+  it('marks the OFF offer (no photo) after a no-photo create navigates', async () => {
+    render(<CreateEditionFlow />)
+    fireEvent.change(await screen.findByLabelText('Brand name'), {
+      target: { value: 'New Brand' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+    fireEvent.change(await screen.findByLabelText('Flavour name'), {
+      target: { value: 'Original' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
+    fireEvent.change(await screen.findByLabelText('Edition name'), {
+      target: { value: 'My Edition' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create only' }))
+    await waitFor(() => {
+      expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+    })
+    expect(sessionStorage.getItem('scanister:off-offer:e-new')).toBe('')
+  })
+
   it('creates an edition with photo: submits CREATE_EDITION_FIND and navigates to the new edition', async () => {
     render(<CreateEditionFlow />)
 
@@ -676,6 +698,35 @@ describe('CreateEditionFlow', () => {
     await waitFor(() => {
       expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
     })
+  })
+
+  it('marks the OFF offer with the nested find photo id after an online create', async () => {
+    vi.mocked(syncApi.submitSyncMutation).mockResolvedValue({
+      status: 'applied',
+      clientMutationId: 'abc123',
+      type: 'CREATE_EDITION_FIND',
+      result: { id: 'e-new', find: { photoId: 'p-nested' } },
+    })
+    render(<CreateEditionFlow />)
+    fireEvent.change(await screen.findByLabelText('Brand name'), {
+      target: { value: 'New Brand' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create brand' }))
+    fireEvent.change(await screen.findByLabelText('Flavour name'), {
+      target: { value: 'Original' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create flavour' }))
+    await screen.findByRole('radio', { name: 'Standard' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Special edition' }))
+    fireEvent.change(await screen.findByLabelText('Edition name'), {
+      target: { value: 'My Edition' },
+    })
+    fireEvent.click(screen.getByTestId('capture-photo').querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add to my collection' }))
+    await waitFor(() => {
+      expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+    })
+    expect(sessionStorage.getItem('scanister:off-offer:e-new')).toBe('p-nested')
   })
 
   it('redirects to the existing edition on DUPLICATE_EDITION from submitSyncMutation', async () => {

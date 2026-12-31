@@ -14,8 +14,24 @@ public class RateLimiter {
 
   private final AuthProperties authProperties;
   private final Clock clock;
-  private final ConcurrentHashMap<String, List<Instant>> failures = new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<String, List<Instant>> hits = new ConcurrentHashMap<>();
+
+  /** Maximum distinct keys tracked per map; oldest entries are evicted beyond this. */
+  private static final int MAX_KEYS = 10000;
+
+  /** Timestamps for one key, pruned with the window that was in force when they were recorded. */
+  private static final class Entry {
+    final int windowSeconds;
+    final Instant createdAt;
+    final List<Instant> timestamps = new ArrayList<>();
+
+    Entry(int windowSeconds, Instant createdAt) {
+      this.windowSeconds = windowSeconds;
+      this.createdAt = createdAt;
+    }
+  }
+
+  private final ConcurrentHashMap<String, Entry> failures = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, Entry> hits = new ConcurrentHashMap<>();
 
   public RateLimiter(AuthProperties authProperties, Clock clock) {
     if (authProperties.getRateLimitMaxFailures() <= 0
@@ -32,18 +48,18 @@ public class RateLimiter {
       int windowSeconds = authProperties.getRateLimitWindowSeconds();
       int maxFailures = authProperties.getRateLimitMaxFailures();
 
-      List<Instant> timestamps = failures.get(key);
-      if (timestamps == null) {
+      Entry entry = failures.get(key);
+      if (entry == null) {
         return false;
       }
 
-      prune(timestamps, now, windowSeconds);
-      if (timestamps.isEmpty()) {
-        failures.remove(key);
+      prune(entry, now);
+      if (entry.timestamps.isEmpty()) {
+        failures.remove(key, entry);
         return false;
       }
 
-      return timestamps.size() >= maxFailures;
+      return entry.timestamps.size() >= maxFailures;
     }
   }
 
@@ -53,22 +69,22 @@ public class RateLimiter {
       int windowSeconds = authProperties.getRateLimitWindowSeconds();
       int maxFailures = authProperties.getRateLimitMaxFailures();
 
-      List<Instant> timestamps = failures.get(key);
-      if (timestamps == null) {
+      Entry entry = failures.get(key);
+      if (entry == null) {
         return 0;
       }
 
-      prune(timestamps, now, windowSeconds);
-      if (timestamps.isEmpty()) {
-        failures.remove(key);
+      prune(entry, now);
+      if (entry.timestamps.isEmpty()) {
+        failures.remove(key, entry);
         return 0;
       }
 
-      if (timestamps.size() < maxFailures) {
+      if (entry.timestamps.size() < maxFailures) {
         return 0;
       }
 
-      Instant oldest = timestamps.get(0);
+      Instant oldest = entry.timestamps.get(0);
       Instant retryAt = oldest.plusSeconds(windowSeconds);
       long millisRemaining = Duration.between(now, retryAt).toMillis();
       long seconds = Math.max(1, (long) Math.ceil(millisRemaining / 1000.0));
@@ -81,9 +97,12 @@ public class RateLimiter {
       Instant now = clock.instant();
       int windowSeconds = authProperties.getRateLimitWindowSeconds();
 
-      List<Instant> timestamps = failures.computeIfAbsent(key, k -> new ArrayList<>());
-      prune(timestamps, now, windowSeconds);
-      timestamps.add(now);
+      if (!failures.containsKey(key)) {
+        enforceCap(failures, now);
+      }
+      Entry entry = failures.computeIfAbsent(key, k -> new Entry(windowSeconds, now));
+      prune(entry, now);
+      entry.timestamps.add(now);
     }
   }
 
@@ -100,55 +119,107 @@ public class RateLimiter {
    * limit is reached. Non-positive limits are treated as unlimited.
    */
   public boolean tryAcquire(String key, int maxRequests, int windowSeconds) {
-    if (maxRequests <= 0 || windowSeconds <= 0) {
+    return tryAcquire(key, maxRequests, windowSeconds, 1);
+  }
+
+  /**
+   * As {@link #tryAcquire(String, int, int)} but charges {@code cost} units against the budget
+   * (e.g. one contribution POST may cause up to three outbound OFF requests). The whole cost is
+   * charged atomically or not at all.
+   */
+  public boolean tryAcquire(String key, int maxRequests, int windowSeconds, int cost) {
+    if (maxRequests <= 0 || windowSeconds <= 0 || cost <= 0) {
       return true;
     }
     synchronized (this) {
       Instant now = clock.instant();
-      List<Instant> timestamps = hits.computeIfAbsent(key, k -> new ArrayList<>());
-      prune(timestamps, now, windowSeconds);
-      if (timestamps.size() >= maxRequests) {
+      if (!hits.containsKey(key)) {
+        enforceCap(hits, now);
+      }
+      Entry entry = hits.computeIfAbsent(key, k -> new Entry(windowSeconds, now));
+      prune(entry, now);
+      if (entry.timestamps.size() + cost > maxRequests) {
         return false;
       }
-      timestamps.add(now);
+      for (int i = 0; i < cost; i++) {
+        entry.timestamps.add(now);
+      }
       return true;
+    }
+  }
+
+  /**
+   * Bounds map growth: first drops entries whose timestamps have all expired (each pruned with its
+   * own recorded window), then evicts the oldest-created entries until there is room for one more
+   * key. The hard cap holds even when every entry is still live.
+   */
+  private void enforceCap(ConcurrentHashMap<String, Entry> map, Instant now) {
+    for (var entry : map.entrySet()) {
+      prune(entry.getValue(), now);
+      if (entry.getValue().timestamps.isEmpty()) {
+        map.remove(entry.getKey(), entry.getValue());
+      }
+    }
+    while (map.size() >= MAX_KEYS) {
+      String oldestKey = null;
+      Instant oldestCreated = null;
+      for (var entry : map.entrySet()) {
+        if (oldestCreated == null || entry.getValue().createdAt.isBefore(oldestCreated)) {
+          oldestCreated = entry.getValue().createdAt;
+          oldestKey = entry.getKey();
+        }
+      }
+      if (oldestKey == null) {
+        return;
+      }
+      map.remove(oldestKey);
     }
   }
 
   /** Seconds until the request-based limit for {@code key} frees up; 0 when not limited. */
   public long retryAfterSeconds(String key, int maxRequests, int windowSeconds) {
-    if (maxRequests <= 0 || windowSeconds <= 0) {
+    return retryAfterSeconds(key, maxRequests, windowSeconds, 1);
+  }
+
+  /**
+   * Cost-aware variant: seconds until {@code cost} more units fit in the window. Returns 0 when the
+   * cost already fits; when {@code cost} exceeds {@code maxRequests} it can never fit, so the full
+   * window is returned as a best-effort wait.
+   */
+  public long retryAfterSeconds(String key, int maxRequests, int windowSeconds, int cost) {
+    if (maxRequests <= 0 || windowSeconds <= 0 || cost <= 0) {
       return 0;
+    }
+    if (cost > maxRequests) {
+      return windowSeconds;
     }
     synchronized (this) {
       Instant now = clock.instant();
-      List<Instant> timestamps = hits.get(key);
-      if (timestamps == null) {
+      Entry entry = hits.get(key);
+      if (entry == null) {
         return 0;
       }
-
-      prune(timestamps, now, windowSeconds);
-      if (timestamps.isEmpty()) {
-        hits.remove(key);
+      prune(entry, now);
+      if (entry.timestamps.isEmpty()) {
+        hits.remove(key, entry);
         return 0;
       }
-
-      if (timestamps.size() < maxRequests) {
+      if (entry.timestamps.size() + cost <= maxRequests) {
         return 0;
       }
-
-      Instant oldest = timestamps.get(0);
-      Instant retryAt = oldest.plusSeconds(windowSeconds);
+      // Enough capacity once (size + cost - maxRequests) oldest entries expire.
+      int expiringIndex = entry.timestamps.size() + cost - maxRequests - 1;
+      Instant retryAt = entry.timestamps.get(expiringIndex).plusSeconds(entry.windowSeconds);
       long millisRemaining = Duration.between(now, retryAt).toMillis();
       return Math.max(1, (long) Math.ceil(millisRemaining / 1000.0));
     }
   }
 
-  private void prune(List<Instant> timestamps, Instant now, int windowSeconds) {
-    Iterator<Instant> iterator = timestamps.iterator();
+  private void prune(Entry entry, Instant now) {
+    Iterator<Instant> iterator = entry.timestamps.iterator();
     while (iterator.hasNext()) {
       Instant timestamp = iterator.next();
-      if (!timestamp.plusSeconds(windowSeconds).isAfter(now)) {
+      if (!timestamp.plusSeconds(entry.windowSeconds).isAfter(now)) {
         iterator.remove();
       }
     }

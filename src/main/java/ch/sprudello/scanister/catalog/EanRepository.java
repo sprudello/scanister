@@ -126,6 +126,25 @@ public class EanRepository {
     return result;
   }
 
+  /** EANs pointing at the given flavour ids ordered by code, created_at and id. */
+  public List<EanRecord> findByFlavourIds(Collection<String> flavourIds) {
+    if (flavourIds == null || flavourIds.isEmpty()) {
+      return List.of();
+    }
+    List<EanRecord> result = new java.util.ArrayList<>();
+    for (List<String> chunk : chunkIds(List.copyOf(flavourIds))) {
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      result.addAll(
+          jdbcTemplate.query(
+              "SELECT * FROM eans WHERE flavour_id IN ("
+                  + placeholders
+                  + ") ORDER BY code ASC, created_at ASC, id ASC",
+              ROW_MAPPER,
+              chunk.toArray()));
+    }
+    return result;
+  }
+
   /** Inserts one target row with a freshly generated UUID id. */
   public void insert(
       String code,

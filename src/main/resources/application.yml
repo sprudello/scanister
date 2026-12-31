@@ -33,6 +33,15 @@ scanister:
     cooldown-minutes: ${PUSH_COOLDOWN_MINUTES:15}
   scan:
     max-backdate-days: ${SCAN_MAX_BACKDATE_DAYS:30}
+  off:
+    write-user-id: ${OPEN_FOOD_FACTS_WRITE_USER_ID:}
+    write-password: ${OPEN_FOOD_FACTS_WRITE_PASSWORD:}
+    write-base-url: ${OPEN_FOOD_FACTS_WRITE_BASE_URL:https://world.openfoodfacts.org}
+    app-name: ${OPEN_FOOD_FACTS_APP_NAME:Scanister}
+    app-version: ${OPEN_FOOD_FACTS_APP_VERSION:1.0}
+    contact: ${OPEN_FOOD_FACTS_CONTACT:}
+    # HTTP Basic credentials (user:password) for the staging server only; blank by default.
+    write-basic-auth: ${OPEN_FOOD_FACTS_WRITE_BASIC_AUTH:}
   photos:
     max-bytes: ${PHOTO_MAX_BYTES:307200}
     preview-max-bytes: ${PHOTO_PREVIEW_MAX_BYTES:30720}

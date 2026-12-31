@@ -80,6 +80,52 @@ class ClientIpResolverTest {
   }
 
   @Test
+  void ipv4MappedIpv6IsCanonicalised() {
+    properties.setTrustProxyHeaders(true);
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.setRemoteAddr("10.1.2.3");
+    request.addHeader("X-Forwarded-For", "::ffff:192.0.2.1");
+    String resolved = resolver.resolve(request);
+    assertThat(resolved).isNotEqualTo("10.1.2.3");
+    // Equivalent spellings collapse to the same canonical key.
+    MockHttpServletRequest hex = new MockHttpServletRequest();
+    hex.setRemoteAddr("10.1.2.3");
+    hex.addHeader("X-Forwarded-For", "::ffff:c000:201");
+    assertThat(resolver.resolve(hex)).isEqualTo(resolved);
+  }
+
+  @Test
+  void rejectsHostnamesLeadingDotsOutOfRangeAndLeadingZeros() {
+    properties.setTrustProxyHeaders(true);
+    for (String bad : new String[] {".abc:def", "example.com", "999.1.1.1", "010.0.0.1", "1.2.3"}) {
+      MockHttpServletRequest request = new MockHttpServletRequest();
+      request.setRemoteAddr("10.1.2.3");
+      request.addHeader("X-Forwarded-For", bad);
+      assertThat(resolver.resolve(request)).as(bad).isEqualTo("10.1.2.3");
+    }
+    MockHttpServletRequest ok = new MockHttpServletRequest();
+    ok.setRemoteAddr("10.1.2.3");
+    ok.addHeader("X-Forwarded-For", "192.0.2.1");
+    assertThat(resolver.resolve(ok)).isEqualTo("192.0.2.1");
+  }
+
+  @Test
+  void mappedIpv6DottedQuadSuffixMustBeStrictIpv4() {
+    properties.setTrustProxyHeaders(true);
+    for (String bad : new String[] {"::ffff:010.0.0.1", "::ffff:999.0.0.1", "::ffff:192.0.2"}) {
+      MockHttpServletRequest request = new MockHttpServletRequest();
+      request.setRemoteAddr("10.1.2.3");
+      request.addHeader("X-Forwarded-For", bad);
+      assertThat(resolver.resolve(request)).as(bad).isEqualTo("10.1.2.3");
+    }
+    MockHttpServletRequest ok = new MockHttpServletRequest();
+    ok.setRemoteAddr("10.1.2.3");
+    ok.addHeader("X-Forwarded-For", "::ffff:192.0.2.1");
+    // Valid mapped form collapses to the plain IPv4 canonical key.
+    assertThat(resolver.resolve(ok)).isEqualTo("192.0.2.1");
+  }
+
+  @Test
   void trustedProxyWithBlankHeadersFallsBackToRemoteAddr() {
     properties.setTrustProxyHeaders(true);
     MockHttpServletRequest request = new MockHttpServletRequest();

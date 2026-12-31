@@ -145,6 +145,48 @@ class RateLimiterTest {
   }
 
   @Test
+  void tryAcquireCostIsChargedAtomically() {
+    assertThat(rateLimiter.tryAcquire("off:1.2.3.4", 15, 60, 3)).isTrue();
+    assertThat(rateLimiter.tryAcquire("off:1.2.3.4", 15, 60, 13)).isFalse();
+    // Rejected cost charged nothing: 12 more still fit.
+    assertThat(rateLimiter.tryAcquire("off:1.2.3.4", 15, 60, 12)).isTrue();
+    assertThat(rateLimiter.tryAcquire("off:1.2.3.4", 15, 60, 1)).isFalse();
+  }
+
+  @Test
+  void retryAfterSecondsCostAware() {
+    assertThat(rateLimiter.tryAcquire("off:1.2.3.4", 15, 60, 14)).isTrue();
+    assertThat(rateLimiter.retryAfterSeconds("off:1.2.3.4", 15, 60, 1)).isZero();
+    assertThat(rateLimiter.retryAfterSeconds("off:1.2.3.4", 15, 60, 2)).isBetween(1L, 60L);
+    assertThat(rateLimiter.retryAfterSeconds("off:1.2.3.4", 15, 60, 16)).isEqualTo(60);
+    clock.advance(Duration.ofSeconds(61));
+    assertThat(rateLimiter.retryAfterSeconds("off:1.2.3.4", 15, 60, 2)).isZero();
+  }
+
+  @Test
+  void evictionUsesEachEntrysOwnWindow() {
+    assertThat(rateLimiter.tryAcquire("off:short", 1, 60)).isTrue();
+    assertThat(rateLimiter.tryAcquire("off:long", 1, 300)).isTrue();
+    clock.advance(Duration.ofSeconds(61));
+    // Inserting a new key prunes the expired 60s entry but keeps the 300s one.
+    assertThat(rateLimiter.tryAcquire("off:new", 1, 60)).isTrue();
+    assertThat(rateLimiter.tryAcquire("off:long", 1, 300)).isFalse();
+    assertThat(rateLimiter.tryAcquire("off:short", 1, 60)).isTrue();
+  }
+
+  @Test
+  void hardCapEvictsOldestLiveEntry() {
+    for (int i = 0; i < 10000; i++) {
+      clock.advance(Duration.ofSeconds(1));
+      assertThat(rateLimiter.tryAcquire("cap:" + i, 1, 20000)).isTrue();
+    }
+    assertThat(rateLimiter.tryAcquire("cap:10000", 1, 20000)).isTrue();
+    // The oldest live entry was evicted to make room, so it can acquire again.
+    assertThat(rateLimiter.tryAcquire("cap:0", 1, 20000)).isTrue();
+    assertThat(rateLimiter.tryAcquire("cap:9999", 1, 20000)).isFalse();
+  }
+
+  @Test
   void resetClearsRequestHits() {
     for (int i = 0; i < 3; i++) {
       rateLimiter.tryAcquire("auth-options:127.0.0.1", 3, 60);

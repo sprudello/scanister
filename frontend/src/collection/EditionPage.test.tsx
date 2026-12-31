@@ -7,6 +7,7 @@ import type { WishlistItem } from '../api/wishlist'
 import * as outbox from '../offline/Outbox'
 import * as router from '../app/router'
 import { en } from '../i18n/en'
+import * as offApi from '../api/offContribution'
 import useOnlineStatus from '../lib/useOnlineStatus'
 import { readLocalEdition, isLocalCatalogueSynced, editionWishState } from '../offline/localCatalog'
 import type { LocalEditionDetail } from '../offline/localCatalog'
@@ -14,6 +15,7 @@ import type { CompressedPhoto } from '../photos/compressImage'
 
 vi.mock('../api/catalog')
 vi.mock('../api/wishlist')
+vi.mock('../api/offContribution')
 vi.mock('../offline/Outbox', () => ({
   enqueueOutboxMutation: vi.fn(),
   OUTBOX_CHANGED_EVENT: 'scanister:outbox-changed',
@@ -307,6 +309,97 @@ describe('EditionPage', () => {
     expect(screen.getByText(/Place: Berlin, Germany/)).toBeInTheDocument()
     expect(screen.getByText('+10 discovery bonus')).toBeInTheDocument()
     expect(screen.getByText('You discovered this!')).toBeInTheDocument()
+  })
+
+  it('shows the OFF offer from a one-shot marker after navigation, then consumes it', async () => {
+    sessionStorage.setItem('scanister:off-offer:e1', 'p1')
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+    expect(
+      await screen.findByRole('button', { name: en.offContribution.offerButton }),
+    ).toBeInTheDocument()
+    expect(sessionStorage.getItem('scanister:off-offer:e1')).toBeNull()
+  })
+
+  it('offers only the caller\u2019s own find photo, never the edition title photo', async () => {
+    vi.mocked(offApi.getOffContribution).mockResolvedValue({
+      enabled: true,
+      eligible: true,
+      reason: 'ok',
+    })
+    vi.mocked(offApi.contributeToOff).mockResolvedValue({ status: 'sent' })
+    sessionStorage.setItem('scanister:off-offer:e1', 'p-mine')
+    vi.mocked(catalogApi.getEdition).mockResolvedValue({
+      ...mockEdition,
+      titlePhotoId: 'p-other-member',
+      myFind: {
+        id: 'fnd1',
+        editionId: 'e1',
+        userId: 'u1',
+        displayName: 'Alice',
+        photoId: 'p-mine',
+        clientFoundAt: '2026-01-01T10:00:00.000Z',
+        effectiveFoundAt: '2026-01-01T10:00:00.000Z',
+        placeText: null,
+        placeCountry: null,
+        discoveryBonus: 0,
+        isDiscoverer: false,
+        receivedAt: '2026-01-01T10:00:00.000Z',
+        createdAt: '2026-01-01T10:00:00.000Z',
+      },
+    })
+    render(<EditionPage editionId="e1" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.offContribution.offerButton }))
+    await waitFor(() => expect(offApi.getOffContribution).toHaveBeenCalledWith('e1'))
+    fireEvent.change(await screen.findByLabelText(en.offContribution.sizeLabel), {
+      target: { value: '330ml' },
+    })
+    fireEvent.click(screen.getByLabelText(en.offContribution.includePhotoLabel))
+    const radios = screen.getAllByRole('radio')
+    expect(radios).toHaveLength(1)
+    fireEvent.click(radios[0])
+    fireEvent.click(screen.getByLabelText(en.offContribution.photoConsentLabel))
+    fireEvent.click(screen.getByRole('button', { name: en.offContribution.confirmButton }))
+    await waitFor(() =>
+      expect(offApi.contributeToOff).toHaveBeenCalledWith('e1', {
+        size: '330ml',
+        includePhoto: true,
+        photoId: 'p-mine',
+        photoConsent: true,
+      }),
+    )
+  })
+
+  it('keeps the saved state and offer usable after a failed contribution', async () => {
+    vi.mocked(offApi.getOffContribution).mockResolvedValue({
+      enabled: true,
+      eligible: true,
+      reason: 'ok',
+    })
+    vi.mocked(offApi.contributeToOff).mockResolvedValue({ status: 'failed' })
+    sessionStorage.setItem('scanister:off-offer:e1', '')
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.offContribution.offerButton }))
+    fireEvent.change(await screen.findByLabelText(en.offContribution.sizeLabel), {
+      target: { value: '330ml' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.offContribution.confirmButton }))
+    expect(await screen.findByText(en.offContribution.failedMessage)).toBeInTheDocument()
+    // Closing the dialog keeps the offer button so the user can retry later.
+    fireEvent.click(screen.getByRole('button', { name: en.offContribution.close }))
+    expect(
+      await screen.findByRole('button', { name: en.offContribution.offerButton }),
+    ).toBeInTheDocument()
+  })
+
+  it('hides the OFF offer without a marker or a just-saved find', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+    await screen.findByRole('heading', { name: en.editionPage.ownersHeading })
+    expect(
+      screen.queryByRole('button', { name: en.offContribution.offerButton }),
+    ).not.toBeInTheDocument()
   })
 
   it('renders "I have it" place with country only', async () => {

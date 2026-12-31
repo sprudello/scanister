@@ -34,7 +34,7 @@ Scanister lets a small group of friends track which drink can editions they have
 See [`docs/features.md`](features.md) for detailed behavior. High-level features:
 
 - **Catalogue:** brand → flavour → edition hierarchy; EANs map to flavours or editions, and since E11-S5 one EAN code can have several targets (e.g. a flavour target plus an edition-specific target); known editions can exist without owner (grey placeholder).
-- **Scanning:** camera scanner (ZXing WASM local), manual EAN entry, search fallback; lookup order local EAN first then Open Food Facts v3 direct from phone; a known barcode with several targets asks "Which one do you have?" instead of auto-navigating (E11-S5). Planned optional feature (Epic 10): opt-in contributions of missing products to Open Food Facts through the server per ADR-016 (whitelisted fields only, disabled without credentials, never overwrite).
+- **Scanning:** camera scanner (ZXing WASM local), manual EAN entry, search fallback; lookup order local EAN first then Open Food Facts v3 direct from phone; a known barcode with several targets asks "Which one do you have?" instead of auto-navigating (E11-S5). Implemented in E10-S1: opt-in contributions of missing products to Open Food Facts through the server per ADR-016 (whitelisted fields only, disabled without credentials, create-only preflight; see the residual-race note in docs/features.md).
 - **Editions and finds:** discoverer = earliest effective find with photo; others add own photos; place optional free text + ISO country, no GPS.
 - **Duplicates, corrections, merges:** similar-name warning while typing (since E11-S3 scoped to the same brand/flavour — see [ADR-017](adr/ADR-017-standard-edition-type-and-flavour-scoped-duplicates.md)); merges keep all data, reversible undo, visible merge history; typo corrections with revision history; permissions: any member may correct/merge/undo, admin-only delete.
 - **Offline and sync:** phone keeps catalogue copy (IndexedDB `scanister-catalogue`, memory-only fallback with full wishlist parity), delta sync cursor with deeply validated atomic snapshot/delta apply, search on phone offline via the pure TS engine (`frontend/src/search`) over the local snapshot; lifecycle-driven sync manager that auto-flushes the outbox before each delta fetch (no timers); offline outbox for scans/photos/new entries with client UUID idempotency exactly-once and data-epoch session safety; effective time clamp against wrong clock; pending items always visible.
@@ -85,7 +85,7 @@ graph LR
 
 **Key points:**
 
-- Phone calls Open Food Facts **directly** for normal lookups; the app server never calls OFF for lookups. The only exception: optional member-initiated contributions are proxied through the server per ADR-016 (whitelisted fields only, env-only credentials, disabled without credentials, never overwrite existing products).
+- Phone calls Open Food Facts **directly** for normal lookups; the app server never calls OFF for lookups. The only exception: optional member-initiated contributions are proxied through the server per ADR-016 (whitelisted fields only, env-only credentials, disabled without credentials, create-only via preflight + per-EAN lock (residual race with other OFF clients possible)).
 - No websockets or polling; all communication is request/response.
 - Mutations trigger synchronous evaluation (rarity, achievements) and push notifications.
 - Reverse proxy terminates HTTPS and forwards to the app host port 24751 (container port 8080).
@@ -490,7 +490,7 @@ Indexes: `idx_feed_events_created_at` on `(created_at DESC, id DESC)` and `idx_f
 | value | TEXT | JSON or string value |
 | updated_at | TEXT | ISO-8601 UTC timestamp |
 
-**Note:** For optional OFF contributions (ADR-016), `app_metadata` may hold `off_app_uuid_salt`: a random install salt used to derive the per-member `app_uuid` via HMAC-SHA256 over the user id (or a random per-member UUID is stored instead). No new table required unless the implementation chooses; OFF write credentials live only in `.env`, never here.
+**Note:** For optional OFF contributions (ADR-016, E10-S1), `app_metadata` holds `off_app_uuid_salt`: a random 32-byte install salt (base64url) created once and used to derive the per-member `app_uuid` as hex HMAC-SHA256 over the user id. No new table or migration is required; OFF write credentials live only in `.env`, never here.
 
 ---
 
@@ -572,8 +572,8 @@ Optional, opt-in contributions of missing products to Open Food Facts through th
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/api/catalog/editions/{id}/off-contribution` | Returns `{enabled, eligible, reason}` (eligibility / already-exists / disabled) |
-| POST | `/api/catalog/editions/{id}/off-contribution` | Body `{size, includePhoto, photoId?, photoConsent?}`; returns status `sent` / `already-exists` / `failed` / `disabled`; create-only, never overwrites existing OFF data |
+| GET | `/api/catalog/editions/{id}/off-contribution` | Returns `{enabled, eligible, reason}` (`disabled` \| `already-exists` \| `no-ean` \| `ok`); disabled short-circuits before edition validation; unknown/deleted/merged-away edition or deleted flavour/brand → 404 `EDITION_NOT_FOUND`; preflight timeout/5xx → 502 `OFF_UNAVAILABLE`; charges 1 of the shared 15/min/IP outbound budget |
+| POST | `/api/catalog/editions/{id}/off-contribution` | Body `{size, includePhoto, photoId?, photoConsent?}`; returns 200 `{status}` (`sent` \| `already-exists` \| `failed` \| `disabled`); charges 2 (or 3 with photo) of the shared 15/min/IP outbound budget → 429 `RATE_LIMITED`; create-only (preflight + per-EAN lock; residual race with other OFF clients possible) |
 
 ### Photos
 
@@ -808,7 +808,7 @@ Framework-level errors (unknown route, unsupported method) may use Spring's defa
 - **HTTPS required in production:** WebAuthn passkeys, camera access, and push notifications require HTTPS.
 - **iOS home-screen PWA primary target:** most users have iPhones and install the app on the home screen; Android support is best-effort but not a priority.
 - **Open Food Facts rate limit:** 15 requests/min/IP respected by a client-side sliding-window limiter persisted in localStorage (`scanister.offRateLimit.v1`) so reloads and other tabs on the same origin share the budget (client-side best effort; OFF's own per-IP limit remains authoritative), plus caching responses locally on the phone and avoiding retry storms. A 429 sets a cooldown enforced with its `Retry-After` header (delta-seconds or HTTP-date, 60 s fallback); lookups have a 10 s fetch timeout and are never retried automatically. OFF image URLs are restricted to https Open Food Facts hosts; the local cache is capped at 200 entries (soonest-expiring evicted first). The OFF base URL defaults to `https://world.openfoodfacts.org` and can be overridden at frontend build time via `VITE_OPEN_FOOD_FACTS_BASE_URL`. Normal lookups are always phone-direct: the app server is never called for Open Food Facts except the local EAN lookup (`GET /api/eans/{code}`) and optional ADR-016 contributions; there are no server-side OFF calls for lookups.
-- **Open Food Facts contribution exception (ADR-016):** normal lookups stay phone-direct; only opt-in, member-initiated contributions are proxied through the server. App account credentials env-only (`OPEN_FOOD_FACTS_WRITE_USER_ID`/`OPEN_FOOD_FACTS_WRITE_PASSWORD`, optional `OPEN_FOOD_FACTS_WRITE_BASE_URL`), never logged or stored in DB; payload whitelisted fields only (EAN, brand, product name, size, optional one front photo); photo requires owner check + explicit CC BY-SA consent and metadata stripping; create-only, never overwrite existing products; disabled without credentials; manual checks against staging `https://world.openfoodfacts.net` only, never production.
+- **Open Food Facts contribution exception (ADR-016):** normal lookups stay phone-direct; only opt-in, member-initiated contributions are proxied through the server. App account credentials env-only (`OPEN_FOOD_FACTS_WRITE_USER_ID`/`OPEN_FOOD_FACTS_WRITE_PASSWORD`, optional `OPEN_FOOD_FACTS_WRITE_BASE_URL`, `OPEN_FOOD_FACTS_CONTACT`, staging-only `OPEN_FOOD_FACTS_WRITE_BASIC_AUTH`), never logged or stored in DB; payload whitelisted fields only (EAN, brand, product name, size, optional one front photo) sent as OFF v3 `product_name_en`/`brands_tags`/`quantity` with `lang`/`lc`/`tags_lc`; photo requires owner check + explicit CC BY-SA consent and metadata stripping; create-only via preflight + per-EAN lock (residual race with other OFF clients possible); disabled without credentials; manual checks against staging `https://world.openfoodfacts.net` only, never production.
 - **Group time zone for Wrapped year boundaries:** configurable via `GROUP_TIME_ZONE` (default `Europe/Zurich`, IANA zone validated); all timestamps stored/transported as UTC instants; year boundaries computed in group time zone (DST-aware via ZoneId); no per-request timezone parameter.
 
 ### Open questions

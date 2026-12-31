@@ -26,6 +26,7 @@ import { OUTBOX_CHANGED_EVENT, enqueueOutboxMutation } from '../offline/Outbox'
 import { editionDisplayName, editionTypeOf } from '../catalog/editionDisplay'
 import { buildCreateNewEditionUrl } from '../catalog/createEditionLinks'
 import FindForm from './FindForm'
+import OffContributionDialog from '../off/OffContributionDialog'
 
 type Props = {
   editionId: string
@@ -82,6 +83,9 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
   // visible until the user closes it (E2-S7).
   const [findQueued, setFindQueued] = useState(false)
   const [showMergeDialog, setShowMergeDialog] = useState(false)
+  // Opt-in OFF contribution offer, shown only after a find was just saved (E10-S1).
+  const [showOffOffer, setShowOffOffer] = useState(false)
+  const [showOffDialog, setShowOffDialog] = useState(false)
   const [titlePhotoFailedId, setTitlePhotoFailedId] = useState<string | null>(null)
   // Wish list toggle (E5-S3).
   const [wished, setWished] = useState(false)
@@ -220,9 +224,45 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
     setReloadKey((k) => k + 1)
   }
 
+  // Reset the OFF offer when the edition changes or connectivity drops.
+  // Deferred so the reset does not cascade renders from the effect body.
+  useEffect(() => {
+    queueMicrotask(() => {
+      setShowOffOffer(false)
+      setShowOffDialog(false)
+    })
+  }, [editionId])
+
+  useEffect(() => {
+    if (!online) {
+      queueMicrotask(() => {
+        setShowOffOffer(false)
+        setShowOffDialog(false)
+      })
+    }
+  }, [online])
+
+  // Consume the one-shot marker set by CreateEditionFlow after an online
+  // new-edition+find save that navigated here.
+  useEffect(() => {
+    if (!online || editionId.startsWith('local-')) return
+    try {
+      const key = `scanister:off-offer:${editionId}`
+      if (sessionStorage.getItem(key) !== null) {
+        sessionStorage.removeItem(key)
+        queueMicrotask(() => setShowOffOffer(true))
+      }
+    } catch {
+      // Storage unavailable: no marker to consume.
+    }
+  }, [editionId, online])
+
   const handleFindCreated = () => {
     setShowFindForm(false)
     setFindQueued(false)
+    if (online && !editionId.startsWith('local-')) {
+      setShowOffOffer(true)
+    }
     notifyCatalogueMutation()
     retry()
   }
@@ -584,6 +624,25 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
             }}
           />
         </Card>
+      )}
+
+      {/* Opt-in Open Food Facts offer after a saved find (E10-S1). */}
+      {showOffOffer && online && !editionId.startsWith('local-') && !showFindForm && (
+        <Button variant="secondary" onClick={() => setShowOffDialog(true)}>
+          {en.offContribution.offerButton}
+        </Button>
+      )}
+      {showOffDialog && (
+        <OffContributionDialog
+          editionId={edition.id}
+          // Only the caller's own photo (their find) is offered; the edition
+          // title photo may belong to another member and is never offered.
+          photos={myFind?.photoId ? [{ id: myFind.photoId }] : []}
+          onClose={() => {
+            // Keep the offer visible so the user can retry later.
+            setShowOffDialog(false)
+          }}
+        />
       )}
 
       {/* Revision history (E3-S2): needs network; show notice offline. */}

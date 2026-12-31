@@ -117,7 +117,7 @@ What belongs where:
 - Format with Spotless (Google Java Format).
 - Naming: `PascalCase` classes, `camelCase` methods/fields, `UPPER_SNAKE_CASE` constants, `snake_case` database tables/columns.
 - SQLite JDBC only; no JPA/Hibernate.
-- No blocking external calls from the server; Open Food Facts is called directly from the phone only.
+- No blocking external calls from the server; Open Food Facts is called directly from the phone only, except for the opt-in contribution writes through the server described in ADR-016.
 - No background jobs; all work happens synchronously during request handling or on the phone.
 
 ### Frontend

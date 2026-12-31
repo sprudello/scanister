@@ -44,6 +44,7 @@ import CountryPicker from '../components/CountryPicker'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
+import OffContributionDialog from '../off/OffContributionDialog'
 import { submitSyncMutation } from '../api/sync'
 import { getLastUsedCountry } from '../lib/countries'
 import { isSafeReturnTo } from './createEditionLinks'
@@ -113,6 +114,25 @@ function errorMessageFor(error: unknown, fallback: string): string {
 }
 
 /** True when the flavour detail already contains a Standard edition (E11-S3). */
+/** Nested find photo id from a sync mutation result (`result.find.photoId`). */
+function nestedFindPhotoId(result: Record<string, unknown>): string | null {
+  const find = result.find
+  if (find && typeof find === 'object' && 'photoId' in find) {
+    const photoId = (find as { photoId?: unknown }).photoId
+    return typeof photoId === 'string' && photoId !== '' ? photoId : null
+  }
+  return null
+}
+
+/** One-shot marker so EditionPage can offer the OFF opt-in after navigation. */
+function markOffOffer(editionId: string, photoId: string | null) {
+  try {
+    sessionStorage.setItem(`scanister:off-offer:${editionId}`, photoId ?? '')
+  } catch {
+    // Storage unavailable: the offer simply does not follow navigation.
+  }
+}
+
 function hasStandardIn(detail: FlavourDetail): boolean {
   return detail.editions.some((e) => editionTypeOf(e) === 'STANDARD')
 }
@@ -197,6 +217,10 @@ export default function CreateEditionFlow({
   const [creatingEdition, setCreatingEdition] = useState(false)
   const [editionFormError, setEditionFormError] = useState<string | null>(null)
   const [createdEditionId, setCreatedEditionId] = useState<string | null>(null)
+  // Opt-in OFF contribution dialog after a saved edition (E10-S1).
+  const [showOffDialog, setShowOffDialog] = useState(false)
+  // Own photo id returned by the server for the just-created find, if any.
+  const [createdPhotoId, setCreatedPhotoId] = useState<string | null>(null)
 
   // Barcode question (E11-S3): shown when a scanned EAN meets an existing
   // flavour that already has Standard edition(s). While active it replaces the
@@ -227,6 +251,8 @@ export default function CreateEditionFlow({
   const openNewEditionForm = useCallback((hasStandard: boolean) => {
     setEditionFormError(null)
     setCreatedEditionId(null)
+    setCreatedPhotoId(null)
+    setShowOffDialog(false)
     setEditionTypeInput(hasStandard ? 'SPECIAL' : 'STANDARD')
     setShowNewEditionForm(true)
   }, [])
@@ -773,6 +799,8 @@ export default function CreateEditionFlow({
     setCountryCode(getLastUsedCountry())
     setEditionFormError(null)
     setCreatedEditionId(null)
+    setCreatedPhotoId(null)
+    setShowOffDialog(false)
     setEditionScopedExact(false)
     // Cancel any active barcode prompt when switching flavours.
     setBarcodePrompt(null)
@@ -850,6 +878,8 @@ export default function CreateEditionFlow({
       setCountryCode(getLastUsedCountry())
       setEditionFormError(null)
       setCreatedEditionId(null)
+      setCreatedPhotoId(null)
+      setShowOffDialog(false)
       setEditionScopedExact(false)
       setFlavourSimilar([])
       setEditionSimilar([])
@@ -895,6 +925,8 @@ export default function CreateEditionFlow({
           setCountryCode(getLastUsedCountry())
           setEditionFormError(null)
           setCreatedEditionId(null)
+          setCreatedPhotoId(null)
+          setShowOffDialog(false)
           setEditionScopedExact(false)
           setFlavourSimilar([])
           setEditionSimilar([])
@@ -941,6 +973,8 @@ export default function CreateEditionFlow({
   const handleStartNewEdition = () => {
     setEditionFormError(null)
     setCreatedEditionId(null)
+    setCreatedPhotoId(null)
+    setShowOffDialog(false)
     // First edition of a flavour is preselected as Standard; once a Standard
     // exists the form is Special-only (E11-S3).
     setEditionTypeInput(hasExistingStandard ? 'SPECIAL' : 'STANDARD')
@@ -1052,6 +1086,8 @@ export default function CreateEditionFlow({
     setCountryCode(getLastUsedCountry())
     setEditionFormError(null)
     setCreatedEditionId(null)
+    setCreatedPhotoId(null)
+    setShowOffDialog(false)
     setEditionScopedExact(false)
     setEditionSimilar([])
     setEditionTypeInput('SPECIAL')
@@ -1182,6 +1218,7 @@ export default function CreateEditionFlow({
               return
             }
           }
+          markOffOffer(String(created.id), null)
           navigate(`/editions/${encodeURIComponent(created.id)}`)
           return
         } catch (err: unknown) {
@@ -1305,9 +1342,11 @@ export default function CreateEditionFlow({
             })
             if (!attached) {
               setCreatedEditionId(String(response.result.id))
+              setCreatedPhotoId(nestedFindPhotoId(response.result))
               return
             }
           }
+          markOffOffer(String(response.result.id), nestedFindPhotoId(response.result))
           navigate(`/editions/${encodeURIComponent(String(response.result.id))}`)
           return
         } catch (err: unknown) {
@@ -1421,6 +1460,8 @@ export default function CreateEditionFlow({
       setCountryCode(getLastUsedCountry())
       setEditionFormError(null)
       setCreatedEditionId(null)
+      setCreatedPhotoId(null)
+      setShowOffDialog(false)
       setEditionScopedExact(false)
       // Clear stale similar-name warnings on step transition.
       setEditionSimilar([])
@@ -1871,6 +1912,22 @@ export default function CreateEditionFlow({
       {createdEditionId && createdEditionId.startsWith('local-') && (
         <div className="flex flex-col gap-2">
           <Button onClick={() => navigate('/outbox')}>{en.outbox.title}</Button>
+        </div>
+      )}
+
+      {/* Opt-in Open Food Facts offer after a saved edition (E10-S1). */}
+      {online && createdEditionId && !createdEditionId.startsWith('local-') && (
+        <div className="flex flex-col gap-2">
+          <Button variant="secondary" onClick={() => setShowOffDialog(true)}>
+            {en.offContribution.offerButton}
+          </Button>
+          {showOffDialog && (
+            <OffContributionDialog
+              editionId={createdEditionId}
+              photos={createdPhotoId ? [{ id: createdPhotoId }] : []}
+              onClose={() => setShowOffDialog(false)}
+            />
+          )}
         </div>
       )}
 

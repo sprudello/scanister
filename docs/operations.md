@@ -62,6 +62,8 @@ Every variable is documented in [`.env.example`](../.env.example). Copy it to `.
 | `OPEN_FOOD_FACTS_WRITE_USER_ID` | *(blank)* | OFF account user id for optional member-initiated contributions through the server (ADR-016). Leave blank to disable contributions (default off). Credentials never logged or stored in the DB; never commit `.env`. |
 | `OPEN_FOOD_FACTS_WRITE_PASSWORD` | *(blank)* | OFF account password for server contributions. Blank with `OPEN_FOOD_FACTS_WRITE_USER_ID` disables contributions (default off). Never logged or stored in the DB. |
 | `OPEN_FOOD_FACTS_WRITE_BASE_URL` | `https://world.openfoodfacts.org` | Base URL used by the server for contribution preflight and writes. Manual verification must use staging `https://world.openfoodfacts.net` only, never production. |
+| `OPEN_FOOD_FACTS_CONTACT` | *(placeholder)* | Contact shown in the `User-Agent` (`AppName/AppVersion (contact)`) for OFF requests. |
+| `OPEN_FOOD_FACTS_WRITE_BASIC_AUTH` | *(blank)* | HTTP Basic credentials (`user:password`) for the staging server only (`off:off` on `https://world.openfoodfacts.net`). Leave blank for production. |
 | `VAPID_PUBLIC_KEY` | *(blank)* | VAPID public key for Web Push notifications. Generate with `npx web-push generate-vapid-keys`. Both VAPID keys blank disables push; both set enables it; exactly one set fails startup (see below). Set real values in `.env`; never commit `.env`. |
 | `VAPID_PRIVATE_KEY` | *(blank)* | VAPID private key for Web Push notifications. Generate with `npx web-push generate-vapid-keys`. Both VAPID keys blank disables push; both set enables it; exactly one set fails startup (see below). Set real values in `.env`; never commit `.env`. |
 | `VAPID_SUBJECT` | `mailto:you@example.com` | Contact email for VAPID push service registration. |
@@ -101,7 +103,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
     }
 }
 ```
@@ -215,9 +217,11 @@ Optional opt-in contributions of missing products to Open Food Facts go through 
 
 1. Create an Open Food Facts app account and set `OPEN_FOOD_FACTS_WRITE_USER_ID` and `OPEN_FOOD_FACTS_WRITE_PASSWORD` in `.env`. Leave either blank to keep contributions disabled (default off).
 2. Optionally set `OPEN_FOOD_FACTS_WRITE_BASE_URL` (default `https://world.openfoodfacts.org`).
-3. Restart the stack (`docker compose up -d app`). The UI action appears only when both credentials are set; missing credentials never break startup.
+3. Restart the stack (`docker compose up -d app`). The offer button appears after a save; opening the dialog reports disabled when credentials are absent. Missing credentials never break startup.
 
-**⚠️ Staging warning:** verify contributions manually against staging `https://world.openfoodfacts.net` only — **never production**. Contributions are create-only and never overwrite existing OFF products; contributed data (and any consented front photo) becomes public on Open Food Facts under CC BY-SA. Credentials are env-only: never logged, never stored in the database.
+**Staging runbook (manual checks only):** set `OPEN_FOOD_FACTS_WRITE_BASE_URL=https://world.openfoodfacts.net`, `OPEN_FOOD_FACTS_WRITE_BASIC_AUTH=off:off` (staging requires HTTP Basic auth), and use a dedicated staging app account — never production. Verified OFF API v3 details (E10-S1): preflight `GET /api/v3/product/{code}` (200 = exists, 404 = absent; `User-Agent: app_name/app_version (contact)` and, when configured, an HTTP Basic header — no OFF app-account auth fields in the request); create `PATCH /api/v3/product/{code}` with JSON `user_id`, `password`, `app_name`, `app_version`, `app_uuid` and a `product` object (`lang: "en"`, `product_name_en`, `brands_tags` array, `quantity`, plus top-level `lc`/`tags_lc`); front photo `POST /api/v3/product/{code}/images` with `image_data_base64` and `selected: {"front":{"en":{}}}`. Write responses use a `status` envelope (`success` / `success_with_warnings` / `success_with_errors` / `failure`); only a clean `success` counts as sent. Check a not-yet-known EAN end-to-end, confirm the product appears on staging, and confirm a second attempt reports "already exists" without overwriting. Automated tests never call OFF: they use a fake local HTTP server only.
+
+**⚠️ Staging warning:** verify contributions manually against staging `https://world.openfoodfacts.net` only — **never production**. Contributions are create-only (preflight + per-EAN lock; a race with other OFF clients or a stale preflight cannot be fully excluded) and do not overwrite existing OFF products in the normal path; contributed data (and any consented front photo) becomes public on Open Food Facts under CC BY-SA. Credentials are env-only: never logged, never stored in the database.
 
 ## Open Food Facts attribution
 
@@ -225,7 +229,7 @@ Scanister uses [Open Food Facts](https://world.openfoodfacts.org/) product data 
 
 Open Food Facts photos are never stored on the server; they are hotlinked with attribution or a placeholder is shown. The 15 requests/min/IP rate limit is respected by caching responses locally on the phone and avoiding retry storms.
 
-Optional member-initiated contributions (planned, Epic 10) go through the server per ADR-016: whitelisted fields only (EAN, brand, product name, size, optional one front photo), one shared app account with env-only credentials, disabled without credentials, create-only (never overwrite existing products), and any consented photo becomes public on Open Food Facts under CC BY-SA. Manual verification uses staging `https://world.openfoodfacts.net` only, never production. See [Enable Open Food Facts contributions](#enable-open-food-facts-contributions-optional).
+Optional member-initiated contributions (E10-S1) go through the server per ADR-016: whitelisted fields only (EAN, brand, product name, size, optional one front photo), one shared app account with env-only credentials, disabled without credentials, create-only (preflight + per-EAN lock; residual external race possible), and any consented photo becomes public on Open Food Facts under CC BY-SA. Manual verification uses staging `https://world.openfoodfacts.net` only, never production. See [Enable Open Food Facts contributions](#enable-open-food-facts-contributions-optional).
 
 Consider registering your app with Open Food Facts to get a higher rate limit: [https://wiki.openfoodfacts.org/Application](https://wiki.openfoodfacts.org/Application). Set `OPEN_FOOD_FACTS_APP_NAME` and `OPEN_FOOD_FACTS_APP_VERSION` in `.env` for proper attribution.
 
