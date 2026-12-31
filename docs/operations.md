@@ -178,7 +178,7 @@ Admins can disable, enable, or delete members through **Settings → Admin → M
 
 - **Disable:** user cannot log in; existing sessions are invalidated; their data (discoveries, collection, achievements) is retained.
 - **Enable:** re-enables a disabled account.
-- **Delete:** soft-deletes the user row (`disabled_at` and `deleted_at` set; `display_name` is not yet anonymised) and deletes sessions, passkeys, wishlist rows and `user_achievements` rows explicitly in `AdminController.deleteUser` via `AchievementRepository.deleteByUserId` (the user row is soft-deleted, so the `ON DELETE CASCADE` foreign key does not fire); other users' achievement rows stay. It does not delete push subscriptions, finds or extra photos; push subscription deletion, find removal/retention, extra-photo deletion and display-name anonymisation arrive with E9-S1. Feed presentation arrives with E7-S1 (`feed_events` does not exist yet; existing `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users).
+- **Delete:** soft-deletes the user row (`disabled_at` and `deleted_at` set; `display_name` is not yet anonymised) and deletes sessions, passkeys, wishlist rows and `user_achievements` rows explicitly in `AdminController.deleteUser` via `AchievementRepository.deleteByUserId` (the user row is soft-deleted, so the `ON DELETE CASCADE` foreign key does not fire); other users' achievement rows stay. It does not delete push subscriptions, finds or extra photos; push subscription deletion, find removal/retention, extra-photo deletion and display-name anonymisation arrive with E9-S1. Admin deletion anonymises past feed actor snapshots to `"Former member"` with `actor_user_id` `NULL` (E7-S1, `feed_events` V17); self-delete is still E9-S1 (existing `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users).
 
 **Last-admin guard:** the last active admin cannot be disabled or deleted. Promote another member to admin first if needed.
 
@@ -204,8 +204,8 @@ When a member deletes their own account (E9-S1):
 - Collection (finds without discovery bonus) is removed.
 - Rarity/points are recomputed for all members.
 - Sessions, passkeys, push subscriptions, wishlist, and extra photos are deleted.
-- The feed will show Former member for their discoveries (E7-S1 feed is not implemented yet; existing `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users).
-- Admin deletion explicitly deletes the deleted user's `user_achievements` rows via `AchievementRepository.deleteByUserId`; other users' rows stay. `feed_events` does not exist yet; E7-S1 will keep a snapshot of the achievement name/tier at the time it was earned.
+- The feed shows Former member for admin-deleted users' discoveries (E7-S1, `feed_events` V17); member self-delete itself is still E9-S1 (existing `GET /api/collections/{userId}` returns `formerMember: true` with `items: []` for deleted users).
+- Admin deletion explicitly deletes the deleted user's `user_achievements` rows via `AchievementRepository.deleteByUserId`; other users' rows stay. `feed_events` exists (V17); E7-S1 keeps a snapshot of the achievement name/tier at the time it was earned, and admin deletion anonymises past feed actor snapshots to `"Former member"` with `actor_user_id` `NULL`.
 
 ### Enable Open Food Facts contributions (optional)
 

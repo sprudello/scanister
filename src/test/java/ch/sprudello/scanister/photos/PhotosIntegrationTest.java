@@ -125,6 +125,7 @@ class PhotosIntegrationTest {
 
   @BeforeEach
   void setUp() throws IOException {
+    jdbcTemplate.update("DELETE FROM feed_events");
     mockMvc =
         MockMvcBuilders.webAppContextSetup(webApplicationContext)
             .addFilters(requestLoggingFilter, authFilter)

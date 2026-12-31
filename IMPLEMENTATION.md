@@ -60,7 +60,7 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E6-S1 | Achievement store, rule engine and evaluation | `[x]` done |
 | E6-S2 | Achievements screen and badge UI | `[x]` done |
 | E6-S3 | Achievement persistence across merges, undo, deletes and account deletion | `[x]` done |
-| E7-S1 | Feed event log, emission and API | `[ ]` todo |
+| E7-S1 | Feed event log, emission and API | `[x]` done |
 | E7-S2 | Feed screen | `[ ]` todo |
 | E7-S3 | Web Push transport and subscription endpoints | `[ ]` todo |
 | E7-S4 | Notification preferences and bundled push on mutations | `[ ]` todo |
@@ -463,7 +463,7 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 
 **Goal:** Feed of discoveries, new collection entries, achievements and first-place takeover; opt-in bundled Web Push with no spam and no background jobs.
 
-#### E7-S1 — Feed event log, emission and API — `[ ]` todo
+#### E7-S1 — Feed event log, emission and API — `[x]` done
 
 **Priority:** Must  
 **Size:** L  
@@ -492,6 +492,8 @@ Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`]
 **Docs:** docs/features.md feed section, docs/architecture.md API section.
 
 **Parallel notes:** Depends on E1-S7 finds, E4-S2 ranking, E6-S1 achievements, E3-S3/E3-S4 merge/undo; central Epic 7 story.
+
+**Done notes:** `V17__feed_events.sql` creates `feed_events` (id, type CHECK DISCOVERY/FIND/ACHIEVEMENT/FIRST_PLACE_TAKEOVER, nullable actor_user_id FK users, actor_name_snapshot, nullable edition_id FK editions, edition_name_snapshot, meta_json default `{}`, created_at, created_at DESC/id DESC and actor indexes); upgrade preserves existing data; `user_achievements.trigger_event_id` populated with the ACHIEVEMENT event id (no FK added). Package `feed/`: `FeedEvent`, `FeedRepository` (parameterized page query, anonymise actor, trigger id update, batch `achievementSecretFlags`/earned codes, batch edition availability over merge chains), `FeedService` (beforeMutation captures previous #1 with `bindSynchronizedResource` cleaned on tx completion even on rollback; afterMutation registers one beforeCommit emitting one FIRST_PLACE_TAKEOVER iff previous #1 exists, changes, and both previous and new are active; emission isolated in a JDBC savepoint logging exception class only; recordFindEvent emits DISCOVERY iff the new find is cluster discoverer with canonical edition id and snapshot display name = trimmed STANDARD flavour name falling back to edition name, else FIND; page validates limit default 20 / 1..50 / blank+invalid 400, unpadded base64url cursor <=512 normalized via Timestamps, newest-first `created_at DESC, id DESC`, DTO keys id,type,actorUserId,actorName,editionId,editionName,editionAvailable,meta,createdAt, nextCursor only when more rows, per-viewer secret masking fail-closed `{"secret":true}` for missing/non-string/unknown definitions and unearned secrets), `FeedController` GET `/api/feed` auth + Cache-Control private no-store, `FeedAchievementHook` (plain JDBC, no @Transactional, meta `{code,name,tier,icon}` from achievements row, former/missing actor handling, trigger_event_id). Wiring in FindService, MutationService (non-wishlist), CatalogService (createBrand/createFlavour/createEdition/createEan/reassignEan), MergeService merge/undo, AdminCatalogService delete/restore, AdminController update/delete (delete anonymises past feed actor snapshots to Former member/actor_user_id NULL), AuthController setup/invite acceptance; corrections/photos do not change rank. Tests: `FeedMigrationTest` (upgrade/fresh/columns/indexes/CHECK) + `FeedIntegrationTest` (24 tests: DISCOVERY/FIND online+sync replay, ACHIEVEMENT hook/trigger id, takeover deterministic/initial/tie/leader change/previous disabled/non-find admin delete/rollback, snapshots across rename/merge/undo/soft delete/restore/merged alias/user rename, admin deletion anonymisation, pagination/ties/cursor/limit validation, auth/no-store, per-viewer secret masking fail-closed, failure isolation via spy + log class only, resource leak regression); `DELETE FROM feed_events` added to 27 integration-test resets; migration count assertions updated to 17. Docs: features Feed section, architecture feed table/API/trigger note/mutation list, achievements, operations. Verified: backend full suite 706 tests 0 failures BUILD SUCCESS; Spotless clean; check-docs OK; two knobler reviews + re-reviews clean after two fix rounds (secret masking, savepoint isolation, STANDARD fallback, cursor/limit hardening, resource leak via bindSynchronizedResource, fail-closed masking, failure-isolation/non-find tests, stale docs). Residual: TAKEOVER_SCHEDULED_KEY uses bindResource with explicit afterCompletion unbind (fine without REQUIRES_NEW/suspended transactions); feed screen UI is E7-S2; push dispatch is E7-S4.
 
 #### E7-S2 — Feed screen — `[ ]` todo
 

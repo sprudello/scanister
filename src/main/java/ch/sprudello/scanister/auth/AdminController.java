@@ -3,6 +3,7 @@ package ch.sprudello.scanister.auth;
 import ch.sprudello.scanister.achievement.AchievementRepository;
 import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.collection.WishlistRepository;
+import ch.sprudello.scanister.feed.FeedService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
@@ -36,6 +37,7 @@ public class AdminController {
   private final Clock clock;
   private final AchievementService achievementService;
   private final AchievementRepository achievementRepository;
+  private final FeedService feedService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AdminController(
@@ -48,7 +50,8 @@ public class AdminController {
       WishlistRepository wishlistRepository,
       Clock clock,
       AchievementService achievementService,
-      AchievementRepository achievementRepository) {
+      AchievementRepository achievementRepository,
+      FeedService feedService) {
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
     this.passkeyRepository = passkeyRepository;
@@ -59,6 +62,7 @@ public class AdminController {
     this.clock = clock;
     this.achievementService = achievementService;
     this.achievementRepository = achievementRepository;
+    this.feedService = feedService;
   }
 
   @GetMapping({"", "/"})
@@ -180,6 +184,7 @@ public class AdminController {
       }
     }
 
+    feedService.beforeMutation();
     Instant now = clock.instant();
     if (role != null && !role.equals(target.role())) {
       userRepository.updateRole(id, role);
@@ -199,6 +204,7 @@ public class AdminController {
             .orElseThrow(
                 () -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     return ResponseEntity.ok(userMap(updated));
   }
 
@@ -226,14 +232,17 @@ public class AdminController {
           HttpStatus.CONFLICT, "LAST_ADMIN", "Cannot demote or disable the last active admin");
     }
 
+    feedService.beforeMutation();
     Instant now = clock.instant();
     userRepository.markDeleted(id, now);
     sessionRepository.deleteByUserId(id);
     passkeyRepository.deleteByUserId(id);
     wishlistRepository.deleteByUserId(id);
     achievementRepository.deleteByUserId(id);
+    feedService.anonymizeActor(id);
 
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     return ResponseEntity.noContent().build();
   }
 

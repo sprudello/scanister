@@ -85,6 +85,7 @@ class AccountPasskeyIntegrationTest {
 
   @BeforeEach
   void resetDatabase() {
+    jdbcTemplate.update("DELETE FROM feed_events");
     mockMvc =
         MockMvcBuilders.webAppContextSetup(webApplicationContext)
             .addFilters(requestLoggingFilter, authFilter)

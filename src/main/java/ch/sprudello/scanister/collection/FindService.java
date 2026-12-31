@@ -8,6 +8,7 @@ import ch.sprudello.scanister.catalog.BrandRepository;
 import ch.sprudello.scanister.catalog.CanonicalResolver;
 import ch.sprudello.scanister.catalog.EditionRepository;
 import ch.sprudello.scanister.catalog.FlavourRepository;
+import ch.sprudello.scanister.feed.FeedService;
 import ch.sprudello.scanister.photos.PhotoRepository;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
@@ -35,6 +36,7 @@ public class FindService {
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
   private final AchievementService achievementService;
+  private final FeedService feedService;
 
   public FindService(
       FindRepository findRepository,
@@ -46,7 +48,8 @@ public class FindService {
       EffectiveTimeCalculator effectiveTimeCalculator,
       Clock clock,
       SyncChangeRecorder changeRecorder,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      FeedService feedService) {
     this.findRepository = findRepository;
     this.photoRepository = photoRepository;
     this.editionRepository = editionRepository;
@@ -57,6 +60,7 @@ public class FindService {
     this.clock = clock;
     this.changeRecorder = changeRecorder;
     this.achievementService = achievementService;
+    this.feedService = feedService;
   }
 
   /** Creates a find for the authenticated user on an active edition with one of their photos. */
@@ -128,6 +132,8 @@ public class FindService {
     Instant receivedAt = clock.instant();
     Instant effectiveFoundAt = effectiveTimeCalculator.effectiveFoundAt(clientFoundAt, receivedAt);
 
+    feedService.beforeMutation();
+
     String findId;
     try {
       // Persist clientFoundAt (defaulting to receivedAt when absent) so the stored/returned value
@@ -159,10 +165,13 @@ public class FindService {
 
     recomputeEditionDiscoveryState(editionId);
 
+    feedService.recordFindEvent(authUser, editionId, findId);
+
     changeRecorder.recordFind(findId);
     changeRecorder.recordEdition(editionId);
 
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     return findDto(findRepository.findById(findId).orElseThrow());
   }
 

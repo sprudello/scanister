@@ -127,7 +127,7 @@ class AchievementSeedIntegrationTest {
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history", Integer.class))
-        .isEqualTo(16);
+        .isEqualTo(17);
   }
 
   @Test

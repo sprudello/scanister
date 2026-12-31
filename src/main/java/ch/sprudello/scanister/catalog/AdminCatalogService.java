@@ -3,6 +3,7 @@ package ch.sprudello.scanister.catalog;
 import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
+import ch.sprudello.scanister.feed.FeedService;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
@@ -30,6 +31,7 @@ public class AdminCatalogService {
   private final CatalogAuditRepository auditRepository;
   private final Clock clock;
   private final AchievementService achievementService;
+  private final FeedService feedService;
 
   public AdminCatalogService(
       EditionRepository editionRepository,
@@ -37,18 +39,21 @@ public class AdminCatalogService {
       SyncChangeRecorder changeRecorder,
       CatalogAuditRepository auditRepository,
       Clock clock,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      FeedService feedService) {
     this.editionRepository = editionRepository;
     this.canonicalResolver = canonicalResolver;
     this.changeRecorder = changeRecorder;
     this.auditRepository = auditRepository;
     this.clock = clock;
     this.achievementService = achievementService;
+    this.feedService = feedService;
   }
 
   /** Soft-deletes an edition (E3-S5). */
   @Transactional
   public Map<String, Object> deleteEdition(String id, String adminId) {
+    feedService.beforeMutation();
     EditionRepository.EditionRecord edition =
         editionRepository
             .findById(id)
@@ -104,6 +109,7 @@ public class AdminCatalogService {
     auditRepository.insert("EDITION_DELETE", id, adminId, now);
 
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("id", edition.id());
     map.put("name", edition.name());
@@ -118,6 +124,7 @@ public class AdminCatalogService {
   /** Restores a soft-deleted edition (E3-S5). */
   @Transactional
   public Map<String, Object> restoreEdition(String id, String adminId) {
+    feedService.beforeMutation();
     EditionRepository.EditionRecord edition =
         editionRepository
             .findById(id)
@@ -210,6 +217,7 @@ public class AdminCatalogService {
     auditRepository.insert("EDITION_RESTORE", id, adminId, now);
 
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("id", edition.id());
     map.put("name", edition.name());

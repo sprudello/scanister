@@ -8,6 +8,7 @@ import ch.sprudello.scanister.catalog.CatalogService;
 import ch.sprudello.scanister.collection.FindService;
 import ch.sprudello.scanister.collection.WishlistService;
 import ch.sprudello.scanister.common.JsonBody;
+import ch.sprudello.scanister.feed.FeedService;
 import ch.sprudello.scanister.photos.PhotoRepository;
 import ch.sprudello.scanister.photos.PhotoService;
 import com.webauthn4j.converter.util.ObjectConverter;
@@ -58,6 +59,7 @@ public class MutationService {
   private final Clock clock;
   private final TransactionTemplate transactionTemplate;
   private final AchievementService achievementService;
+  private final FeedService feedService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public MutationService(
@@ -68,7 +70,8 @@ public class MutationService {
       WishlistService wishlistService,
       PlatformTransactionManager transactionManager,
       Clock clock,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      FeedService feedService) {
     this.mutationRepository = mutationRepository;
     this.catalogService = catalogService;
     this.findService = findService;
@@ -77,6 +80,7 @@ public class MutationService {
     this.transactionTemplate = new TransactionTemplate(transactionManager);
     this.clock = clock;
     this.achievementService = achievementService;
+    this.feedService = feedService;
   }
 
   /**
@@ -248,6 +252,10 @@ public class MutationService {
               return null;
             }
 
+            if (!"WISHLIST_ADD".equals(type) && !"WISHLIST_REMOVE".equals(type)) {
+              feedService.beforeMutation();
+            }
+
             Map<String, Object> applied =
                 switch (type) {
                   case "CREATE_BRAND" -> createBrand(payload, user.id());
@@ -328,6 +336,7 @@ public class MutationService {
 
             if (!"WISHLIST_ADD".equals(type) && !"WISHLIST_REMOVE".equals(type)) {
               achievementService.evaluateAfterMutation();
+              feedService.afterMutation();
             }
             mutationRepository.insertResult(
                 user.id(), clientMutationId, writeResult(type, applied), clock.instant());

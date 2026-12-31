@@ -1,6 +1,7 @@
 package ch.sprudello.scanister.auth;
 
 import ch.sprudello.scanister.achievement.AchievementService;
+import ch.sprudello.scanister.feed.FeedService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -41,6 +42,7 @@ public class AuthController {
   private final AuthProperties authProperties;
   private final Clock clock;
   private final AchievementService achievementService;
+  private final FeedService feedService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AuthController(
@@ -54,7 +56,8 @@ public class AuthController {
       ClientIpResolver clientIpResolver,
       AuthProperties authProperties,
       Clock clock,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      FeedService feedService) {
     this.userRepository = userRepository;
     this.passkeyRepository = passkeyRepository;
     this.challengeRepository = challengeRepository;
@@ -66,6 +69,7 @@ public class AuthController {
     this.authProperties = authProperties;
     this.clock = clock;
     this.achievementService = achievementService;
+    this.feedService = feedService;
   }
 
   @GetMapping("/status")
@@ -295,6 +299,7 @@ public class AuthController {
         throw new ApiException(HttpStatus.CONFLICT, "SETUP_COMPLETE", "Setup is already complete");
       }
 
+      feedService.beforeMutation();
       String userId;
       try {
         userId = userRepository.insert(displayName, "ADMIN", now);
@@ -304,6 +309,7 @@ public class AuthController {
             HttpStatus.CONFLICT, "DISPLAY_NAME_TAKEN", "Display name is already taken");
       }
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
 
       try {
         passkeyRepository.insert(
@@ -433,6 +439,7 @@ public class AuthController {
       throw new ApiException(HttpStatus.GONE, "INVITE_USED", "Invite link has already been used");
     }
 
+    feedService.beforeMutation();
     String userId;
     try {
       userId = userRepository.insert(displayName, "MEMBER", now);
@@ -442,6 +449,7 @@ public class AuthController {
           HttpStatus.CONFLICT, "DISPLAY_NAME_TAKEN", "Display name is already taken");
     }
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
 
     try {
       passkeyRepository.insert(

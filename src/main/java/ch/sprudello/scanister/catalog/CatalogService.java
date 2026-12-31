@@ -4,6 +4,7 @@ import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.collection.FindRepository;
+import ch.sprudello.scanister.feed.FeedService;
 import ch.sprudello.scanister.points.PointsService;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
@@ -36,6 +37,7 @@ public class CatalogService {
   private final SyncChangeRecorder changeRecorder;
   private final PointsService pointsService;
   private final AchievementService achievementService;
+  private final FeedService feedService;
 
   public CatalogService(
       BrandRepository brandRepository,
@@ -48,7 +50,8 @@ public class CatalogService {
       Clock clock,
       SyncChangeRecorder changeRecorder,
       PointsService pointsService,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      FeedService feedService) {
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
     this.editionRepository = editionRepository;
@@ -60,6 +63,7 @@ public class CatalogService {
     this.changeRecorder = changeRecorder;
     this.pointsService = pointsService;
     this.achievementService = achievementService;
+    this.feedService = feedService;
   }
 
   /** Validates a name: stripped, non-empty, ≤120 code points, contains letters or digits. */
@@ -110,6 +114,7 @@ public class CatalogService {
 
   @Transactional
   public Map<String, Object> createBrand(String name, String source, String createdBy) {
+    feedService.beforeMutation();
     String trimmedName = validateName(name);
     String validatedSource = validateSource(source);
     String normalizedName = NameNormalizer.normalize(trimmedName);
@@ -128,6 +133,7 @@ public class CatalogService {
       BrandRepository.BrandRecord brand = brandRepository.findById(id).orElseThrow();
       changeRecorder.recordBrand(id);
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
       return brandMap(brand);
     } catch (DataIntegrityViolationException e) {
       throw new ApiException(
@@ -181,6 +187,7 @@ public class CatalogService {
   @Transactional
   public Map<String, Object> createFlavour(
       String brandId, String name, String source, String createdBy) {
+    feedService.beforeMutation();
     String trimmedName = validateName(name);
     String validatedSource = validateSource(source);
 
@@ -214,6 +221,7 @@ public class CatalogService {
       FlavourRepository.FlavourRecord flavour = flavourRepository.findById(id).orElseThrow();
       changeRecorder.recordFlavour(id);
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
       return flavourMap(flavour);
     } catch (DataIntegrityViolationException e) {
       throw new ApiException(
@@ -286,6 +294,7 @@ public class CatalogService {
   @Transactional
   public Map<String, Object> createEdition(
       String flavourId, String editionTypeRaw, String name, String source, String createdBy) {
+    feedService.beforeMutation();
     // Parse the optional edition type (E11-S3): trimmed uppercase; null/blank means omitted. Only
     // STANDARD and SPECIAL are accepted.
     String editionType = parseEditionType(editionTypeRaw);
@@ -384,6 +393,7 @@ public class CatalogService {
       EditionRepository.EditionRecord edition = editionRepository.findById(id).orElseThrow();
       changeRecorder.recordEdition(id);
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
       return editionSummaryMap(edition);
     } catch (DataIntegrityViolationException e) {
       if (EditionRepository.TYPE_STANDARD.equals(effectiveEditionType)) {
@@ -684,6 +694,7 @@ public class CatalogService {
   @Transactional
   public Map<String, Object> createEan(
       String code, String flavourId, String editionId, String source, String createdBy) {
+    feedService.beforeMutation();
     String validatedCode = validateEanCode(code);
     String validatedSource = validateSource(source);
 
@@ -716,6 +727,7 @@ public class CatalogService {
         findMatchingTarget(rows, hasFlavour, flavourId, editionId);
     if (matching.isPresent()) {
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
       return eanLookupMap(matching.get(), true);
     }
 
@@ -735,6 +747,7 @@ public class CatalogService {
       EanRepository.EanRecord created =
           readBackCreatedRow(validatedCode, hasFlavour, flavourId, editionId);
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
       return eanLookupMap(created, false);
     } catch (DataIntegrityViolationException e) {
       // Race condition: another request inserted the same canonical target concurrently. Re-read
@@ -744,6 +757,7 @@ public class CatalogService {
           findMatchingTarget(raced, hasFlavour, flavourId, editionId);
       if (racedMatch.isPresent()) {
         achievementService.evaluateAfterMutation();
+        feedService.afterMutation();
         return eanLookupMap(racedMatch.get(), true);
       }
       // Not a duplicate target after all (e.g. FK violation): rethrow the original error.
@@ -759,6 +773,7 @@ public class CatalogService {
   @Transactional
   public Map<String, Object> reassignEan(
       String code, String flavourId, String editionId, String source, String userId) {
+    feedService.beforeMutation();
     String validatedCode = validateEanCode(code);
     String validatedSource = validateSource(source);
 
@@ -791,6 +806,7 @@ public class CatalogService {
         findMatchingTarget(rows, hasFlavour, flavourId, editionId);
     if (matching.isPresent() && rows.size() == 1) {
       achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
       return eanLookupMap(matching.get(), true);
     }
 
@@ -825,6 +841,7 @@ public class CatalogService {
     EanRepository.EanRecord created =
         readBackCreatedRow(validatedCode, hasFlavour, flavourId, editionId);
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     return eanLookupMap(created, false);
   }
 

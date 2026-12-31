@@ -4,6 +4,7 @@ import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.collection.FindRepository;
+import ch.sprudello.scanister.feed.FeedService;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
@@ -31,6 +32,7 @@ public class MergeService {
   private final SyncChangeRecorder changeRecorder;
   private final Clock clock;
   private final AchievementService achievementService;
+  private final FeedService feedService;
 
   public MergeService(
       EditionRepository editionRepository,
@@ -39,7 +41,8 @@ public class MergeService {
       CanonicalResolver canonicalResolver,
       SyncChangeRecorder changeRecorder,
       Clock clock,
-      AchievementService achievementService) {
+      AchievementService achievementService,
+      FeedService feedService) {
     this.editionRepository = editionRepository;
     this.mergeRepository = mergeRepository;
     this.findRepository = findRepository;
@@ -47,6 +50,7 @@ public class MergeService {
     this.changeRecorder = changeRecorder;
     this.clock = clock;
     this.achievementService = achievementService;
+    this.feedService = feedService;
   }
 
   /**
@@ -58,6 +62,7 @@ public class MergeService {
    */
   @Transactional
   public Map<String, Object> merge(String sourceId, String rawTargetId, String mergedBy) {
+    feedService.beforeMutation();
     if (rawTargetId == null || rawTargetId.isBlank()) {
       throw new ApiException(
           HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "targetEditionId must not be empty");
@@ -106,6 +111,7 @@ public class MergeService {
       String canonicalSource = canonicalResolver.resolveCanonicalId(source.id());
       if (targetId.equals(existing.get().targetEditionId()) || targetId.equals(canonicalSource)) {
         achievementService.evaluateAfterMutation();
+        feedService.afterMutation();
         return mergeMap(existing.get());
       }
       throw mergedEditionException(canonicalSource);
@@ -123,6 +129,7 @@ public class MergeService {
     recomputeCluster(target.id());
 
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     return mergeMap(mergeRepository.findById(recordId).orElseThrow());
   }
 
@@ -141,6 +148,7 @@ public class MergeService {
    */
   @Transactional
   public Map<String, Object> undo(String mergeId, String undoneBy) {
+    feedService.beforeMutation();
     EditionMergeRepository.MergeRecord record =
         mergeRepository
             .findById(mergeId)
@@ -191,6 +199,7 @@ public class MergeService {
     recomputeCluster(target.id());
 
     achievementService.evaluateAfterMutation();
+    feedService.afterMutation();
     return mergeMap(mergeRepository.findById(mergeId).orElseThrow());
   }
 
