@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -39,6 +40,7 @@ public class AuthController {
   private final ClientIpResolver clientIpResolver;
   private final AuthProperties authProperties;
   private final Clock clock;
+  private final AchievementService achievementService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AuthController(
@@ -51,7 +53,8 @@ public class AuthController {
       InviteRepository inviteRepository,
       ClientIpResolver clientIpResolver,
       AuthProperties authProperties,
-      Clock clock) {
+      Clock clock,
+      AchievementService achievementService) {
     this.userRepository = userRepository;
     this.passkeyRepository = passkeyRepository;
     this.challengeRepository = challengeRepository;
@@ -62,6 +65,7 @@ public class AuthController {
     this.clientIpResolver = clientIpResolver;
     this.authProperties = authProperties;
     this.clock = clock;
+    this.achievementService = achievementService;
   }
 
   @GetMapping("/status")
@@ -299,6 +303,7 @@ public class AuthController {
         throw new ApiException(
             HttpStatus.CONFLICT, "DISPLAY_NAME_TAKEN", "Display name is already taken");
       }
+      achievementService.evaluateAfterMutation();
 
       try {
         passkeyRepository.insert(
@@ -436,6 +441,7 @@ public class AuthController {
       throw new ApiException(
           HttpStatus.CONFLICT, "DISPLAY_NAME_TAKEN", "Display name is already taken");
     }
+    achievementService.evaluateAfterMutation();
 
     try {
       passkeyRepository.insert(

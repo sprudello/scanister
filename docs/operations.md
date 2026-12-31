@@ -66,7 +66,7 @@ Every variable is documented in [`.env.example`](../.env.example). Copy it to `.
 | `VAPID_PRIVATE_KEY` | *(required)* | VAPID private key for Web Push notifications. Generate with `npx web-push generate-vapid-keys`. Set real values in `.env`; never commit `.env`. |
 | `VAPID_SUBJECT` | `mailto:you@example.com` | Contact email for VAPID push service registration. |
 | `PUSH_COOLDOWN_MINUTES` | `15` | Minimum minutes between push notifications to the same user (aggregates on next mutation). |
-| `GROUP_TIME_ZONE` | `Europe/Zurich` | IANA time zone used for Wrapped year boundaries (timestamps stay UTC; DST-aware via ZoneId). |
+| `GROUP_TIME_ZONE` | `Europe/Zurich` | IANA time zone used for Wrapped year boundaries and for achievement local-time rules (E6-S1; timestamps stay UTC; DST-aware via ZoneId). Validated as an IANA zone at startup. |
 | `SWAGGER_UI_ENABLED` | `false` | Enable interactive Swagger UI and OpenAPI docs (`/swagger-ui.html`, `/v3/api-docs`); set `true` to enable both. |
 
 ## Reverse proxy and HTTPS
@@ -178,7 +178,7 @@ Admins can disable, enable, or delete members through **Settings → Admin → M
 
 - **Disable:** user cannot log in; existing sessions are invalidated; their data (discoveries, collection, achievements) is retained.
 - **Enable:** re-enables a disabled account.
-- **Delete:** permanently removes the account, sessions, passkeys, push subscriptions, wishlist, and extra photos. Discoveries are kept as "Former member" with title photo/attribution preserved; rarity/points are recomputed; feed shows Former member; achievements rows are deleted.
+- **Delete:** permanently removes the account, sessions, passkeys, push subscriptions, wishlist, and extra photos. Discoveries are kept as "Former member" with title photo/attribution preserved; rarity/points are recomputed; feed shows Former member; deletion of achievements rows is pending E6-S3 (currently preserved by the admin soft delete, which does not fire the `ON DELETE CASCADE` foreign key).
 
 **Last-admin guard:** the last active admin cannot be disabled or deleted. Promote another member to admin first if needed.
 
@@ -203,7 +203,7 @@ When a member deletes their own account:
 - Rarity/points are recomputed for all members.
 - Sessions, passkeys, push subscriptions, wishlist, and extra photos are deleted.
 - Feed shows Former member for their discoveries.
-- Achievements rows are deleted (but feed keeps a snapshot).
+- Deletion of achievements rows is pending E6-S3 (currently preserved by the admin soft delete), but feed keeps a snapshot.
 
 ### Enable Open Food Facts contributions (optional)
 

@@ -14,7 +14,7 @@ Detailed behavior of each feature. Update the relevant section whenever a story 
   - [Pending scans (E2-S5)](#pending-scans-e2-s5)
 - [Catalogue, search, wish list, compare](#catalogue-search-wish-list-compare)
 - [Points and ranking](#points-and-ranking)
-- [Achievements](#achievements)
+- [Achievements (E6-S1)](#achievements-e6-s1)
 - [Feed, push, Wrapped](#feed-push-wrapped)
 - [Accounts and privacy](#accounts-and-privacy)
 - [Backup and restore](#backup-and-restore)
@@ -764,18 +764,35 @@ Implemented in E4-S3. The API client [`frontend/src/api/points.ts`](../frontend/
 - **Leaderboard route (`/leaderboard`):** authenticated member route rendered with a back button ("← Back", returns to the Me tab: sets the tab to `me` and navigates to `/`, so deep-linked visits land on Me, not Catalogue) and `<Leaderboard />`; the SPA fallback `PageController` serves it on refresh/deep links, and an unauthenticated direct visit shows the auth screen (client guard). The Me tab has a secondary "Leaderboard" button navigating there. Tapping a breakdown edition row still navigates to the edition page (the existing edition-page Back returns to the catalogue).
 - **Leaderboard (`Leaderboard`, `frontend/src/points/Leaderboard.tsx`):** self-fetches `getRanking()` with loading ("Loading leaderboard…"), error+retry ("Could not load the leaderboard." or ApiError message) and empty ("No active members yet.") states; heading "Leaderboard". Rows follow the order returned by `/api/ranking` (sequential ranks, ties in tie-break order): visible "#1" (aria-hidden) with screen-reader text "Rank 1" (sr-only), display name plus a gold "You" badge for the current user, stats "{owned} owned · {discoveries} discoveries", and a decorative ★ before the gold points ("{points} points"/"1 point"). The current user's row is highlighted with a gold accent border and `data-current-user="true"` (other rows false). Since E5-S4 each row is a button whose accessible name starts with a screen-reader-only "View {name}'s collection" prefix followed by the visible row content (no overriding `aria-label`) navigating to `/members/{userId}` (see [Member collections (E5-S4)](#member-collections-e5-s4)). Rows ≥44px; gold accents used sparingly.
 
-## Achievements
+## Achievements (E6-S1)
 
-50 data-driven achievement definitions in [`docs/achievements.md`](achievements.md). 11 are secret (hidden until earned). Tiers: bronze, silver, gold.
+50 data-driven achievement definitions in [`docs/achievements.md`](achievements.md), seeded at startup from `src/main/resources/achievements.json` into the `achievements` table (migration `src/main/resources/db/migration/V16__achievements.sql`; seeder `src/main/java/ch/sprudello/scanister/achievement/AchievementSeeder.java`). `achievements.json` is the source of truth for seeded definitions: the startup upsert updates those fields idempotently, extra DB-only definitions are kept, and earned rows are never touched. The seeder validates every definition before upserting (non-blank `code`/`name`/`description`/`icon`/`ruleType`, non-null `ruleConfig`, `tier` in `BRONZE`/`SILVER`/`GOLD`, `sortOrder >= 1`, no duplicate codes, and a rule type supported by `RuleEngine`); an invalid definition fails startup with an `IllegalStateException` naming the index and reason, plus the code only for non-secret definitions. `AchievementRepository.upsertAll` is `@Transactional`, so a failing row rolls back the whole seed. 11 are secret. Tiers: bronze, silver, gold. The 50 active definitions are returned sorted by `sortOrder` (`src/main/java/ch/sprudello/scanister/achievement/AchievementRepository.java`).
 
-**Rules:**
+### API (E6-S1)
 
-- Rules are data, not code; achievements are evaluated synchronously on mutations and on read.
-- Earned rows never revoked on merge/undo (once earned, always earned).
+Implemented by `src/main/java/ch/sprudello/scanister/achievement/AchievementController.java` and `src/main/java/ch/sprudello/scanister/achievement/AchievementService.java`:
+
+- `GET /api/achievements` — returns a JSON array of achievement DTOs. Requires a session (401 `UNAUTHENTICATED` without one); successful responses set `Cache-Control: private, no-store`.
+- `GET /api/achievements/me` — returns `{earnedCount, totalCount, achievements}`, where `achievements` is the same DTO array as above, `totalCount` is the number of active definitions, and `earnedCount` is the number of active definitions with an earned row for the caller. Same session requirement (401 `UNAUTHENTICATED`) and `Cache-Control: private, no-store` header.
+
+DTO keys, in order: `code`, `name`, `description`, `icon`, `tier`, `secret`, `ruleType`, `sortOrder`, `earned`, `earnedAt`, `locked`, `progress`. `description` is the human-readable rule text (the Rule column in `docs/achievements.md`, stored as the definition's `description`).
+
+- **Locked secret placeholder:** for a secret achievement the caller has not earned, `code`, `name`, `description`, `icon`, `tier`, `ruleType` and `sortOrder` are all `null`, `secret` is `true`, `earned` is `false`, `earnedAt` is `null`, `locked` is `true`, and `progress` is `null`. List order still comes from the server array order (definition `sortOrder` order), even though `sortOrder` itself is hidden. Once earned, a secret achievement is fully revealed with its real values, including `tier` and `sortOrder`. `locked` is `true` only for unearned secret placeholders; all unearned rows have `earned` `false` (the frontend uses `earned`).
+- **Progress:** `progress` is `{current, target}` only for an unearned, non-secret count rule when the rule can report progress; it is `null` when the achievement is earned, for locked secrets, and when no progress is available (for example non-count rules, a failed `minActiveMembers` precondition, or an unknown rule type).
+
+### Evaluation (E6-S1)
+
+- Rules are data, not code: 31 rule types in `src/main/java/ch/sprudello/scanister/achievement/rules/` are evaluated by `RuleEngine` against a canonical merged-data snapshot built by `GroupSnapshotLoader` (canonical clusters via `CanonicalResolver`), so rules see merged data, not raw edition rows.
+- Evaluation runs after mutations, at the end of the mutation, inside the mutation's existing transaction: find creation; brand, flavour and edition creation; rename corrections (brand, flavour, edition); EAN add and EAN reassign; merge and undo; edition delete and restore; sync mutations (all types except `WISHLIST_ADD` and `WISHLIST_REMOVE`, including the extra-photo sync mutation `ADD_EDITION_PHOTO`); admin user update (disable/enable) and admin user delete; and registration completion, including invite acceptance. Plain `POST /api/photos` uploads only stage find/edition photos before linking and do not trigger evaluation. The hook is `AchievementService.evaluateAfterMutation()` (`src/main/java/ch/sprudello/scanister/achievement/AchievementService.java`). Evaluation after mutations is deferred and runs once per transaction (`beforeCommit`), with the final state, so nested service mutations do not cause duplicate evaluations.
+- Evaluation runs in the same transaction inside a JDBC savepoint, so an evaluation failure rolls back only the evaluation and never the core mutation; `evaluateAfterMutation()` never throws. When no transaction synchronization is active, the savepoint evaluation runs inside a `TransactionTemplate` so the connection is transaction-bound. Evaluation failure logs record only the exception class name and static context — never raw exception messages or secret identifiers (rule/progress failures for secret definitions log a generic "a secret achievement", non-secret definitions log their code).
+- Lazy catch-up: both `GET /api/achievements` and `GET /api/achievements/me` first evaluate the calling user (in a savepoint, failures swallowed) before building the response, so reads can earn achievements without a preceding mutation.
+- Earned rows are insert-only: `INSERT OR IGNORE` into `user_achievements` (`AchievementRepository.insertEarnedIfAbsent`), so earned rows are never revoked on merge/undo (once earned, always earned).
 - **Minimum active members precondition:** PODIUM, LEADER_OF_THE_PACK, TRENDSETTER, RARE_FIND, RARITY_HUNTER, CROWN_JEWEL, DUST_COLLECTOR can only be earned while the group has at least 5 active members (rule config `minActiveMembers=5`); once earned they stay if the group later drops below 5.
 - **MIRROR_CODE rule:** EAN contains a palindrome of at least 5 consecutive digits (rule type `EAN_CONTAINS_PALINDROME`).
-- No drinking amount/speed or per-day quantities (no "drink 10 cans in a day" achievements).
-- Account deletion cascades earned rows (deleted), but feed keeps a snapshot of the achievement name/tier at the time it was earned.
+- Local-time rules (`TIME_WINDOW`, `EXACT_TIME`) use the group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`; `src/main/java/ch/sprudello/scanister/config/GroupTimeZoneConfig.java`).
+- Newly earned achievements are reported to `AchievementEarnedHook` (`src/main/java/ch/sprudello/scanister/achievement/AchievementEarnedHook.java`); E6-S1 defines the interface only — the feed implementation that consumes it arrives in E7-S1. Hook contract: implementations must do plain database work through `JdbcTemplate`/JDBC joining the caller's current transaction, must not be annotated `@Transactional` (a thrown exception from a participating `@Transactional` method marks the outer transaction rollback-only), and must not perform external side effects. Hook invocation happens inside the evaluation savepoint, so a failure rolls back the evaluation part (earned rows and hook database writes) while the core mutation commits, and the next mutation/read retries. No drinking amount/speed or per-day quantities (no "drink 10 cans in a day" achievements).
+- **Rule semantics:** `EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT` counts non-deleted extra photos (not linked to a find, not title photos) added by a member to an edition the member owns (has a find on the cluster) that was discovered by another member; `DISCOVERY_RANK`/`POINTS_RANK` require at least one discovery / one owned edition; `CREATED_EDITION_COUNT` counts non-deleted edition rows created by the user, including merged aliases even when an ancestor or canonical edition is soft-deleted (soft-deleted edition rows are excluded); `EAN_CONTAINS`/`EAN_CONTAINS_PALINDROME` check the found edition's cluster EANs plus flavour-targeted EANs (not edition-specific EANs of sibling editions); `FIRST_GROUP_FIND` uses the earliest find in the whole group across all finds (including former members and soft-deleted editions); `SOLE_OWNER_DAYS` requires being sole active owner and accounts for other members' finds and their disabled/deleted time; `CROWD_PLEASER` (`DISCOVERED_EDITION_OWNERS`) counts active owners; `EAN_MAPPINGS_ADDED` counts current `ean` rows by `created_by` and reassigning an EAN credits the reassigner.
+- Earned rows are preserved by the current admin soft delete: `AdminController.deleteUser` soft-deletes the user row, so the `ON DELETE CASCADE` foreign key in `V16__achievements.sql` does not fire. E6-S3 will implement the explicit deletion of earned rows in `AdminController.deleteUser` (via `AchievementRepository.deleteByUserId`).
 
 ## Feed, push, Wrapped
 
@@ -838,13 +855,13 @@ When a member deletes their own account:
 - **Collection removed:** finds without discovery bonus are deleted.
 - **Rarity/points recomputed:** all members' scores are recalculated.
 - **Sessions, passkeys, push subscriptions, wishlist, extra photos deleted.** (Note: soft deletes do not fire the `wishlist_items` FK cascade — only hard row deletes do. Admin delete explicitly deletes the user's wishlist rows; the self-deletion story must also delete them explicitly per [ADR-014](adr/ADR-014-account-deletion-keeps-discoveries-as-former-member.md) — see [Wish list](#wish-list).)
-- **Feed keeps snapshot:** achievements rows are deleted, but feed events retain a snapshot of the achievement name/tier at the time it was earned.
+- **Feed keeps snapshot:** deletion of achievements rows is pending E6-S3 (currently preserved by the admin soft delete; see [Achievements](#achievements-e6-s1)), but feed events retain a snapshot of the achievement name/tier at the time it was earned.
 
 ### Admin disable/enable/delete
 
 - **Disable:** user cannot log in; existing sessions invalidated; data retained.
 - **Enable:** re-enables a disabled account.
-- **Delete:** permanently removes account, sessions, passkeys, push subscriptions, wishlist, extra photos (the wishlist rows are deleted explicitly — soft deletes do not fire the `wishlist_items` FK cascade). Discoveries kept as "Former member" with title photo/attribution preserved; rarity/points recomputed; feed shows Former member; achievements rows deleted.
+- **Delete:** permanently removes account, sessions, passkeys, push subscriptions, wishlist, extra photos (the wishlist rows are deleted explicitly — soft deletes do not fire the `wishlist_items` FK cascade). Discoveries kept as "Former member" with title photo/attribution preserved; rarity/points recomputed; feed shows Former member; deletion of achievements rows is pending E6-S3 (currently preserved by the admin soft delete — see [Achievements](#achievements-e6-s1)).
 
 **Last-admin guard:** the last active admin cannot be disabled or deleted. Promote another member to admin first if needed.
 

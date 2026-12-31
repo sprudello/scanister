@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.catalog;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
@@ -27,6 +28,7 @@ public class CorrectionService {
   private final CanonicalResolver canonicalResolver;
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
+  private final AchievementService achievementService;
 
   public CorrectionService(
       BrandRepository brandRepository,
@@ -35,7 +37,8 @@ public class CorrectionService {
       ContentRevisionRepository revisionRepository,
       CanonicalResolver canonicalResolver,
       Clock clock,
-      SyncChangeRecorder changeRecorder) {
+      SyncChangeRecorder changeRecorder,
+      AchievementService achievementService) {
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
     this.editionRepository = editionRepository;
@@ -43,6 +46,7 @@ public class CorrectionService {
     this.canonicalResolver = canonicalResolver;
     this.clock = clock;
     this.changeRecorder = changeRecorder;
+    this.achievementService = achievementService;
   }
 
   @Transactional
@@ -54,6 +58,7 @@ public class CorrectionService {
 
     // No-op: same trimmed name; nothing is updated, recorded or synced.
     if (trimmedName.equals(brand.name())) {
+      achievementService.evaluateAfterMutation();
       return brandMap(brand);
     }
 
@@ -87,6 +92,7 @@ public class CorrectionService {
       changeRecorder.recordEdition(editionId);
     }
 
+    achievementService.evaluateAfterMutation();
     return brandMap(brandRepository.findById(id).orElseThrow());
   }
 
@@ -99,6 +105,7 @@ public class CorrectionService {
 
     // No-op: same trimmed name; nothing is updated, recorded or synced.
     if (trimmedName.equals(flavour.name())) {
+      achievementService.evaluateAfterMutation();
       return flavourMap(flavour);
     }
 
@@ -136,6 +143,7 @@ public class CorrectionService {
       changeRecorder.recordEdition(editionId);
     }
 
+    achievementService.evaluateAfterMutation();
     return flavourMap(flavourRepository.findById(id).orElseThrow());
   }
 
@@ -170,6 +178,7 @@ public class CorrectionService {
 
     // No-op: same trimmed name; nothing is updated, recorded or synced.
     if (trimmedName.equals(edition.name())) {
+      achievementService.evaluateAfterMutation();
       return editionMap(edition);
     }
 
@@ -210,6 +219,7 @@ public class CorrectionService {
 
     changeRecorder.recordEdition(id);
 
+    achievementService.evaluateAfterMutation();
     return editionMap(editionRepository.findById(id).orElseThrow());
   }
 

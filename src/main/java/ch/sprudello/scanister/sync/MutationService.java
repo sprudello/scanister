@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.sync;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.auth.Timestamps;
@@ -56,6 +57,7 @@ public class MutationService {
   private final WishlistService wishlistService;
   private final Clock clock;
   private final TransactionTemplate transactionTemplate;
+  private final AchievementService achievementService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public MutationService(
@@ -65,7 +67,8 @@ public class MutationService {
       PhotoService photoService,
       WishlistService wishlistService,
       PlatformTransactionManager transactionManager,
-      Clock clock) {
+      Clock clock,
+      AchievementService achievementService) {
     this.mutationRepository = mutationRepository;
     this.catalogService = catalogService;
     this.findService = findService;
@@ -73,6 +76,7 @@ public class MutationService {
     this.wishlistService = wishlistService;
     this.transactionTemplate = new TransactionTemplate(transactionManager);
     this.clock = clock;
+    this.achievementService = achievementService;
   }
 
   /**
@@ -322,6 +326,9 @@ public class MutationService {
                           HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Unsupported mutation type");
                 };
 
+            if (!"WISHLIST_ADD".equals(type) && !"WISHLIST_REMOVE".equals(type)) {
+              achievementService.evaluateAfterMutation();
+            }
             mutationRepository.insertResult(
                 user.id(), clientMutationId, writeResult(type, applied), clock.instant());
             return applied;

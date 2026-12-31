@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.collection;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.auth.Timestamps;
@@ -33,6 +34,7 @@ public class FindService {
   private final EffectiveTimeCalculator effectiveTimeCalculator;
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
+  private final AchievementService achievementService;
 
   public FindService(
       FindRepository findRepository,
@@ -43,7 +45,8 @@ public class FindService {
       CanonicalResolver canonicalResolver,
       EffectiveTimeCalculator effectiveTimeCalculator,
       Clock clock,
-      SyncChangeRecorder changeRecorder) {
+      SyncChangeRecorder changeRecorder,
+      AchievementService achievementService) {
     this.findRepository = findRepository;
     this.photoRepository = photoRepository;
     this.editionRepository = editionRepository;
@@ -53,6 +56,7 @@ public class FindService {
     this.effectiveTimeCalculator = effectiveTimeCalculator;
     this.clock = clock;
     this.changeRecorder = changeRecorder;
+    this.achievementService = achievementService;
   }
 
   /** Creates a find for the authenticated user on an active edition with one of their photos. */
@@ -158,6 +162,7 @@ public class FindService {
     changeRecorder.recordFind(findId);
     changeRecorder.recordEdition(editionId);
 
+    achievementService.evaluateAfterMutation();
     return findDto(findRepository.findById(findId).orElseThrow());
   }
 

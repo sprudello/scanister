@@ -1,0 +1,714 @@
+[
+  {
+    "code": "FIRST_CAN",
+    "name": "First Can",
+    "description": "Own 1 edition",
+    "icon": "can",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "OWNED_COUNT",
+    "ruleConfig": {
+      "target": 1
+    },
+    "active": true,
+    "sortOrder": 1
+  },
+  {
+    "code": "STARTER_SHELF",
+    "name": "Starter Shelf",
+    "description": "Own 5 editions",
+    "icon": "can",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "OWNED_COUNT",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 2
+  },
+  {
+    "code": "GROWING_COLLECTION",
+    "name": "Growing Collection",
+    "description": "Own 25 editions",
+    "icon": "can",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "OWNED_COUNT",
+    "ruleConfig": {
+      "target": 25
+    },
+    "active": true,
+    "sortOrder": 3
+  },
+  {
+    "code": "COLLECTORS_WALL",
+    "name": "Collector's Wall",
+    "description": "Own 100 editions",
+    "icon": "can",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "OWNED_COUNT",
+    "ruleConfig": {
+      "target": 100
+    },
+    "active": true,
+    "sortOrder": 4
+  },
+  {
+    "code": "MUSEUM_WING",
+    "name": "Museum Wing",
+    "description": "Own 250 editions",
+    "icon": "can",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "OWNED_COUNT",
+    "ruleConfig": {
+      "target": 250
+    },
+    "active": true,
+    "sortOrder": 5
+  },
+  {
+    "code": "FOUNDING_CAN",
+    "name": "Founding Can",
+    "description": "First find in the whole group",
+    "icon": "flag",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "FIRST_GROUP_FIND",
+    "ruleConfig": {},
+    "active": true,
+    "sortOrder": 6
+  },
+  {
+    "code": "FIRST_DISCOVERY",
+    "name": "First Discovery",
+    "description": "Discover 1 edition",
+    "icon": "magnifier",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "DISCOVERY_COUNT",
+    "ruleConfig": {
+      "target": 1
+    },
+    "active": true,
+    "sortOrder": 7
+  },
+  {
+    "code": "TRAILBLAZER",
+    "name": "Trailblazer",
+    "description": "Discover 5 editions",
+    "icon": "magnifier",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "DISCOVERY_COUNT",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 8
+  },
+  {
+    "code": "PATHFINDER",
+    "name": "Pathfinder",
+    "description": "Discover 15 editions",
+    "icon": "magnifier",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "DISCOVERY_COUNT",
+    "ruleConfig": {
+      "target": 15
+    },
+    "active": true,
+    "sortOrder": 9
+  },
+  {
+    "code": "PIONEER",
+    "name": "Pioneer",
+    "description": "Discover 40 editions",
+    "icon": "magnifier",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "DISCOVERY_COUNT",
+    "ruleConfig": {
+      "target": 40
+    },
+    "active": true,
+    "sortOrder": 10
+  },
+  {
+    "code": "CATALOGUE_BUILDER",
+    "name": "Catalogue Builder",
+    "description": "Create 5 editions (owned or not)",
+    "icon": "pencil",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "CREATED_EDITION_COUNT",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 11
+  },
+  {
+    "code": "CATALOGUE_ARCHITECT",
+    "name": "Catalogue Architect",
+    "description": "Create 25 editions (owned or not)",
+    "icon": "pencil",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "CREATED_EDITION_COUNT",
+    "ruleConfig": {
+      "target": 25
+    },
+    "active": true,
+    "sortOrder": 12
+  },
+  {
+    "code": "FLAVOUR_SCOUT",
+    "name": "Flavour Scout",
+    "description": "Discover editions from 3 different flavours",
+    "icon": "magnifier",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "DISTINCT_DISCOVERED_FLAVOURS",
+    "ruleConfig": {
+      "target": 3
+    },
+    "active": true,
+    "sortOrder": 13
+  },
+  {
+    "code": "BRAND_EXPLORER",
+    "name": "Brand Explorer",
+    "description": "Own editions from 5 different brands",
+    "icon": "globe",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "DISTINCT_OWNED_BRANDS",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 14
+  },
+  {
+    "code": "BRAND_LOYAL",
+    "name": "Brand Loyal",
+    "description": "Own 15 editions from one brand",
+    "icon": "crown",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "SINGLE_BRAND_OWNED_COUNT",
+    "ruleConfig": {
+      "target": 15
+    },
+    "active": true,
+    "sortOrder": 15
+  },
+  {
+    "code": "RARE_FIND",
+    "name": "Rare Find",
+    "description": "While the group has at least 5 active members: own an edition nobody else owns",
+    "icon": "diamond",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "SOLO_OWNED_COUNT",
+    "ruleConfig": {
+      "target": 1,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 16
+  },
+  {
+    "code": "RARITY_HUNTER",
+    "name": "Rarity Hunter",
+    "description": "While the group has at least 5 active members: own 10 editions nobody else owns",
+    "icon": "diamond",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "SOLO_OWNED_COUNT",
+    "ruleConfig": {
+      "target": 10,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 17
+  },
+  {
+    "code": "CROWN_JEWEL",
+    "name": "Crown Jewel",
+    "description": "While the group has at least 5 active members: own 25 editions nobody else owns",
+    "icon": "diamond",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "SOLO_OWNED_COUNT",
+    "ruleConfig": {
+      "target": 25,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 18
+  },
+  {
+    "code": "CROWD_PLEASER",
+    "name": "Crowd Pleaser",
+    "description": "Discover an edition later owned by at least 5 members",
+    "icon": "people",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "DISCOVERED_EDITION_OWNERS",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 19
+  },
+  {
+    "code": "TRENDSETTER",
+    "name": "Trendsetter",
+    "description": "While the group has at least 5 active members: hold the most discoveries in the group at any time",
+    "icon": "crown",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "DISCOVERY_RANK",
+    "ruleConfig": {
+      "rank": 1,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 20
+  },
+  {
+    "code": "PODIUM",
+    "name": "Podium",
+    "description": "While the group has at least 5 active members: reach top 3 in the points ranking",
+    "icon": "podium",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "POINTS_RANK",
+    "ruleConfig": {
+      "rank": 3,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 21
+  },
+  {
+    "code": "LEADER_OF_THE_PACK",
+    "name": "Leader of the Pack",
+    "description": "While the group has at least 5 active members: reach first place in the points ranking",
+    "icon": "crown",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "POINTS_RANK",
+    "ruleConfig": {
+      "rank": 1,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 22
+  },
+  {
+    "code": "FLAVOUR_COMPLETE",
+    "name": "Flavour Complete",
+    "description": "Own all known editions of a flavour (at least 2 editions)",
+    "icon": "check",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "FLAVOUR_COMPLETE",
+    "ruleConfig": {
+      "minEditions": 2
+    },
+    "active": true,
+    "sortOrder": 23
+  },
+  {
+    "code": "FLAVOUR_MASTER",
+    "name": "Flavour Master",
+    "description": "Complete 5 flavours",
+    "icon": "star",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "FLAVOUR_COMPLETE_COUNT",
+    "ruleConfig": {
+      "target": 5,
+      "minEditions": 2
+    },
+    "active": true,
+    "sortOrder": 24
+  },
+  {
+    "code": "BRAND_COMPLETE",
+    "name": "Brand Complete",
+    "description": "Own all known editions of a brand (at least 5 editions)",
+    "icon": "check",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "BRAND_COMPLETE",
+    "ruleConfig": {
+      "minEditions": 5
+    },
+    "active": true,
+    "sortOrder": 25
+  },
+  {
+    "code": "EDITION_EXPERT",
+    "name": "Edition Expert",
+    "description": "Own 5 editions that have their own EAN",
+    "icon": "barcode",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "DIRECT_EAN_OWNED_COUNT",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 26
+  },
+  {
+    "code": "BARCODE_FAMILY",
+    "name": "Barcode Family",
+    "description": "Own editions of a flavour that has 3 or more EANs",
+    "icon": "barcode",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "FLAVOUR_MULTI_EAN_OWNED",
+    "ruleConfig": {
+      "minEans": 3
+    },
+    "active": true,
+    "sortOrder": 27
+  },
+  {
+    "code": "PASSPORT_STAMP",
+    "name": "Passport Stamp",
+    "description": "Add a country to a find",
+    "icon": "flag",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "DISTINCT_FIND_COUNTRIES",
+    "ruleConfig": {
+      "target": 1
+    },
+    "active": true,
+    "sortOrder": 28
+  },
+  {
+    "code": "FIVE_FLAGS",
+    "name": "Five Flags",
+    "description": "Finds in 5 countries",
+    "icon": "flag",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "DISTINCT_FIND_COUNTRIES",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 29
+  },
+  {
+    "code": "WORLD_TOUR",
+    "name": "World Tour",
+    "description": "Finds in 10 countries",
+    "icon": "globe",
+    "tier": "GOLD",
+    "secret": false,
+    "ruleType": "DISTINCT_FIND_COUNTRIES",
+    "ruleConfig": {
+      "target": 10
+    },
+    "active": true,
+    "sortOrder": 30
+  },
+  {
+    "code": "REGULAR",
+    "name": "Regular",
+    "description": "Add a place text to 10 finds",
+    "icon": "pin",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "FINDS_WITH_PLACE_COUNT",
+    "ruleConfig": {
+      "target": 10
+    },
+    "active": true,
+    "sortOrder": 31
+  },
+  {
+    "code": "DAWN_PATROL",
+    "name": "Dawn Patrol",
+    "description": "Find a can between 05:00 and 07:59 local time",
+    "icon": "clock",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "TIME_WINDOW",
+    "ruleConfig": {
+      "startTime": "05:00",
+      "endTime": "07:59"
+    },
+    "active": true,
+    "sortOrder": 32
+  },
+  {
+    "code": "AFTER_HOURS",
+    "name": "After Hours",
+    "description": "Find a can between 22:00 and 23:59 local time",
+    "icon": "clock",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "TIME_WINDOW",
+    "ruleConfig": {
+      "startTime": "22:00",
+      "endTime": "23:59"
+    },
+    "active": true,
+    "sortOrder": 33
+  },
+  {
+    "code": "MAPPER",
+    "name": "Mapper",
+    "description": "Add 5 EAN mappings (new flavour or extra EAN)",
+    "icon": "barcode",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "EAN_MAPPINGS_ADDED",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 34
+  },
+  {
+    "code": "EAN_ARCHITECT",
+    "name": "EAN Architect",
+    "description": "Add 20 EAN mappings",
+    "icon": "barcode",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "EAN_MAPPINGS_ADDED",
+    "ruleConfig": {
+      "target": 20
+    },
+    "active": true,
+    "sortOrder": 35
+  },
+  {
+    "code": "COPY_EDITOR",
+    "name": "Copy Editor",
+    "description": "Make 5 corrections",
+    "icon": "pencil",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "CORRECTIONS_MADE",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 36
+  },
+  {
+    "code": "TIDIER",
+    "name": "Tidier",
+    "description": "Perform 1 active merge",
+    "icon": "pencil",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "ACTIVE_MERGES_MADE",
+    "ruleConfig": {
+      "target": 1
+    },
+    "active": true,
+    "sortOrder": 37
+  },
+  {
+    "code": "ORGANIZER",
+    "name": "Organizer",
+    "description": "Perform 5 active merges",
+    "icon": "pencil",
+    "tier": "SILVER",
+    "secret": false,
+    "ruleType": "ACTIVE_MERGES_MADE",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 38
+  },
+  {
+    "code": "SECOND_OPINION",
+    "name": "Second Opinion",
+    "description": "Add your photo to 5 editions discovered by others",
+    "icon": "camera",
+    "tier": "BRONZE",
+    "secret": false,
+    "ruleType": "EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT",
+    "ruleConfig": {
+      "target": 5
+    },
+    "active": true,
+    "sortOrder": 39
+  },
+  {
+    "code": "THREE_AM",
+    "name": "Three in the Morning",
+    "description": "Find a can between 03:00 and 03:59 local time",
+    "icon": "clock",
+    "tier": "BRONZE",
+    "secret": true,
+    "ruleType": "TIME_WINDOW",
+    "ruleConfig": {
+      "startTime": "03:00",
+      "endTime": "03:59"
+    },
+    "active": true,
+    "sortOrder": 40
+  },
+  {
+    "code": "LEAP_DAY",
+    "name": "Leap Day Legend",
+    "description": "Find a can on 29 February",
+    "icon": "calendar",
+    "tier": "GOLD",
+    "secret": true,
+    "ruleType": "TIME_WINDOW",
+    "ruleConfig": {
+      "month": 2,
+      "day": 29
+    },
+    "active": true,
+    "sortOrder": 41
+  },
+  {
+    "code": "NEW_YEAR",
+    "name": "New Year, New Can",
+    "description": "Find a can on 1 January",
+    "icon": "calendar",
+    "tier": "BRONZE",
+    "secret": true,
+    "ruleType": "TIME_WINDOW",
+    "ruleConfig": {
+      "month": 1,
+      "day": 1
+    },
+    "active": true,
+    "sortOrder": 42
+  },
+  {
+    "code": "LUCKY_BARCODE",
+    "name": "Lucky Barcode",
+    "description": "Find a can whose EAN contains 777",
+    "icon": "barcode",
+    "tier": "BRONZE",
+    "secret": true,
+    "ruleType": "EAN_CONTAINS",
+    "ruleConfig": {
+      "digits": "777"
+    },
+    "active": true,
+    "sortOrder": 43
+  },
+  {
+    "code": "MIRROR_CODE",
+    "name": "Mirror Code",
+    "description": "Find a can whose EAN contains a palindrome of at least 5 consecutive digits",
+    "icon": "barcode",
+    "tier": "SILVER",
+    "secret": true,
+    "ruleType": "EAN_CONTAINS_PALINDROME",
+    "ruleConfig": {
+      "minLength": 5
+    },
+    "active": true,
+    "sortOrder": 44
+  },
+  {
+    "code": "TIME_CAPSULE",
+    "name": "Time Capsule",
+    "description": "Upload a find at least 3 days after its scan time",
+    "icon": "clock",
+    "tier": "SILVER",
+    "secret": true,
+    "ruleType": "UPLOAD_DELAY_DAYS",
+    "ruleConfig": {
+      "days": 3
+    },
+    "active": true,
+    "sortOrder": 45
+  },
+  {
+    "code": "OFFLINE_HERO",
+    "name": "Offline Hero",
+    "description": "Be the discoverer through an offline find that waited at least 7 days",
+    "icon": "plane",
+    "tier": "SILVER",
+    "secret": true,
+    "ruleType": "OFFLINE_DISCOVERY_WAIT_DAYS",
+    "ruleConfig": {
+      "days": 7
+    },
+    "active": true,
+    "sortOrder": 46
+  },
+  {
+    "code": "DUST_COLLECTOR",
+    "name": "Dust Collector",
+    "description": "While the group has at least 5 active members: stay the sole owner of an edition for 30 days",
+    "icon": "clock",
+    "tier": "SILVER",
+    "secret": true,
+    "ruleType": "SOLE_OWNER_DAYS",
+    "ruleConfig": {
+      "days": 30,
+      "minActiveMembers": 5
+    },
+    "active": true,
+    "sortOrder": 47
+  },
+  {
+    "code": "PERFECT_TIMING",
+    "name": "Perfect Timing",
+    "description": "Find a can at 12:34 local time",
+    "icon": "clock",
+    "tier": "BRONZE",
+    "secret": true,
+    "ruleType": "EXACT_TIME",
+    "ruleConfig": {
+      "time": "12:34"
+    },
+    "active": true,
+    "sortOrder": 48
+  },
+  {
+    "code": "LATE_BLOOMER",
+    "name": "Late Bloomer",
+    "description": "Add to your collection an edition discovered more than a year earlier",
+    "icon": "calendar",
+    "tier": "BRONZE",
+    "secret": true,
+    "ruleType": "DISCOVERED_AGE_DAYS",
+    "ruleConfig": {
+      "days": 365
+    },
+    "active": true,
+    "sortOrder": 49
+  },
+  {
+    "code": "LONE_FLAG",
+    "name": "Lone Flag",
+    "description": "Have the only find from a country in the group (at least 5 active members and 2 countries present)",
+    "icon": "flag",
+    "tier": "GOLD",
+    "secret": true,
+    "ruleType": "LONE_COUNTRY_FIND",
+    "ruleConfig": {
+      "minMembers": 5,
+      "minCountries": 2
+    },
+    "active": true,
+    "sortOrder": 50
+  }
+]

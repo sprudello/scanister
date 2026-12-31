@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.collection.WishlistRepository;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -32,6 +33,7 @@ public class AdminController {
   private final RecoveryTokenService recoveryTokenService;
   private final WishlistRepository wishlistRepository;
   private final Clock clock;
+  private final AchievementService achievementService;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AdminController(
@@ -42,7 +44,8 @@ public class AdminController {
       InviteService inviteService,
       RecoveryTokenService recoveryTokenService,
       WishlistRepository wishlistRepository,
-      Clock clock) {
+      Clock clock,
+      AchievementService achievementService) {
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
     this.passkeyRepository = passkeyRepository;
@@ -51,6 +54,7 @@ public class AdminController {
     this.recoveryTokenService = recoveryTokenService;
     this.wishlistRepository = wishlistRepository;
     this.clock = clock;
+    this.achievementService = achievementService;
   }
 
   @GetMapping({"", "/"})
@@ -190,6 +194,7 @@ public class AdminController {
             .findById(id)
             .orElseThrow(
                 () -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+    achievementService.evaluateAfterMutation();
     return ResponseEntity.ok(userMap(updated));
   }
 
@@ -223,6 +228,7 @@ public class AdminController {
     passkeyRepository.deleteByUserId(id);
     wishlistRepository.deleteByUserId(id);
 
+    achievementService.evaluateAfterMutation();
     return ResponseEntity.noContent().build();
   }
 

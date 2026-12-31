@@ -12,6 +12,7 @@ spring:
     locations: classpath:db/migration
 scanister:
   db-file: ${DB_FILE:/data/scanister.db}
+  group-time-zone: ${GROUP_TIME_ZONE:Europe/Zurich}
   auth:
     public-origin: ${PUBLIC_ORIGIN:}
     webauthn-rp-id: ${WEBAUTHN_RP_ID:}

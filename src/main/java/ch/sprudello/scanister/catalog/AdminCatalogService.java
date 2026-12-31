@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.catalog;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
@@ -28,18 +29,21 @@ public class AdminCatalogService {
   private final SyncChangeRecorder changeRecorder;
   private final CatalogAuditRepository auditRepository;
   private final Clock clock;
+  private final AchievementService achievementService;
 
   public AdminCatalogService(
       EditionRepository editionRepository,
       CanonicalResolver canonicalResolver,
       SyncChangeRecorder changeRecorder,
       CatalogAuditRepository auditRepository,
-      Clock clock) {
+      Clock clock,
+      AchievementService achievementService) {
     this.editionRepository = editionRepository;
     this.canonicalResolver = canonicalResolver;
     this.changeRecorder = changeRecorder;
     this.auditRepository = auditRepository;
     this.clock = clock;
+    this.achievementService = achievementService;
   }
 
   /** Soft-deletes an edition (E3-S5). */
@@ -99,6 +103,7 @@ public class AdminCatalogService {
     changeRecorder.recordEdition(id);
     auditRepository.insert("EDITION_DELETE", id, adminId, now);
 
+    achievementService.evaluateAfterMutation();
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("id", edition.id());
     map.put("name", edition.name());
@@ -204,6 +209,7 @@ public class AdminCatalogService {
     changeRecorder.recordEdition(id);
     auditRepository.insert("EDITION_RESTORE", id, adminId, now);
 
+    achievementService.evaluateAfterMutation();
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("id", edition.id());
     map.put("name", edition.name());

@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.catalog;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.collection.FindRepository;
@@ -34,6 +35,7 @@ public class CatalogService {
   private final Clock clock;
   private final SyncChangeRecorder changeRecorder;
   private final PointsService pointsService;
+  private final AchievementService achievementService;
 
   public CatalogService(
       BrandRepository brandRepository,
@@ -45,7 +47,8 @@ public class CatalogService {
       JdbcTemplate jdbcTemplate,
       Clock clock,
       SyncChangeRecorder changeRecorder,
-      PointsService pointsService) {
+      PointsService pointsService,
+      AchievementService achievementService) {
     this.brandRepository = brandRepository;
     this.flavourRepository = flavourRepository;
     this.editionRepository = editionRepository;
@@ -56,6 +59,7 @@ public class CatalogService {
     this.clock = clock;
     this.changeRecorder = changeRecorder;
     this.pointsService = pointsService;
+    this.achievementService = achievementService;
   }
 
   /** Validates a name: stripped, non-empty, ≤120 code points, contains letters or digits. */
@@ -123,6 +127,7 @@ public class CatalogService {
           brandRepository.insert(trimmedName, normalizedName, validatedSource, createdBy, now);
       BrandRepository.BrandRecord brand = brandRepository.findById(id).orElseThrow();
       changeRecorder.recordBrand(id);
+      achievementService.evaluateAfterMutation();
       return brandMap(brand);
     } catch (DataIntegrityViolationException e) {
       throw new ApiException(
@@ -208,6 +213,7 @@ public class CatalogService {
               brandId, trimmedName, normalizedName, validatedSource, createdBy, now);
       FlavourRepository.FlavourRecord flavour = flavourRepository.findById(id).orElseThrow();
       changeRecorder.recordFlavour(id);
+      achievementService.evaluateAfterMutation();
       return flavourMap(flavour);
     } catch (DataIntegrityViolationException e) {
       throw new ApiException(
@@ -377,6 +383,7 @@ public class CatalogService {
               now);
       EditionRepository.EditionRecord edition = editionRepository.findById(id).orElseThrow();
       changeRecorder.recordEdition(id);
+      achievementService.evaluateAfterMutation();
       return editionSummaryMap(edition);
     } catch (DataIntegrityViolationException e) {
       if (EditionRepository.TYPE_STANDARD.equals(effectiveEditionType)) {
@@ -708,6 +715,7 @@ public class CatalogService {
     Optional<EanRepository.EanRecord> matching =
         findMatchingTarget(rows, hasFlavour, flavourId, editionId);
     if (matching.isPresent()) {
+      achievementService.evaluateAfterMutation();
       return eanLookupMap(matching.get(), true);
     }
 
@@ -726,6 +734,7 @@ public class CatalogService {
       // Legacy top-level fields mirror the newly created target; targets lists all visible rows.
       EanRepository.EanRecord created =
           readBackCreatedRow(validatedCode, hasFlavour, flavourId, editionId);
+      achievementService.evaluateAfterMutation();
       return eanLookupMap(created, false);
     } catch (DataIntegrityViolationException e) {
       // Race condition: another request inserted the same canonical target concurrently. Re-read
@@ -734,6 +743,7 @@ public class CatalogService {
       Optional<EanRepository.EanRecord> racedMatch =
           findMatchingTarget(raced, hasFlavour, flavourId, editionId);
       if (racedMatch.isPresent()) {
+        achievementService.evaluateAfterMutation();
         return eanLookupMap(racedMatch.get(), true);
       }
       // Not a duplicate target after all (e.g. FK violation): rethrow the original error.
@@ -780,6 +790,7 @@ public class CatalogService {
     Optional<EanRepository.EanRecord> matching =
         findMatchingTarget(rows, hasFlavour, flavourId, editionId);
     if (matching.isPresent() && rows.size() == 1) {
+      achievementService.evaluateAfterMutation();
       return eanLookupMap(matching.get(), true);
     }
 
@@ -813,6 +824,7 @@ public class CatalogService {
 
     EanRepository.EanRecord created =
         readBackCreatedRow(validatedCode, hasFlavour, flavourId, editionId);
+    achievementService.evaluateAfterMutation();
     return eanLookupMap(created, false);
   }
 

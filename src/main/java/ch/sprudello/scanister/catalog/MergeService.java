@@ -1,5 +1,6 @@
 package ch.sprudello.scanister.catalog;
 
+import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.collection.FindRepository;
@@ -29,6 +30,7 @@ public class MergeService {
   private final CanonicalResolver canonicalResolver;
   private final SyncChangeRecorder changeRecorder;
   private final Clock clock;
+  private final AchievementService achievementService;
 
   public MergeService(
       EditionRepository editionRepository,
@@ -36,13 +38,15 @@ public class MergeService {
       FindRepository findRepository,
       CanonicalResolver canonicalResolver,
       SyncChangeRecorder changeRecorder,
-      Clock clock) {
+      Clock clock,
+      AchievementService achievementService) {
     this.editionRepository = editionRepository;
     this.mergeRepository = mergeRepository;
     this.findRepository = findRepository;
     this.canonicalResolver = canonicalResolver;
     this.changeRecorder = changeRecorder;
     this.clock = clock;
+    this.achievementService = achievementService;
   }
 
   /**
@@ -101,6 +105,7 @@ public class MergeService {
     if (existing.isPresent()) {
       String canonicalSource = canonicalResolver.resolveCanonicalId(source.id());
       if (targetId.equals(existing.get().targetEditionId()) || targetId.equals(canonicalSource)) {
+        achievementService.evaluateAfterMutation();
         return mergeMap(existing.get());
       }
       throw mergedEditionException(canonicalSource);
@@ -117,6 +122,7 @@ public class MergeService {
 
     recomputeCluster(target.id());
 
+    achievementService.evaluateAfterMutation();
     return mergeMap(mergeRepository.findById(recordId).orElseThrow());
   }
 
@@ -184,6 +190,7 @@ public class MergeService {
     recomputeCluster(source.id());
     recomputeCluster(target.id());
 
+    achievementService.evaluateAfterMutation();
     return mergeMap(mergeRepository.findById(mergeId).orElseThrow());
   }
 

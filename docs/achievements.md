@@ -2,7 +2,7 @@
 
 Scanister includes 50 achievements that reward collecting, discovering, and maintaining the catalogue. All achievements are data-driven: they are defined as rows in the `achievements` table with a rule type and configuration JSON, making it possible to add new achievements without code changes when existing rule types apply.
 
-Achievements come in three tiers: **Bronze**, **Silver**, and **Gold**. Eleven achievements are secret and remain hidden from all users until earned. Once earned, achievements are permanent and never revoked or downgraded, even after merges, undos, or catalogue corrections (evaluation uses canonical merged data). Where a rule has a minimum active member precondition (`minActiveMembers`), the achievement can only be earned while the group is large enough, but once earned it stays even if the group later shrinks. No achievements reward drinking amount, drinking speed, or per-day quantities; rules focus on finding, discovering, and catalogue care.
+Achievements come in three tiers: **Bronze**, **Silver**, and **Gold**. Eleven achievements are secret: until earned they are shown only as a locked placeholder — `code`, `name`, `description`, `icon`, `tier`, `ruleType` and `sortOrder` are all hidden (`null`), `locked` is `true` and `progress` is `null`; list order still comes from the server array order (definition `sortOrder` order). Once earned, a secret achievement is fully revealed, including `tier` and `sortOrder`. Once earned, achievements are permanent and never revoked or downgraded, even after merges, undos, or catalogue corrections (evaluation uses canonical merged data). Where a rule has a minimum active member precondition (`minActiveMembers`), the achievement can only be earned while the group is large enough, but once earned it stays even if the group later shrinks. No achievements reward drinking amount, drinking speed, or per-day quantities; rules focus on finding, discovering, and catalogue care.
 
 ## Rule Types
 
@@ -41,6 +41,34 @@ Achievements are evaluated by rule types that check current user/group state:
 - `EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT` — Photos added to editions discovered by others
 
 Rule configurations may include a `minActiveMembers` precondition, used by seven achievements (PODIUM, LEADER_OF_THE_PACK, TRENDSETTER, RARE_FIND, RARITY_HUNTER, CROWN_JEWEL and DUST_COLLECTOR) that can only be earned while the group has at least 5 active members. Once earned, they stay even if the group later drops below 5.
+
+## Rule Configuration
+
+Each definition stores its rule parameters as JSON in `rule_config` (seeded from `src/main/resources/achievements.json`). The `description` stored for a definition is the human-readable rule text shown in the API DTOs (the Rule column of the catalogue table below). Rules are evaluated against canonical merged data, so merged editions count as one cluster. Local-time rules (`TIME_WINDOW`, `EXACT_TIME`) interpret find times in the group time zone (`GROUP_TIME_ZONE`, default `Europe/Zurich`).
+
+- `target` — threshold count: `OWNED_COUNT`, `DISCOVERY_COUNT`, `CREATED_EDITION_COUNT`, `DISTINCT_DISCOVERED_FLAVOURS`, `DISTINCT_OWNED_BRANDS`, `SINGLE_BRAND_OWNED_COUNT`, `SOLO_OWNED_COUNT`, `DISCOVERED_EDITION_OWNERS`, `DIRECT_EAN_OWNED_COUNT`, `DISTINCT_FIND_COUNTRIES`, `FINDS_WITH_PLACE_COUNT`, `EAN_MAPPINGS_ADDED`, `CORRECTIONS_MADE`, `ACTIVE_MERGES_MADE`, `EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT`.
+- `minEditions` — minimum cluster count for a completion rule: `FLAVOUR_COMPLETE` and `BRAND_COMPLETE`; `FLAVOUR_COMPLETE_COUNT` uses both `target` (number of completed flavours) and `minEditions`.
+- `minEans` — minimum number of EANs for the flavour: `FLAVOUR_MULTI_EAN_OWNED`.
+- `rank` — maximum rank (1 is best): `DISCOVERY_RANK`, `POINTS_RANK`.
+- `TIME_WINDOW` — `startTime`/`endTime` as `HH:MM`, inclusive to the minute (the find's local time truncated to minutes must fall between them), plus an optional `month` + `day` pair that must also match (used by `LEAP_DAY` with `month: 2, day: 29` and `NEW_YEAR` with `month: 1, day: 1`).
+- `EXACT_TIME` — `time` as `HH:MM`; the find's local time truncated to minutes must equal it.
+- `EAN_CONTAINS` — `digits`: a digit substring that must appear in an EAN of the found edition's flavour.
+- `EAN_CONTAINS_PALINDROME` — `minLength`: minimum length of a palindromic run of consecutive digits in an EAN.
+- `days` — day threshold: `UPLOAD_DELAY_DAYS`, `OFFLINE_DISCOVERY_WAIT_DAYS`, `SOLE_OWNER_DAYS`, `DISCOVERED_AGE_DAYS`.
+- `LONE_COUNTRY_FIND` — `minMembers` (minimum active members) and `minCountries` (minimum distinct countries present in the group).
+- `minActiveMembers` — generic precondition checked before the rule itself, on the seven achievements listed above (PODIUM, LEADER_OF_THE_PACK, TRENDSETTER, RARE_FIND, RARITY_HUNTER, CROWN_JEWEL, DUST_COLLECTOR).
+- `FIRST_GROUP_FIND` takes no configuration (`{}`).
+
+### Rule semantics
+
+- `EXTRA_PHOTO_ON_OTHER_DISCOVERY_COUNT` counts non-deleted extra photos — photos not linked to a find and not title photos — added by a member to an edition the member owns (has a find on the cluster) that was discovered by another member.
+- `DISCOVERY_RANK` requires at least one discovery and `POINTS_RANK` requires at least one owned edition.
+- `CREATED_EDITION_COUNT` counts non-deleted edition rows created by the user, including merged aliases even when an ancestor or canonical edition is soft-deleted (soft-deleted edition rows are excluded).
+- `EAN_CONTAINS` and `EAN_CONTAINS_PALINDROME` check the found edition's cluster EANs plus flavour-targeted EANs, not edition-specific EANs of sibling editions.
+- `FIRST_GROUP_FIND` uses the earliest find in the whole group across all finds, including former members and soft-deleted editions.
+- `SOLE_OWNER_DAYS` requires being the sole active owner and accounts for other members' finds and their disabled/deleted time.
+- `DISCOVERED_EDITION_OWNERS` (`CROWD_PLEASER`) counts active owners.
+- `EAN_MAPPINGS_ADDED` counts current `ean` rows by `created_by`; reassigning an EAN credits the reassigner.
 
 ## Achievement Catalogue
 
@@ -99,11 +127,15 @@ Rule configurations may include a `minActiveMembers` precondition, used by seven
 
 ## Achievement Evaluation
 
-Achievements are evaluated synchronously after mutations (finds, discoveries, corrections, merges, account changes) and when reading the achievements or profile endpoints. There are no background jobs for achievement evaluation. When a new achievement is earned, a feed event is created once to notify the user.
+Achievements are evaluated synchronously after mutations (finds, brand/flavour/edition creation, rename corrections, EAN add/reassign, merges and undos, edition delete/restore, sync mutations except wishlist add/remove — including the extra-photo sync mutation `ADD_EDITION_PHOTO`, admin user update/delete, and registration/invite acceptance; plain `POST /api/photos` uploads only stage photos before linking and do not trigger evaluation) and lazily for the caller when reading `GET /api/achievements` or `GET /api/achievements/me`. There are no background jobs for achievement evaluation. Evaluation after mutations is deferred and runs once per transaction (`beforeCommit`), with the final state. Evaluation runs in the same transaction inside a JDBC savepoint, so an evaluation failure never rolls back the core mutation. When a new achievement is earned, it is reported through the `AchievementEarnedHook` interface (`src/main/java/ch/sprudello/scanister/achievement/AchievementEarnedHook.java`); the feed event that consumes the hook arrives in E7-S1. Hook implementations must do plain database work through `JdbcTemplate`/JDBC joining the caller's current transaction, must not be annotated `@Transactional`, and must not perform external side effects; a hook failure rolls back the evaluation part (earned rows and hook database writes) while the core mutation commits, and the next mutation or read retries.
 
-Secret achievements are omitted from all DTOs until earned. Once a secret achievement is earned, it becomes visible in the user's achievement list and appears in the group's overall achievement statistics.
+Secret achievements are shown as a locked placeholder until earned: `code`, `name`, `description`, `icon`, `tier`, `ruleType` and `sortOrder` are all `null`, `locked` is `true` and `progress` is `null`; list order still comes from the server array order (definition `sortOrder` order). Once earned, a secret achievement is fully revealed in the user's achievement list, including `tier` and `sortOrder`. Evaluation failure logs record only the exception class name and static context — never raw exception messages or secret identifiers (rule/progress failures for secret definitions log a generic "a secret achievement", non-secret definitions log their code). When no transaction synchronization is active, post-mutation evaluation runs inside a `TransactionTemplate` so the connection is transaction-bound.
 
-Account deletion cascades to `user_achievements`, removing all achievement records for the deleted account. Feed events preserve snapshot text showing "Former member" as the actor.
+Account deletion does not yet remove `user_achievements` rows: the current admin soft delete preserves earned rows because the user row is soft-deleted, so the `ON DELETE CASCADE` foreign key in `V16__achievements.sql` does not fire. E6-S3 will implement the explicit deletion of achievement rows in `AdminController.deleteUser`.
+
+## Seeding
+
+`src/main/resources/achievements.json` is the source of truth for seeded definitions. At startup `AchievementSeeder` validates every definition before upserting (non-blank `code`/`name`/`description`/`icon`/`ruleType`, non-null `ruleConfig`, `tier` in `BRONZE`/`SILVER`/`GOLD`, `sortOrder >= 1`, no duplicate codes, and a rule type supported by `RuleEngine`); an invalid definition fails startup with an `IllegalStateException` naming the index and reason, plus the code only for non-secret definitions. The startup upsert updates the seeded fields idempotently (`AchievementRepository.upsertAll` is `@Transactional`, so a failing row rolls back the whole seed), extra DB-only definitions are kept, and earned rows are never touched.
 
 ## Adding New Achievements
 
