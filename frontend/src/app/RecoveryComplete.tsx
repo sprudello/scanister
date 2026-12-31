@@ -136,7 +136,7 @@ export default function RecoveryComplete({ token, onAuthenticated }: Props) {
     return (
       <div className="shell flex flex-col gap-4">
         <Card>
-          <p className="text-accent">{en.recovery.successMessage}</p>
+          <p className="text-accent-text">{en.recovery.successMessage}</p>
         </Card>
       </div>
     )
@@ -145,7 +145,7 @@ export default function RecoveryComplete({ token, onAuthenticated }: Props) {
   return (
     <main className="shell flex flex-col gap-4">
       <header>
-        <h1 className="text-2xl font-bold text-accent">{en.recovery.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.recovery.title}</h1>
       </header>
       <Card className="flex flex-col gap-3">
         <p>

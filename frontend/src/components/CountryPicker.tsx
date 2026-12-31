@@ -61,7 +61,7 @@ export default function CountryPicker({ id, label, value, onChange }: CountryPic
         placeholder={en.countryPicker.searchPlaceholder}
         maxLength={200}
         autoComplete="off"
-        className="min-h-11 w-full rounded-lg border border-text/25 bg-canvas px-4 py-3 text-text placeholder:text-text-muted"
+        className="min-h-11 w-full rounded-lg border border-text/25 bg-canvas px-4 py-3 text-text placeholder:text-text-muted text-base"
       />
 
       {safeValue && (

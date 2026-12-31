@@ -33,14 +33,14 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
   return (
     <main className="shell flex flex-col gap-4">
       <header>
-        <h1 className="text-2xl font-bold text-accent">{en.installGuide.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.installGuide.title}</h1>
       </header>
 
       {inAppBrowser && (
         <Card className="flex flex-col gap-3 border-yellow-500/50 bg-yellow-500/10">
           <div role="alert">
-            <p className="font-bold text-yellow-200">{en.installGuide.inAppBrowserTitle}</p>
-            <p className="text-sm text-yellow-200">{en.installGuide.inAppBrowserMessage}</p>
+            <p className="font-bold text-warning-text">{en.installGuide.inAppBrowserTitle}</p>
+            <p className="text-sm text-warning-text">{en.installGuide.inAppBrowserMessage}</p>
           </div>
         </Card>
       )}
@@ -73,7 +73,7 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
               type="text"
               readOnly
               value={valueToCopy}
-              className="min-h-11 flex-1 rounded-lg border border-white/10 bg-card px-3 py-2 text-base text-text"
+              className="min-h-11 flex-1 rounded-lg border border-text/25 bg-card px-3 py-2 text-base text-text"
             />
             <Button variant="secondary" onClick={handleCopy}>
               {copied
@@ -84,11 +84,11 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
             </Button>
           </div>
           {copied && (
-            <p aria-live="polite" className="text-sm text-accent">
+            <p aria-live="polite" className="text-sm text-accent-text">
               {en.common.copied}
             </p>
           )}
-          {copyError && <p className="text-sm text-red-400">{copyError}</p>}
+          {copyError && <p className="text-sm text-danger">{copyError}</p>}
         </Card>
       )}
 
@@ -97,7 +97,7 @@ export default function InstallGuide({ inviteUrl, inviteCode, onDismiss }: Props
           href="/docs/device-testing.md"
           target="_blank"
           rel="noreferrer"
-          className="text-accent underline hover:text-accent/80"
+          className="inline-flex min-h-11 items-center self-start text-accent-text underline hover:text-accent-text"
         >
           {en.installGuide.deviceChecklistLink}
         </a>

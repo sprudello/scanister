@@ -76,7 +76,7 @@ export default function WrappedCard({ snapshot, card }: Props) {
   if (card === 'cansOwned') {
     body = (
       <>
-        <p className="m-0 text-5xl font-bold text-accent">{snapshot.cansOwned}</p>
+        <p className="m-0 text-5xl font-bold text-accent-text">{snapshot.cansOwned}</p>
         <p className="m-0 text-sm text-text-muted">
           {snapshot.cansOwned === 1
             ? en.wrapped.cansOwnedBodyOne
@@ -87,7 +87,7 @@ export default function WrappedCard({ snapshot, card }: Props) {
   } else if (card === 'discoveries') {
     body = (
       <>
-        <p className="m-0 text-5xl font-bold text-accent">{snapshot.discoveries}</p>
+        <p className="m-0 text-5xl font-bold text-accent-text">{snapshot.discoveries}</p>
         <p className="m-0 text-sm text-text-muted">
           {snapshot.discoveries === 1
             ? en.wrapped.discoveriesBodyOne
@@ -219,7 +219,7 @@ export default function WrappedCard({ snapshot, card }: Props) {
     } else {
       body = (
         <>
-          <p className="m-0 text-5xl font-bold text-accent">
+          <p className="m-0 text-5xl font-bold text-accent-text">
             {en.wrapped.rankLabel.replace('{rank}', String(snapshot.rankInGroup))}
           </p>
           <p className="m-0 text-sm text-text-muted">
@@ -234,7 +234,7 @@ export default function WrappedCard({ snapshot, card }: Props) {
 
   return (
     <Card data-testid="wrapped-card" data-card={card} className="flex min-h-72 flex-col gap-3">
-      <h3 className="m-0 text-lg font-bold text-accent">{title}</h3>
+      <h3 className="m-0 text-lg font-bold text-accent-text">{title}</h3>
       {body}
     </Card>
   )

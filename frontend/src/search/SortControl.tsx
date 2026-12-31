@@ -20,7 +20,7 @@ export default function SortControl({ value, onChange }: Props) {
         id="search-sort"
         value={value}
         onChange={(e) => onChange(e.target.value as SearchSortChoice)}
-        className="min-h-11 flex-1 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+        className="min-h-11 flex-1 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text text-base"
       >
         {SORT_OPTIONS.map((option) => (
           <option key={option} value={option}>

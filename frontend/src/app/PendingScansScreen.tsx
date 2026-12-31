@@ -132,7 +132,7 @@ function DraftForm({
           value={brandName}
           maxLength={120}
           onChange={(event) => setBrandName(event.target.value)}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text"
+          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text text-base"
         />
       </label>
       <label className="flex flex-col gap-1 text-sm">
@@ -142,7 +142,7 @@ function DraftForm({
           value={flavourName}
           maxLength={120}
           onChange={(event) => setFlavourName(event.target.value)}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text"
+          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text text-base"
         />
       </label>
       <label className="flex flex-col gap-1 text-sm">
@@ -152,7 +152,7 @@ function DraftForm({
           value={editionName}
           maxLength={120}
           onChange={(event) => setEditionName(event.target.value)}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text"
+          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text text-base"
         />
       </label>
       <label className="flex flex-col gap-1 text-sm">
@@ -162,7 +162,7 @@ function DraftForm({
           value={placeText}
           maxLength={200}
           onChange={(event) => setPlaceText(event.target.value)}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text"
+          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 text-text text-base"
         />
       </label>
       <CountryPicker
@@ -601,7 +601,7 @@ export default function PendingScansScreen({ onBack, syncNow }: Props) {
 
       {actionError && (
         <div role="alert" className="rounded-lg border border-red-400/40 p-3">
-          <p className="text-sm text-red-400">{actionError}</p>
+          <p className="text-sm text-danger">{actionError}</p>
         </div>
       )}
 

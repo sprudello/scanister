@@ -5,6 +5,13 @@
   --color-canvas: #141c30;
   --color-card: #1f2a47;
   --color-accent: #f5a623;
+  /* Text-only variants: --color-accent stays the gold fill (buttons, badges)
+     while --color-accent-text / --color-danger / --color-warning-text are
+     darkened in the light theme so small text still meets WCAG AA 4.5:1.
+     See docs/design.md "Contrast pairs". */
+  --color-accent-text: #f5a623;
+  --color-danger: #f87171;
+  --color-warning-text: #fde68a;
   --color-text: #ffffff;
   --color-text-muted: #a0aec0;
   --color-bronze: #e2a65a;
@@ -21,6 +28,9 @@ html[data-theme='light'] {
   --color-canvas: #f7f9fc;
   --color-card: #ffffff;
   --color-accent: #f5a623;
+  --color-accent-text: #8c6200;
+  --color-danger: #b91c1c;
+  --color-warning-text: #92400e;
   --color-text: #141c30;
   --color-text-muted: #64748b;
   --color-bronze: #8a5a1f;
@@ -58,15 +68,20 @@ body {
     color 200ms ease;
 }
 
-/* Prevent iOS Safari from zooming into inputs on focus. */
+/* Prevent iOS Safari from zooming into inputs on focus. Inputs also carry
+   an explicit text-base class; this rule is the fallback for any input
+   without a size class. Never use text-sm/text-xs on an input/select. */
 input,
 select,
 textarea {
   font-size: 16px;
 }
 
+/* Visible keyboard focus for every interactive element in both themes.
+   Components must not suppress this with outline-none without a
+   replacement ring/border of equal visibility. */
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-accent-text);
   outline-offset: 2px;
 }
 
@@ -77,6 +92,7 @@ textarea {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -86,6 +102,7 @@ textarea {
   margin: 0 auto;
   min-height: 100dvh;
   padding: 24px;
+  padding-top: calc(24px + env(safe-area-inset-top));
   padding-bottom: calc(96px + env(safe-area-inset-bottom));
   box-sizing: border-box;
 }

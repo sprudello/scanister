@@ -278,7 +278,7 @@ export default function FindForm({ editionId, onCreated, onCancel, editionName, 
           value={placeText}
           onChange={(e) => setPlaceText(e.target.value)}
           placeholder={en.findForm.placePlaceholder}
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text text-base"
         />
       </div>
 

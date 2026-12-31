@@ -33,7 +33,7 @@ export default function SyncStatus({ manager }: Props) {
           <p className="text-text-muted">{en.sync.lastSynced.replace('{date}', formattedDate)}</p>
         )}
 
-        {state.memoryOnly && <p className="text-yellow-200">{en.sync.memoryOnly}</p>}
+        {state.memoryOnly && <p className="text-warning-text">{en.sync.memoryOnly}</p>}
 
         <button
           type="button"

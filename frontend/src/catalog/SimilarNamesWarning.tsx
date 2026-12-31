@@ -79,10 +79,10 @@ export default function SimilarNamesWarning({
         .join(' ')}
     >
       <div className="flex flex-col gap-2">
-        <h3 className="font-bold text-accent">{heading}</h3>
+        <h3 className="font-bold text-accent-text">{heading}</h3>
         <p className="text-sm text-text-muted">{explanation}</p>
 
-        {exactBlockedMessage && <p className="text-sm text-accent">{exactBlockedMessage}</p>}
+        {exactBlockedMessage && <p className="text-sm text-accent-text">{exactBlockedMessage}</p>}
 
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {items.map((item) => (
@@ -105,7 +105,7 @@ export default function SimilarNamesWarning({
                     </span>
                   )}
                   {item.strong && !item.exact && (
-                    <span className="rounded-full border border-accent/50 px-2 py-0.5 text-xs font-bold text-accent">
+                    <span className="rounded-full border border-accent-text/50 px-2 py-0.5 text-xs font-bold text-accent-text">
                       {en.similarity.strongBadge}
                     </span>
                   )}

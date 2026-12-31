@@ -225,7 +225,7 @@ export default function FlavourList({ brandId }: Props) {
                 type="button"
                 onClick={() => handleOpenFlavour(flavour.id)}
                 aria-label={`${en.catalogBrowse.openFlavour} ${flavour.name}`}
-                className="flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg bg-card p-4 text-left text-text hover:bg-white/5"
+                className="flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg bg-card p-4 text-left text-text hover:bg-text/5"
               >
                 <span className="font-bold">{flavour.name}</span>
                 <span className="text-sm text-text-muted">

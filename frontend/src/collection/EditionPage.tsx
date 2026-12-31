@@ -298,7 +298,7 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
       return (
         <div
           role="status"
-          className="flex flex-col gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm text-yellow-200"
+          className="flex flex-col gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm text-warning-text"
         >
           <p className="m-0">{notice}</p>
           <Button variant="secondary" onClick={retry}>
@@ -353,7 +353,7 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
       {!online ? (
         <p
           role="status"
-          className="m-0 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-200"
+          className="m-0 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-warning-text"
         >
           {en.offline.needsNetworkForEdits}
         </p>
@@ -419,12 +419,12 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
           {wished ? en.editionPage.wishlisted : en.editionPage.wishButton}
         </Button>
         {wishPending && (
-          <p role="status" className="m-0 text-sm text-yellow-200">
+          <p role="status" className="m-0 text-sm text-warning-text">
             {en.pending.itemWaiting}
           </p>
         )}
         {wishError && (
-          <p role="alert" className="m-0 text-sm text-red-400">
+          <p role="alert" className="m-0 text-sm text-danger">
             {wishError}
           </p>
         )}
@@ -549,10 +549,12 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
             </div>
           )}
           {myFind.isDiscoverer && (
-            <p className="m-0 text-sm font-bold text-accent">{en.editionPage.youDiscoveredThis}</p>
+            <p className="m-0 text-sm font-bold text-accent-text">
+              {en.editionPage.youDiscoveredThis}
+            </p>
           )}
           {(edition.myFindPending ?? false) && (
-            <p role="status" className="m-0 text-sm text-yellow-200">
+            <p role="status" className="m-0 text-sm text-warning-text">
               {en.pending.itemWaiting}
             </p>
           )}

@@ -168,7 +168,7 @@ export default function MergeHistory({ editionId, refreshKey, onUndone, flavourN
                 {active && undoable && !isConfirming && (
                   <Button
                     variant="secondary"
-                    className="self-start text-red-400"
+                    className="self-start text-danger"
                     disabled={undoBusy}
                     aria-label={`${en.merge.historyUndoLabel.replace('{source}', sourceName).replace('{target}', targetName)}`}
                     onClick={() => {
@@ -186,7 +186,7 @@ export default function MergeHistory({ editionId, refreshKey, onUndone, flavourN
                     <div className="flex flex-wrap gap-2">
                       <Button
                         variant="secondary"
-                        className="text-red-400"
+                        className="text-danger"
                         loading={isUndoing}
                         disabled={undoBusy && !isUndoing}
                         aria-label={`${en.merge.historyConfirmUndoLabel.replace('{source}', sourceName).replace('{target}', targetName)}`}
@@ -215,7 +215,7 @@ export default function MergeHistory({ editionId, refreshKey, onUndone, flavourN
                 )}
 
                 {isConfirming && undoError && (
-                  <p role="alert" className="m-0 text-sm text-red-400">
+                  <p role="alert" className="m-0 text-sm text-danger">
                     {undoError}
                   </p>
                 )}

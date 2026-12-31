@@ -62,10 +62,10 @@ export default function ManualEntry({ onSubmit }: Props) {
         placeholder={en.manualEntry.placeholder}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={error ? 'ean-error' : undefined}
-        className="min-h-11 rounded-lg border border-text/25 bg-canvas px-4 py-3 text-text placeholder:text-text-muted focus:border-accent focus:outline-none"
+        className="min-h-11 rounded-lg border border-text/25 bg-canvas px-4 py-3 text-base text-text placeholder:text-text-muted focus:border-accent"
       />
       {error && (
-        <p id="ean-error" role="alert" className="text-sm font-bold text-red-400">
+        <p id="ean-error" role="alert" className="text-sm font-bold text-danger">
           {error}
         </p>
       )}

@@ -90,7 +90,7 @@ export default function Onboarding({ initialInviteToken, onAuthenticated, onBack
         </Button>
       )}
       <header>
-        <h1 className="text-2xl font-bold text-accent">{en.onboarding.welcomeTitle}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.onboarding.welcomeTitle}</h1>
       </header>
 
       <Card className="flex flex-col gap-3">
@@ -98,7 +98,7 @@ export default function Onboarding({ initialInviteToken, onAuthenticated, onBack
 
         {(iosDevice || standalone) && (
           <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/10 p-3 text-sm">
-            <p className="font-bold text-yellow-400">{en.installGuide.warning}</p>
+            <p className="font-bold text-warning-text">{en.installGuide.warning}</p>
             <p className="mt-1 text-text-muted">{en.installGuide.outboxWarning}</p>
           </div>
         )}
@@ -124,11 +124,11 @@ export default function Onboarding({ initialInviteToken, onAuthenticated, onBack
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               placeholder={en.onboarding.inviteInputPlaceholder}
-              className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-base text-text"
+              className="min-h-11 rounded-lg border border-text/25 bg-card px-3 py-2 text-base text-text"
             />
           </label>
 
-          {validationError && <p className="text-sm text-red-400">{validationError}</p>}
+          {validationError && <p className="text-sm text-danger">{validationError}</p>}
 
           <Button type="submit" disabled={!inputValue.trim()}>
             {en.onboarding.continueButton}

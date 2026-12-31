@@ -673,7 +673,7 @@ export default function WrongProductFlow({ code, targets, onCancel, onDone }: Pr
           </p>
         )}
         {message && (
-          <p role="alert" className="m-0 rounded-lg bg-card p-3 text-sm text-red-400">
+          <p role="alert" className="m-0 rounded-lg bg-card p-3 text-sm text-danger">
             {message}
           </p>
         )}

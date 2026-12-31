@@ -222,7 +222,7 @@ export default function MergeDialog({ edition, onClose, onMerged }: Props) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="merge-dialog-title"
-        className="flex max-h-dvh w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-t-lg bg-canvas p-4 text-text sm:rounded-lg"
+        className="flex max-h-dvh w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-t-lg bg-canvas p-4 pb-[calc(16px+env(safe-area-inset-bottom))] text-text sm:rounded-lg"
       >
         <div className="flex items-start justify-between gap-2">
           <h2 id="merge-dialog-title" className="m-0 text-xl font-bold">
@@ -326,7 +326,7 @@ export default function MergeDialog({ edition, onClose, onMerged }: Props) {
 
         {/* Merge error */}
         {mergeError && (
-          <p role="alert" className="m-0 text-sm text-red-400">
+          <p role="alert" className="m-0 text-sm text-danger">
             {mergeError}
           </p>
         )}

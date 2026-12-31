@@ -90,7 +90,7 @@ export default function PendingBanner({ active = true }: { active?: boolean }) {
 
   return (
     <div className="mx-auto max-w-[480px] px-6 pt-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-200">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-warning-text">
         <span role="status">
           {en.pending.waitingForNetwork.replace('{count}', String(total))}{' '}
           <span className="text-xs">
@@ -101,7 +101,7 @@ export default function PendingBanner({ active = true }: { active?: boolean }) {
         <button
           type="button"
           onClick={handleClick}
-          className="min-h-11 rounded-lg border border-yellow-500/30 bg-transparent px-4 py-2 text-center text-yellow-200 hover:bg-yellow-500/20"
+          className="min-h-11 rounded-lg border border-yellow-500/30 bg-transparent px-4 py-2 text-center text-warning-text hover:bg-yellow-500/20"
         >
           {en.pending.viewWaiting}
         </button>

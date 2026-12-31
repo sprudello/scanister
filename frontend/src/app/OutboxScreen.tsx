@@ -190,15 +190,15 @@ export default function OutboxScreen({ onBack, onSynced }: Props) {
                   <span className="text-sm text-text-muted">{en.outbox.statusPending}</span>
                 )}
                 {item.status === 'sending' && (
-                  <span className="text-sm text-accent">{en.outbox.statusSending}</span>
+                  <span className="text-sm text-accent-text">{en.outbox.statusSending}</span>
                 )}
                 {item.status === 'failed' && (
-                  <span className="text-sm font-bold text-red-400">{en.outbox.statusFailed}</span>
+                  <span className="text-sm font-bold text-danger">{en.outbox.statusFailed}</span>
                 )}
               </div>
             </div>
 
-            {item.error && <p className="text-sm text-red-400">{friendlyError(item.error)}</p>}
+            {item.error && <p className="text-sm text-danger">{friendlyError(item.error)}</p>}
 
             {item.status === 'failed' && item.clientMutationId !== firstFailedId && (
               <p className="text-sm text-text-muted">{en.outbox.resolveEarlierFirst}</p>

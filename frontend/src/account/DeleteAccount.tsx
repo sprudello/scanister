@@ -55,11 +55,11 @@ export default function DeleteAccount({ displayName, onBack, onDeleted }: Props)
           onChange={(event) => setConfirmation(event.target.value)}
           placeholder={en.deleteAccount.confirmPlaceholder}
           autoComplete="off"
-          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-4 py-3"
+          className="min-h-11 rounded-lg border border-text/25 bg-canvas px-4 py-3 text-base"
         />
       </label>
       {error && (
-        <p role="alert" className="text-red-400">
+        <p role="alert" className="text-danger">
           {error}
         </p>
       )}

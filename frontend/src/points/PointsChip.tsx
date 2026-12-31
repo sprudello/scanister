@@ -35,16 +35,16 @@ export default function PointsChip({ points }: Props) {
   return (
     <div data-testid="points-chip" className="flex flex-col gap-2">
       <div className="inline-flex min-h-11 items-center gap-2 self-start rounded-full bg-card px-3 py-1.5">
-        <span className={hasRarity ? 'text-accent' : 'text-text-muted'} aria-hidden="true">
+        <span className={hasRarity ? 'text-accent-text' : 'text-text-muted'} aria-hidden="true">
           ★
         </span>
-        <span className={hasRarity ? 'text-accent font-bold' : 'text-text-muted font-bold'}>
+        <span className={hasRarity ? 'text-accent-text font-bold' : 'text-text-muted font-bold'}>
           {rarityText}
         </span>
         {points.discovererBonus > 0 && (
           <span
             className={
-              points.activeBonus ? 'text-sm font-bold text-accent' : 'text-sm text-text-muted'
+              points.activeBonus ? 'text-sm font-bold text-accent-text' : 'text-sm text-text-muted'
             }
           >
             {(points.activeBonus

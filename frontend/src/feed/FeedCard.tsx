@@ -51,7 +51,7 @@ function SparkleIcon() {
       strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className="shrink-0 text-accent"
+      className="shrink-0 text-accent-text"
     >
       <path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8L12 3Z" />
     </svg>
@@ -91,7 +91,7 @@ export default function FeedCard({ event }: Props) {
       <div className="flex items-center gap-3">
         <span
           aria-hidden="true"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent/20 text-sm font-bold text-accent"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent/20 text-sm font-bold text-accent-text"
         >
           {actorInitials(event.actorName)}
         </span>
@@ -119,7 +119,7 @@ export default function FeedCard({ event }: Props) {
           <button
             type="button"
             onClick={() => navigate(`/editions/${encodeURIComponent(event.editionId!)}`)}
-            className="flex min-h-11 items-center text-left font-bold text-accent"
+            className="flex min-h-11 items-center text-left font-bold text-accent-text"
           >
             <span className="sr-only">{en.feed.viewEditionLabel(editionName)}</span>
             <span className="break-words">{editionName}</span>

@@ -84,7 +84,7 @@ export default function PointsBreakdown() {
     <Card data-testid="points-breakdown" className="flex flex-col gap-3">
       <h2>{en.points.breakdownTitle}</h2>
 
-      <div className="flex items-center gap-1 text-2xl font-bold text-accent">
+      <div className="flex items-center gap-1 text-2xl font-bold text-accent-text">
         <span aria-hidden="true">★</span>
         <span>{scoreText}</span>
       </div>
@@ -147,7 +147,7 @@ export default function PointsBreakdown() {
                     </span>
                     <span className="text-xs text-text-muted">{detailsText}</span>
                     {item.bonus > 0 && (
-                      <span className="text-sm font-bold text-accent">
+                      <span className="text-sm font-bold text-accent-text">
                         {en.points.breakdownEditionBonus.replace('{bonus}', String(item.bonus))}
                       </span>
                     )}

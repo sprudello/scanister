@@ -22,9 +22,9 @@ export default function About({ onBack }: Props) {
   }
 
   return (
-    <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+    <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pt-[calc(24px+env(safe-area-inset-top))] pb-[calc(24px+env(safe-area-inset-bottom))]">
       <header>
-        <h1 className="m-0 text-2xl font-bold text-accent">{en.about.title}</h1>
+        <h1 className="m-0 text-2xl font-bold text-accent-text">{en.about.title}</h1>
       </header>
 
       <Card className="flex flex-col gap-3">
@@ -34,7 +34,7 @@ export default function About({ onBack }: Props) {
           href="https://opendatacommons.org/licenses/odbl/1-0/"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-11 items-center self-start text-accent underline hover:text-accent/80"
+          className="inline-flex min-h-11 items-center self-start text-accent-text underline hover:text-accent-text"
         >
           {en.about.odblLicenseLinkLabel}
         </a>
@@ -43,7 +43,7 @@ export default function About({ onBack }: Props) {
           href="https://creativecommons.org/licenses/by-sa/4.0/"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-11 items-center self-start text-accent underline hover:text-accent/80"
+          className="inline-flex min-h-11 items-center self-start text-accent-text underline hover:text-accent-text"
         >
           {en.about.ccBySaLicenseLinkLabel}
         </a>
@@ -51,7 +51,7 @@ export default function About({ onBack }: Props) {
           href="https://world.openfoodfacts.org"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-11 items-center self-start text-accent underline hover:text-accent/80"
+          className="inline-flex min-h-11 items-center self-start text-accent-text underline hover:text-accent-text"
         >
           {en.about.offLinkLabel}
         </a>

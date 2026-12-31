@@ -53,7 +53,7 @@ export function DeleteEditionControl({
       {!confirming && (
         <Button
           variant="secondary"
-          className="self-start text-red-400"
+          className="self-start text-danger"
           aria-label={`${en.catalogAdmin.deleteAction}: ${editionName}`}
           onClick={() => {
             setError(null)
@@ -70,7 +70,7 @@ export function DeleteEditionControl({
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
-              className="text-red-400"
+              className="text-danger"
               loading={deleting}
               disabled={deleting}
               onClick={() => {
@@ -91,7 +91,7 @@ export function DeleteEditionControl({
             </Button>
           </div>
           {error && (
-            <p role="alert" className="m-0 text-sm text-red-400">
+            <p role="alert" className="m-0 text-sm text-danger">
               {error}
             </p>
           )}
@@ -180,7 +180,7 @@ export function DeletedEditionsAdminSection() {
         <Button variant="ghost" onClick={() => navigate('/admin')}>
           {en.catalogAdmin.recycleBack}
         </Button>
-        <h1 className="text-2xl font-bold text-accent">{en.catalogAdmin.recycleTitle}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.catalogAdmin.recycleTitle}</h1>
       </header>
 
       <Card className="flex flex-col gap-3" data-testid="deleted-editions-admin">
@@ -270,7 +270,7 @@ export function DeletedEditionsAdminSection() {
                     )}
 
                     {isConfirming && restoreError && (
-                      <p role="alert" className="m-0 text-sm text-red-400">
+                      <p role="alert" className="m-0 text-sm text-danger">
                         {restoreError}
                       </p>
                     )}

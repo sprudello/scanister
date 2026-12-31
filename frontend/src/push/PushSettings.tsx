@@ -397,7 +397,7 @@ export default function PushSettings() {
   if (loading) {
     return (
       <div className="flex flex-col gap-4">
-        <h1 className="text-2xl font-bold text-accent">{en.pushSettings.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.pushSettings.title}</h1>
         <LoadingState message={en.pushSettings.loading} />
       </div>
     )
@@ -406,7 +406,7 @@ export default function PushSettings() {
   if (loadError || !config || !prefs) {
     return (
       <div className="flex flex-col gap-4">
-        <h1 className="text-2xl font-bold text-accent">{en.pushSettings.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.pushSettings.title}</h1>
         <ErrorState message={loadError ?? en.pushSettings.loadFailed} onRetry={retryLoad} />
       </div>
     )
@@ -415,7 +415,7 @@ export default function PushSettings() {
   if (config.enabled === false) {
     return (
       <div className="flex flex-col gap-4">
-        <h1 className="text-2xl font-bold text-accent">{en.pushSettings.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.pushSettings.title}</h1>
         <Card>
           <p>{en.pushSettings.serverDisabled}</p>
         </Card>
@@ -426,7 +426,7 @@ export default function PushSettings() {
   if (isIOSSafariNotStandalone() || (isIOS() && !isStandalone())) {
     return (
       <div className="flex flex-col gap-4">
-        <h1 className="text-2xl font-bold text-accent">{en.pushSettings.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.pushSettings.title}</h1>
         <Card>
           <p>{en.pushSettings.iosInstall}</p>
         </Card>
@@ -437,7 +437,7 @@ export default function PushSettings() {
   if (!pushSupported()) {
     return (
       <div className="flex flex-col gap-4">
-        <h1 className="text-2xl font-bold text-accent">{en.pushSettings.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.pushSettings.title}</h1>
         <Card>
           <p>{en.pushSettings.unsupported}</p>
         </Card>
@@ -449,7 +449,7 @@ export default function PushSettings() {
 
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-2xl font-bold text-accent">{en.pushSettings.title}</h1>
+      <h1 className="text-2xl font-bold text-accent-text">{en.pushSettings.title}</h1>
       <p role="status">
         {subscribed ? en.pushSettings.subscribedStatus : en.pushSettings.notSubscribedStatus}
       </p>
@@ -501,7 +501,7 @@ export default function PushSettings() {
         </Button>
       </div>
       {testResult && (
-        <p role="status" className="text-sm text-accent">
+        <p role="status" className="text-sm text-accent-text">
           {en.pushSettings.testResult
             .replace('{delivered}', String(testResult.delivered))
             .replace('{failed}', String(testResult.failed))}
@@ -513,7 +513,7 @@ export default function PushSettings() {
         </p>
       )}
       {actionError && (
-        <p role="alert" className="text-sm text-red-400">
+        <p role="alert" className="text-sm text-danger">
           {actionError}
         </p>
       )}

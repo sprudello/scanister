@@ -112,7 +112,7 @@ function ThemeToggle({ theme, onToggle }: ThemeToggleProps) {
       type="button"
       onClick={onToggle}
       aria-label={en.theme.toggleLabel}
-      className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-text-muted hover:text-accent"
+      className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-text-muted hover:text-accent-text"
     >
       {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
     </button>
@@ -489,7 +489,7 @@ export default function App() {
     return (
       <main className="shell flex flex-col gap-4">
         <header>
-          <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
+          <h1 className="text-2xl font-bold text-accent-text">{en.auth.title}</h1>
           <p className="mt-1 text-text-muted">{en.auth.tagline}</p>
         </header>
         <LoadingState />
@@ -501,7 +501,7 @@ export default function App() {
     return (
       <main className="shell flex flex-col gap-4">
         <header>
-          <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
+          <h1 className="text-2xl font-bold text-accent-text">{en.auth.title}</h1>
           <p className="mt-1 text-text-muted">{en.auth.tagline}</p>
         </header>
         <ErrorState message={statusError} onRetry={retryFetch} />
@@ -1065,7 +1065,7 @@ export default function App() {
       <PendingBanner active={Boolean(user)} />
       <header className="mx-auto flex max-w-[480px] items-center justify-between px-6 pt-[calc(16px+env(safe-area-inset-top))]">
         <div>
-          <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
+          <h1 className="text-2xl font-bold text-accent-text">{en.auth.title}</h1>
           <p className="text-sm text-text-muted">{en.auth.tagline}</p>
         </div>
         <ThemeToggle theme={theme} onToggle={handleThemeToggle} />

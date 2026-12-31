@@ -94,7 +94,7 @@ const icons: Record<NavTab, ComponentType<SVGProps<SVGSVGElement>>> = {
 
 function navClasses(active: boolean): string {
   return `h-full flex min-w-11 flex-col items-center justify-center gap-1 pb-1 text-xs leading-none ${
-    active ? 'text-accent' : 'text-text-muted'
+    active ? 'text-accent-text' : 'text-text-muted'
   }`
 }
 
@@ -118,7 +118,7 @@ export default function BottomNav({ active, onNavigate }: Props) {
   return (
     <nav
       aria-label={en.nav.catalogue}
-      className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-card pb-[env(safe-area-inset-bottom)]"
+      className="fixed bottom-0 left-0 right-0 z-40 border-t border-text/25 bg-card pb-[env(safe-area-inset-bottom)]"
     >
       <div className="mx-auto grid h-16 max-w-[480px] grid-cols-5 items-stretch">
         {item('catalogue', 'col-span-2')}
@@ -130,7 +130,7 @@ export default function BottomNav({ active, onNavigate }: Props) {
             aria-current={active === 'scan' ? 'page' : undefined}
             className={[
               'flex h-14 w-14 -translate-y-3 items-center justify-center rounded-full bg-accent text-[#141C30] shadow-lg',
-              active === 'scan' ? 'ring-2 ring-white/40' : '',
+              active === 'scan' ? 'ring-2 ring-text/40' : '',
             ]
               .filter(Boolean)
               .join(' ')}

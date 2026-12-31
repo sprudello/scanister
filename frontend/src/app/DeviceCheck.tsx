@@ -20,7 +20,7 @@ function StatusBadge({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <span>{label}</span>
-      <span className="rounded-full bg-canvas px-3 py-1 text-sm font-bold text-accent">
+      <span className="rounded-full bg-canvas px-3 py-1 text-sm font-bold text-accent-text">
         {value}
       </span>
     </div>
@@ -225,7 +225,7 @@ export default function DeviceCheck() {
   return (
     <main className="shell flex flex-col gap-4">
       <header className="flex items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-accent">{en.deviceCheck.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.deviceCheck.title}</h1>
         <Button variant="ghost" onClick={() => window.location.assign('/')}>
           {en.deviceCheck.back}
         </Button>
@@ -270,14 +270,14 @@ export default function DeviceCheck() {
           {scannerLoading ? en.deviceCheck.loadingScanner : en.deviceCheck.loadScanner}
         </Button>
         {scannerLoadedSource && (
-          <p role="status" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent-text">
             {scannerLoadedSource === 'wasm'
               ? en.deviceCheck.wasmLoadedFromOwnOrigin
               : en.deviceCheck.nativeLoadedFromOwnOrigin}
           </p>
         )}
         {scannerError && (
-          <p role="alert" className="text-sm text-red-400">
+          <p role="alert" className="text-sm text-danger">
             {scannerError}
           </p>
         )}
@@ -289,14 +289,14 @@ export default function DeviceCheck() {
           {torchChecking ? en.deviceCheck.checkingTorch : en.deviceCheck.checkTorch}
         </Button>
         {torchResult && (
-          <p role="status" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent-text">
             {torchResult.available
               ? en.deviceCheck.torchAvailable
               : en.deviceCheck.torchUnavailable}
           </p>
         )}
         {torchError && (
-          <p role="alert" className="text-sm text-red-400">
+          <p role="alert" className="text-sm text-danger">
             {torchError}
           </p>
         )}
@@ -317,12 +317,12 @@ export default function DeviceCheck() {
           {pushBusy ? en.push.enabling : en.push.enableButton}
         </Button>
         {pushSubscribed && (
-          <p role="status" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent-text">
             {en.push.subscribed}
           </p>
         )}
         {enableError && (
-          <p role="alert" className="text-sm text-red-400">
+          <p role="alert" className="text-sm text-danger">
             {enableError}
           </p>
         )}
@@ -335,14 +335,14 @@ export default function DeviceCheck() {
           {testBusy ? en.push.sendingTest : en.push.testButton}
         </Button>
         {testResult && (
-          <p role="status" className="text-sm text-accent">
+          <p role="status" className="text-sm text-accent-text">
             {en.push.testResult
               .replace('{delivered}', String(testResult.delivered))
               .replace('{failed}', String(testResult.failed))}
           </p>
         )}
         {testError && (
-          <p role="alert" className="text-sm text-red-400">
+          <p role="alert" className="text-sm text-danger">
             {testError}
           </p>
         )}

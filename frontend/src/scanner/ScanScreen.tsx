@@ -322,7 +322,7 @@ export default function ScanScreen({ onClose }: Props) {
               <button
                 type="button"
                 onClick={() => navigate('/about')}
-                className="min-h-11 cursor-pointer border-none bg-transparent p-0 text-accent underline hover:text-accent/80"
+                className="min-h-11 cursor-pointer border-none bg-transparent p-0 text-accent-text underline hover:text-accent-text"
               >
                 {en.scanScreen.aboutLink}
               </button>

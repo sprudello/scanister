@@ -121,7 +121,7 @@ export default function Leaderboard() {
                       <span className="text-xs text-text-muted">{statsText}</span>
                     </span>
 
-                    <span className="flex items-center gap-1 text-sm font-bold text-accent">
+                    <span className="flex items-center gap-1 text-sm font-bold text-accent-text">
                       <span aria-hidden="true">★</span>
                       <span>{pointsText}</span>
                     </span>

@@ -144,7 +144,7 @@ export default function PasskeyList() {
                         onChange={(e) => setRenameLabel(e.target.value)}
                         disabled={busy}
                         aria-label={en.passkeys.rename}
-                        className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
+                        className="min-h-11 rounded-lg border border-text/25 bg-card px-3 py-2 text-text text-base"
                       />
                       <div className="flex gap-2">
                         <Button
@@ -224,7 +224,7 @@ export default function PasskeyList() {
             onChange={(e) => setNewLabel(e.target.value)}
             disabled={busy}
             placeholder={en.passkeys.addPlaceholder}
-            className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
+            className="min-h-11 rounded-lg border border-text/25 bg-card px-3 py-2 text-text text-base"
           />
         </label>
         <Button type="submit" loading={busy}>

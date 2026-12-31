@@ -82,7 +82,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
   if (loading) {
     return (
       <main className="shell">
-        <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.auth.title}</h1>
         <LoadingState />
       </main>
     )
@@ -92,7 +92,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
     return (
       <main className="shell flex flex-col gap-4">
         <header>
-          <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
+          <h1 className="text-2xl font-bold text-accent-text">{en.auth.title}</h1>
           <p className="mt-1 text-text-muted">{en.auth.tagline}</p>
         </header>
         <Card className="flex flex-col gap-3">
@@ -107,7 +107,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
                 onChange={(e) => setDisplayName(e.target.value)}
                 required
                 disabled={busy}
-                className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-text"
+                className="min-h-11 rounded-lg border border-text/25 bg-card px-3 py-2 text-text text-base"
               />
             </label>
             <Button type="submit" loading={busy} disabled={!displayName.trim()}>
@@ -123,7 +123,7 @@ export default function AuthScreen({ onAuthenticated, onInvite }: Props) {
   return (
     <main className="shell flex flex-col gap-4">
       <header>
-        <h1 className="text-2xl font-bold text-accent">{en.auth.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.auth.title}</h1>
         <p className="mt-1 text-text-muted">{en.auth.tagline}</p>
       </header>
       <Card className="flex flex-col gap-3">

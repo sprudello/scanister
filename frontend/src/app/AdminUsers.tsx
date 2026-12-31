@@ -385,7 +385,7 @@ export default function AdminUsers() {
         <Button variant="ghost" onClick={() => window.location.assign('/')}>
           {en.admin.back}
         </Button>
-        <h1 className="text-2xl font-bold text-accent">{en.admin.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.admin.title}</h1>
       </header>
 
       {error && <ErrorState message={error} />}
@@ -413,7 +413,7 @@ export default function AdminUsers() {
                 type="text"
                 readOnly
                 value={createdInviteUrl}
-                className="min-h-11 flex-1 rounded-lg border border-white/10 bg-card px-3 py-2 text-base text-text"
+                className="min-h-11 flex-1 rounded-lg border border-text/25 bg-card px-3 py-2 text-base text-text"
               />
               <Button variant="secondary" onClick={handleCopyInvite}>
                 {copiedInviteUrl ? en.common.copied : en.common.copy}
@@ -482,12 +482,12 @@ export default function AdminUsers() {
                       <strong>{user.displayName}</strong>
                       <span className="text-sm text-text-muted">{user.role}</span>
                       {isDisabled && (
-                        <span className="rounded bg-yellow-600/20 px-2 py-1 text-xs text-yellow-400">
+                        <span className="rounded bg-yellow-600/20 px-2 py-1 text-xs text-warning-text">
                           {en.admin.badgeDisabled}
                         </span>
                       )}
                       {isDeleted && (
-                        <span className="rounded bg-red-600/20 px-2 py-1 text-xs text-red-400">
+                        <span className="rounded bg-red-600/20 px-2 py-1 text-xs text-danger">
                           {en.admin.badgeDeleted}
                         </span>
                       )}
@@ -565,7 +565,7 @@ export default function AdminUsers() {
                             type="text"
                             readOnly
                             value={recoveryLink.url}
-                            className="min-h-11 flex-1 rounded-lg border border-white/10 bg-card px-3 py-2 text-base text-text"
+                            className="min-h-11 flex-1 rounded-lg border border-text/25 bg-card px-3 py-2 text-base text-text"
                           />
                           <Button variant="secondary" onClick={handleCopyRecovery}>
                             {copiedRecoveryUrl ? en.common.copied : en.common.copy}

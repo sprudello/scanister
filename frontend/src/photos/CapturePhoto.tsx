@@ -52,7 +52,7 @@ export default function CapturePhoto({ onConfirm, onCancel, disabled }: Props) {
         )}
 
         {(status === 'idle' || status === 'error') && (
-          <label className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-accent px-4 py-3 text-center font-bold text-[#141C30] hover:brightness-105 focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2">
+          <label className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-accent px-4 py-3 text-center font-bold text-[#141C30] hover:brightness-105 focus-within:ring-2 focus-within:ring-accent-text focus-within:ring-offset-2">
             {/* sr-only keeps the input in the tab order and focusable while
                 visually hidden; the wrapping label gives it a single accessible
                 name (the visible button text) without htmlFor duplication. */}

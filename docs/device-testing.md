@@ -158,6 +158,69 @@ When an invite link is opened in a messenger in-app browser (WhatsApp, Instagram
 
 ---
 
+### 9. Mobile, one-hand, accessibility and light-theme polish (E9-S2)
+
+The automated headless-Chromium check (see "Automated browser verification
+(E9-S2 polish)" below) is only a **route-load smoke test**: it visits each
+route in the empty state, toggles the theme, and checks for console/page
+errors. It does **not** verify interactions, touch feel, contrast in
+practice, safe areas, reduced motion, or any populated content. Everything
+below must be done by hand on a real iPhone; the items marked **real iPhone
+only** cannot be verified automatically at all.
+
+- [ ] **Me tab scroll:** open Me, scroll to the bottom; all buttons (including
+      Delete account) stay reachable above the home indicator, and the bottom
+      nav never covers content.
+- [ ] **Wrapped:** open Wrapped from Me; swipe between cards, use prev/next and
+      the progress dots; year selector switches years. **Real iPhone only:**
+      swipe feel with a finger, January banner appearance, populated cards
+      (the automated check only saw the empty state).
+- [ ] **Feed:** open Feed; actor and edition links open the right screens;
+      Refresh and Load more work; empty state shows when there are no events.
+      **Real iPhone only:** all interactions with populated events (the
+      automated check only visited the empty state).
+- [ ] **Push settings:** open Me → Notifications; category switches toggle;
+      enable/disable and test notification flow works. **Real iPhone only:**
+      push delivery on the lock screen and the cooldown behaviour.
+- [ ] **Leaderboard and Achievements:** rows open member collections; badges
+      render earned/unearned/secret states. **Real iPhone only:** populated
+      rows/badges (the automated check only saw empty states).
+- [ ] **Delete account:** open Me → Delete account; confirm button stays
+      disabled until the display name matches exactly; **do not actually
+      delete** during the polish check (use a throwaway account if testing
+      deletion itself). **Real iPhone only:** the disabled-until-exact-match
+      behaviour (the automated check only visited the route).
+- [ ] **Light theme:** toggle the theme in the top bar; headings, links,
+      errors and warning text stay readable on the light canvas/cards; toggle
+      back to dark. **Real iPhone only:** readability in bright sunlight and
+      link/error/warning readability in practice (the automated check only
+      verified the `data-theme` attribute flips).
+- [ ] **Reduced motion:** enable Reduce Motion in iOS Settings; spinners,
+      theme fade and Wrapped card transitions are effectively instant.
+      **Real iPhone only:** no automated check covers this.
+- [ ] **Safe areas:** on a notched iPhone, no header, bottom panel or dialog
+      (e.g. merge sheet) sits under the notch or home indicator.
+      **Real iPhone only:** `env(safe-area-inset-*)` is 0 in the headless
+      viewport, so this cannot be verified automatically.
+- [ ] **44px targets:** every button, tab, switch, chip, dot and back arrow
+      is easy to tap with one thumb; no accidental taps on neighbouring
+      controls. **Real iPhone only:** tap feel cannot be verified
+      automatically.
+- [ ] **Input zoom:** focus every form field (search, find, create edition,
+      name editor, delete-account confirmation); the page does not zoom in.
+      **Real iPhone only:** iOS zoom behaviour is device-specific.
+- [ ] **Keyboard focus (desktop/Safari):** tab through a screen; a visible
+      focus outline appears on every control in both themes.
+      **Real iPhone only:** keyboard navigation is not exercised by the
+      automated check.
+
+**Expected result:** all screens readable and tappable one-handed in both
+themes, no content under safe areas, no input zoom, reduced motion honoured.
+
+**Notes:**
+
+---
+
 ## Remaining real-device checks not separately reported
 
 The following items were not individually reported in the latest retest and remain optional checks. Never claim they passed without testing:
@@ -209,6 +272,31 @@ The following was tested on a real iPhone 15 Pro Max running iOS 26 with the ins
 - ✅ **Offline startup behavior:** installed app starts in airplane mode (see retest above).
 - ⏳ **Camera indicator off:** verify camera tracks stop after torch check and when leaving scanner page or backgrounding the app.
 - ⏳ **Safari-first guidance in messenger in-app browser:** open invite link from WhatsApp/Instagram/Facebook/messenger; verify prominent "Open this link in Safari first" guidance shown (section 8 above).
+
+### Automated browser verification (E9-S2 polish) — headless Chromium, not a real iPhone
+
+Phone viewport (390×844, touch, iPhone user agent) against the production
+build on a fresh server (`docker compose build app`, scratch container on
+port 24752, script `/tmp/opencode/browser-e9/check.cjs` via the `e2e`
+compose service). Screenshots in `/tmp/opencode/browser-e9/screenshots/`.
+
+- ✅ Signed in as admin; Me tab scrolled to the bottom.
+- ✅ Wrapped route (empty state), Feed, Push settings, Leaderboard,
+  Achievements, Delete account route (visited only, not deleted).
+- ✅ Light-theme toggle sets `data-theme="light"` and back.
+- ✅ No console or page errors on any visited route.
+
+This is **not** a real iPhone test; the real-device items in section 9
+marked "real iPhone only" remain open.
+
+**Real iPhone only (never claim from automation):** push delivery/cooldown,
+Wrapped swipe feel, year switching and January banner, Feed interactions with
+populated events, Push category toggles, Leaderboard/Achievements populated
+states, Delete-account confirm disabled-until-exact-match behaviour,
+light-theme readability in practice and in bright sunlight, reduced motion,
+safe areas (top and bottom), 44px touch-target feel, keyboard focus outlines,
+offline flows with the real service worker, torch, camera indicator, input
+zoom behaviour.
 
 ### Automated browser verification (headless Chromium and WebKit) — E0-S10/E0-S11
 

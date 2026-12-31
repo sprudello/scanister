@@ -29,7 +29,7 @@ export default function OfflineBanner({ forcedOffline = false }: Props) {
 
   return (
     <div role="status" className="mx-auto max-w-[480px] px-6 pt-2">
-      <p className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-200">
+      <p className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-warning-text">
         {en.shell.offlineHint}
       </p>
     </div>

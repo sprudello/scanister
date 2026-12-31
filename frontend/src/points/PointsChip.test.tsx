@@ -20,11 +20,11 @@ describe('PointsChip', () => {
 
     // Star span has gold class when rarity > 0
     const starSpan = screen.getByText('★')
-    expect(starSpan).toHaveClass('text-accent')
+    expect(starSpan).toHaveClass('text-accent-text')
 
     // Active bonus text has bold and gold classes
     const bonusSpan = screen.getByText('+10 discoverer bonus')
-    expect(bonusSpan).toHaveClass('font-bold', 'text-accent')
+    expect(bonusSpan).toHaveClass('font-bold', 'text-accent-text')
   })
 
   it('renders single friend ownership text when activeMembers is 1', () => {
@@ -73,7 +73,7 @@ describe('PointsChip', () => {
     // Inactive bonus has muted class and no gold accent
     const bonusSpan = screen.getByText('+10 discoverer bonus (inactive)')
     expect(bonusSpan).toHaveClass('text-text-muted')
-    expect(bonusSpan).not.toHaveClass('text-accent')
+    expect(bonusSpan).not.toHaveClass('text-accent-text')
   })
 
   it('renders nothing when points is undefined', () => {

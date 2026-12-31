@@ -12,7 +12,10 @@ Scanister is a mobile-first web app designed for one-hand use on iPhones. The de
 |---|---|---|
 | `--color-canvas` | `#141C30` | Deep navy background; app canvas, page backgrounds |
 | `--color-card` | `#1F2A47` | Lighter navy; cards, panels, sheets, modals |
-| `--color-accent` | `#F5A623` | Golden yellow; primary buttons, points, achievements, active states. Use sparingly for emphasis. |
+| `--color-accent` | `#F5A623` | Golden yellow; primary buttons, points, achievements, active states. Use sparingly for emphasis. Fill only — never text. |
+| `--color-accent-text` | `#F5A623` | Gold text on dark surfaces (headings, links, status). See [Text-only colour tokens](#text-only-colour-tokens-e9-s2). |
+| `--color-danger` | `#F87171` | Error/alert text. |
+| `--color-warning-text` | `#FDE68A` | Offline/pending warning text. |
 | `--color-text` | `#FFFFFF` | White text on dark backgrounds |
 | `--color-text-muted` | `#A0AEC0` | Muted gray-blue for secondary text, labels, hints |
 
@@ -22,7 +25,10 @@ Scanister is a mobile-first web app designed for one-hand use on iPhones. The de
 |---|---|---|
 | `--color-canvas` | `#F7F9FC` | Warm off-white background; app canvas, page backgrounds |
 | `--color-card` | `#FFFFFF` | White cards, panels, sheets, modals |
-| `--color-accent` | `#F5A623` | Same golden yellow accent (consistent across themes) |
+| `--color-accent` | `#F5A623` | Same golden yellow accent (consistent across themes). Fill only — never text. |
+| `--color-accent-text` | `#8C6200` | Darkened gold for text (headings, links, status); gold text on light surfaces is only ~1.9:1. |
+| `--color-danger` | `#B91C1C` | Error/alert text (red-400 is only ~2.6:1 on light). |
+| `--color-warning-text` | `#92400E` | Offline/pending warning text (yellow-200 is ~1.2:1 on light). |
 | `--color-text` | `#141C30` | Dark navy text on light backgrounds |
 | `--color-text-muted` | `#64748B` | Muted slate for secondary text, labels, hints |
 
@@ -33,12 +39,40 @@ Scanister is a mobile-first web app designed for one-hand use on iPhones. The de
   --color-canvas: #141C30;
   --color-card: #1F2A47;
   --color-accent: #F5A623;
+  --color-accent-text: #F5A623;
+  --color-danger: #F87171;
+  --color-warning-text: #FDE68A;
   --color-text: #FFFFFF;
   --color-text-muted: #A0AEC0;
 }
 ```
 
 Light theme overrides these tokens when the user toggles themes (remembered per device).
+
+### Text-only colour tokens (E9-S2)
+
+`--color-accent` (`#F5A623`) is a **fill** only: gold buttons/badges always pair it with navy `#141C30` text (8.37:1). Gold as *text* on the light canvas/card is only ~1.9:1, so text uses separate tokens that are darkened in the light theme:
+
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `--color-accent-text` | `#F5A623` | `#8C6200` | Headings, links, status text, active nav (never `text-accent` for text) |
+| `--color-danger` | `#F87171` | `#B91C1C` | Error/alert text (never `text-red-400`) |
+| `--color-warning-text` | `#FDE68A` | `#92400E` | Offline/pending warning text (never `text-yellow-200`/`text-yellow-400`) |
+
+### Contrast pairs (verified, E9-S2)
+
+Checked by `frontend/src/index.css.test.ts`, which parses the tokens in `frontend/src/index.css` and asserts WCAG AA 4.5:1 for normal text on both surfaces in both themes:
+
+| Pair | Dark | Light |
+|---|---|---|
+| `--color-text` on canvas / card | 16.96 / 14.19 | 16.08 / 16.96 |
+| `--color-text-muted` on canvas / card | 7.52 / 6.29 | 4.51 / 4.76 |
+| `--color-accent-text` on canvas / card | 8.37 / 7.00 | 5.16 / 5.44 |
+| `--color-danger` on canvas / card | 6.13 / 5.13 | 6.13 / 6.47 |
+| `--color-warning-text` on canvas / card | 13.61 / 11.39 | 6.72 / 7.09 |
+| `#141C30` on `--color-accent` fill | 8.37 | 8.37 |
+
+Borders use `--color-text/25` (not `border-white/10`, which is invisible on light cards). Tier tokens (`--color-bronze`/`--color-silver`/`--color-gold`) are already darkened in the light theme and pass 4.5:1 on cards.
 
 ---
 
@@ -189,10 +223,13 @@ On desktop (viewport > 600px), the app is centred in a phone-width column (max ~
 
 ## Accessibility
 
-- **Contrast:** WCAG AA minimum (4.5:1 for body text, 3:1 for large text/UI components). Gold accent on navy passes AA for large text; use white or muted gray for body text.
-- **Focus-visible:** visible focus ring (2px gold outline) for keyboard navigation; never `outline: none` without a replacement.
-- **Reduced motion:** respect `prefers-reduced-motion`; disable animations and transitions when set.
+- **Contrast:** WCAG AA minimum (4.5:1 for body text, 3:1 for large text/UI components). Use the text-only tokens (`--color-accent-text`, `--color-danger`, `--color-warning-text`) for text in both themes — see [Contrast pairs](#contrast-pairs-verified-e9-s2). Gold `--color-accent` is a fill only.
+- **Focus-visible:** a global `:focus-visible` rule in `frontend/src/index.css` draws a 2px `--color-accent-text` outline (offset 2px) for every interactive element in both themes. Never use `outline-none` on an input/button without a replacement ring/border of equal visibility.
+- **Reduced motion:** a global `@media (prefers-reduced-motion: reduce)` rule in `frontend/src/index.css` collapses all transitions/animations to 0.01ms, disables animation iteration, and sets `scroll-behavior: auto`. Components that animate transforms (e.g. the Wrapped deck) additionally use `motion-reduce:transition-none`. The scanner camera itself is unaffected.
 - **Labels:** all interactive elements have accessible labels (`aria-label`, `<label>` for inputs, alt text for images).
+- **Touch targets:** every interactive control (buttons, links, icon buttons, tabs, switches, chips, list rows, dots, back buttons, modal close) is at least 44×44px (`min-h-11`/`min-w-11` or a `p-3` hit area); the shared `Button` component enforces `min-h-11`.
+- **Inputs:** every text-like `input`/`select`/`textarea` carries an explicit `text-base` (16px) class and a `min-h-11` height; the global CSS `font-size: 16px` rule is only a fallback. Radio and file inputs rely on their wrapping 44px labels instead of a text size. Never use `text-sm`/`text-xs` on a form control — iOS Safari zooms on focus below 16px.
+- **Safe areas:** the `.shell` container pads both top (`calc(24px + env(safe-area-inset-top))`) and bottom (`calc(96px + env(safe-area-inset-bottom))`); standalone screens without `.shell` (e.g. About) use the same `env(safe-area-inset-top)`/`env(safe-area-inset-bottom)` padding on their root. Bottom navigation, sticky bottom panels and the merge sheet pad with `env(safe-area-inset-bottom)`. `env()` is 0 on desktop/non-notched devices, so layout is unchanged there. No primary action may sit under the home indicator, and no header under the notch.
 
 ---
 
@@ -353,7 +390,7 @@ The searchable `CountryPicker` component replaces the long country select in Fin
 └───────────────────────────────────────┘
 ```
 
-- **Card:** gold-accent card — border `border-accent/30`, background `--color-card`, radius 8px; heading in gold (`text-accent`), no warning icon, step-specific ("Similar existing editions", "Similar existing brands", "Similar existing flavours"); reuses the existing placeholder/card tokens.
+- **Card:** gold-accent card — border `border-accent/30`, background `--color-card`, radius 8px; heading in accent text (`text-accent-text`), no warning icon, step-specific ("Similar existing editions", "Similar existing brands", "Similar existing flavours"); reuses the existing placeholder/card tokens.
 - **Thumbnail:** 48px edition preview (`/api/photos/{id}/preview`) or grey "Not discovered yet" placeholder when no photo exists or the image fails to load (e.g. offline); decorative — `alt=""`, `aria-hidden`. Thumbnails appear only on edition rows; brand and flavour rows show name and subtitle without a thumbnail.
 - **Rows:** name in white, muted subtitle (editions: `brand · flavour`); badges — gold-filled "Already exists" pill for exact normalized matches, accent-outline "Very similar" pill for strong non-exact ones.
 - **Advisory only:** no buttons or links; the card never occupies the primary thumb action and never blocks creation for near matches. For an exact duplicate at the same scope it shows the blocked message text (submit disabled). The blocking check on submit runs against the full scoped local catalogue, independent of the displayed top-8 list: if an exact match exists but is omitted from the displayed list (e.g. pushed out by higher-scoring non-photo matches), the card may not show the blocked message or disabled state until submit, where the check blocks creation and shows the message.

@@ -1485,7 +1485,7 @@ export default function CreateEditionFlow({
 
       <Card className="flex flex-col gap-3">
         <h3 className="m-0 text-base font-bold">{en.createEdition.createBrandHeading}</h3>
-        {brandFormError && <p className="m-0 text-sm text-red-400">{brandFormError}</p>}
+        {brandFormError && <p className="m-0 text-sm text-danger">{brandFormError}</p>}
         <form onSubmit={handleCreateBrand} className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
             <label htmlFor="create-brand-name" className="text-sm font-bold">
@@ -1502,7 +1502,7 @@ export default function CreateEditionFlow({
                 setBrandFormError(null)
               }}
               placeholder={en.createEdition.brandNamePlaceholder}
-              className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+              className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text text-base"
             />
           </div>
           {brandSimilar.length > 0 && (
@@ -1565,7 +1565,7 @@ export default function CreateEditionFlow({
 
       <Card className="flex flex-col gap-3">
         <h3 className="m-0 text-base font-bold">{en.createEdition.createFlavourHeading}</h3>
-        {flavourFormError && <p className="m-0 text-sm text-red-400">{flavourFormError}</p>}
+        {flavourFormError && <p className="m-0 text-sm text-danger">{flavourFormError}</p>}
         <form onSubmit={handleCreateFlavour} className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
             <label htmlFor="create-flavour-name" className="text-sm font-bold">
@@ -1582,7 +1582,7 @@ export default function CreateEditionFlow({
                 setFlavourFormError(null)
               }}
               placeholder={en.createEdition.flavourNamePlaceholder}
-              className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+              className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text text-base"
             />
           </div>
           {flavourSimilar.length > 0 && (
@@ -1643,7 +1643,7 @@ export default function CreateEditionFlow({
   const renderNewEditionForm = () => (
     <Card className="flex flex-col gap-3">
       <h3 className="m-0 text-base font-bold">{en.createEdition.newEditionHeading}</h3>
-      {editionFormError && <p className="m-0 text-sm text-red-400">{editionFormError}</p>}
+      {editionFormError && <p className="m-0 text-sm text-danger">{editionFormError}</p>}
       {!createdEditionId && !barcodePrompt && (
         <form onSubmit={handleCreateEdition} className="flex flex-col gap-3">
           {/* Edition type selector (E11-S3): hidden when the flavour already has a Standard. */}
@@ -1710,7 +1710,7 @@ export default function CreateEditionFlow({
                   setEditionFormError(null)
                 }}
                 placeholder={en.createEdition.editionNamePlaceholder}
-                className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+                className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text text-base"
               />
             </div>
           )}
@@ -1765,7 +1765,7 @@ export default function CreateEditionFlow({
                   value={placeText}
                   onChange={(e) => setPlaceText(e.target.value)}
                   placeholder={en.findForm.placePlaceholder}
-                  className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text"
+                  className="min-h-11 rounded-lg border border-text/25 bg-canvas px-3 py-2 text-text text-base"
                 />
               </div>
 
@@ -1856,7 +1856,7 @@ export default function CreateEditionFlow({
       )}
       {warning && (
         <div className="flex flex-col gap-2">
-          <p role="status" className="m-0 rounded-lg bg-card p-3 text-sm text-accent">
+          <p role="status" className="m-0 rounded-lg bg-card p-3 text-sm text-accent-text">
             {warning}
           </p>
           {createdEditionId && !createdEditionId.startsWith('local-') && (

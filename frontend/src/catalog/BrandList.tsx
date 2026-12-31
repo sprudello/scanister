@@ -177,7 +177,7 @@ export default function BrandList() {
               type="button"
               onClick={() => handleOpenBrand(brand.id)}
               aria-label={`${en.catalogBrowse.openBrand} ${brand.name}`}
-              className="flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg bg-card p-4 text-left text-text hover:bg-white/5"
+              className="flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg bg-card p-4 text-left text-text hover:bg-text/5"
             >
               <span className="font-bold">{brand.name}</span>
               <span className="text-sm text-text-muted">

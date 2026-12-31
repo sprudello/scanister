@@ -221,7 +221,7 @@ export default function SearchScreen({ offline = false }: Props) {
       {isOffline && (
         <p
           role="status"
-          className="m-0 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-200"
+          className="m-0 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-warning-text"
         >
           {en.search.offline}
         </p>
@@ -272,7 +272,7 @@ export default function SearchScreen({ offline = false }: Props) {
                       type="button"
                       onClick={() => navigate(`/editions/${encodeURIComponent(edition.id)}`)}
                       data-testid={`search-result-${edition.id}`}
-                      className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-card p-3 text-left text-text hover:bg-white/5"
+                      className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-card p-3 text-left text-text hover:bg-text/5"
                     >
                       <span className="sr-only">{en.search.openEdition}</span>{' '}
                       {hasImage ? (
@@ -303,7 +303,7 @@ export default function SearchScreen({ offline = false }: Props) {
                             data-testid={`search-rarity-${edition.id}`}
                             className={
                               result.rarity > 0
-                                ? 'text-xs font-bold text-accent'
+                                ? 'text-xs font-bold text-accent-text'
                                 : 'text-xs text-text-muted'
                             }
                           >

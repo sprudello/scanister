@@ -87,6 +87,7 @@ export default function NameEditor({ currentName, onSave, onSaved, inputId }: Pr
           setError(null)
         }}
         placeholder={currentName}
+        className="min-h-11 w-full rounded-lg border border-text/25 bg-canvas px-3 py-2 text-base text-text"
       />
 
       <div className="flex gap-2">
@@ -99,7 +100,7 @@ export default function NameEditor({ currentName, onSave, onSaved, inputId }: Pr
       </div>
 
       {error && (
-        <p role="alert" className="m-0 text-sm text-red-400">
+        <p role="alert" className="m-0 text-sm text-danger">
           {error}
         </p>
       )}

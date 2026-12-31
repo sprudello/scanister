@@ -150,7 +150,7 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
     return (
       <div className="shell flex flex-col gap-4">
         <Card>
-          <p className="text-accent">{en.invite.successMessage}</p>
+          <p className="text-accent-text">{en.invite.successMessage}</p>
         </Card>
       </div>
     )
@@ -159,7 +159,7 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
   return (
     <main className="shell flex flex-col gap-4">
       <header>
-        <h1 className="text-2xl font-bold text-accent">{en.invite.title}</h1>
+        <h1 className="text-2xl font-bold text-accent-text">{en.invite.title}</h1>
       </header>
       <Card className="flex flex-col gap-3">
         <p>{en.invite.prompt}</p>
@@ -173,7 +173,7 @@ export default function InviteAccept({ token, onAuthenticated }: Props) {
               onChange={(e) => setDisplayName(e.target.value)}
               required
               disabled={busy}
-              className="min-h-11 rounded-lg border border-white/10 bg-card px-3 py-2 text-base text-text"
+              className="min-h-11 rounded-lg border border-text/25 bg-card px-3 py-2 text-base text-text"
             />
           </label>
           <Button type="submit" loading={busy} disabled={!displayName.trim()}>
