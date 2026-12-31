@@ -53,6 +53,17 @@ export type CollectionItem = {
   deleted: boolean
 }
 
+export type MemberCollectionUser = {
+  id: string
+  displayName: string
+  formerMember: boolean
+}
+
+export type MemberCollection = {
+  user: MemberCollectionUser
+  items: CollectionItem[]
+}
+
 // ---------------------------------------------------------------------------
 // Functions
 // ---------------------------------------------------------------------------
@@ -71,7 +82,11 @@ export function getMyCollection(): Promise<CollectionItem[]> {
   return apiFetch<CollectionItem[]>('/api/collections/me')
 }
 
-/** Get another member's collection (former members return an empty list). */
-export function getUserCollection(userId: string): Promise<CollectionItem[]> {
-  return apiFetch<CollectionItem[]>(`/api/collections/${encodeURIComponent(userId)}`)
+/**
+ * Get another member's collection as an envelope: `{ user, items }`.
+ * Former members return empty `items` with `displayName` "Former member"
+ * and `formerMember: true`.
+ */
+export function getUserCollection(userId: string): Promise<MemberCollection> {
+  return apiFetch<MemberCollection>(`/api/collections/${encodeURIComponent(userId)}`)
 }

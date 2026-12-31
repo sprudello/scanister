@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import type { EanTarget } from '../api/catalog'
+import type { EanLookup, EanTarget } from '../api/catalog'
 import { getBrand, getFlavour, listBrands, reassignEan } from '../api/catalog'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
@@ -28,7 +28,8 @@ type Props = {
   code: string
   targets: EanTarget[]
   onCancel: () => void
-  onDone: () => void
+  /** Online success passes the updated lookup from `reassignEan`; queued (offline/network-error) completions pass no argument. */
+  onDone: (updated?: EanLookup) => void
 }
 
 type Step = 'summary' | 'brand' | 'flavour' | 'target'
@@ -230,7 +231,9 @@ export default function WrongProductFlow({ code, targets, onCancel, onDone }: Pr
       setFlavoursLoading(true)
       setFlavoursError(null)
       try {
-        if (online) {
+        // Pending local brands (`local-…`) do not exist on the server yet:
+        // never call getBrand for them, even when online.
+        if (online && !id.startsWith('local-')) {
           let merged: Array<{ id: string; name: string }> | null = null
           try {
             const detail = await getBrand(id)
@@ -300,7 +303,9 @@ export default function WrongProductFlow({ code, targets, onCancel, onDone }: Pr
       setEditionsLoading(true)
       setEditionsError(null)
       try {
-        if (online) {
+        // Pending local flavours (`local-…`) do not exist on the server yet:
+        // never call getFlavour for them, even when online.
+        if (online && !id.startsWith('local-')) {
           let merged: Array<{
             id: string
             name: string
@@ -466,12 +471,18 @@ export default function WrongProductFlow({ code, targets, onCancel, onDone }: Pr
     setMessage(null)
 
     if (online) {
+      // Pending local targets (`local-…`) do not exist on the server yet:
+      // the server would return 404, so queue the reassignment instead.
+      if (target.flavourId?.startsWith('local-') || target.editionId?.startsWith('local-')) {
+        await queueReassign(target, label)
+        return
+      }
       try {
-        await reassignEan(code, target)
+        const updated = await reassignEan(code, target)
         if (!lifetime.active) return
         notifyCatalogueMutation()
         void deletePendingScan(code).catch(() => {})
-        onDone()
+        onDone(updated)
         return
       } catch (err: unknown) {
         if (!lifetime.active) return

@@ -54,4 +54,9 @@ public class PageController {
   public ResponseEntity<Resource> flavourPage(@PathVariable String id) {
     return spaPageService.index();
   }
+
+  @GetMapping("/members/{userId}")
+  public ResponseEntity<Resource> memberPage(@PathVariable String userId) {
+    return spaPageService.index();
+  }
 }

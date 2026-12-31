@@ -95,6 +95,13 @@ vi.mock('./collection/EditionPage', () => ({
 vi.mock('./collection/MyCollection', () => ({
   default: () => <div data-testid="my-collection">my-collection</div>,
 }))
+vi.mock('./collection/MemberCollection', () => ({
+  default: ({ userId }: { userId: string }) => (
+    <div data-testid="member-collection" data-user-id={userId}>
+      member-collection
+    </div>
+  ),
+}))
 vi.mock('./collection/WishList', () => ({
   default: () => <div data-testid="wish-list">wish-list</div>,
 }))
@@ -120,15 +127,27 @@ vi.mock('./catalog/CreateEditionFlow', () => ({
     prefilledName,
     prefilledBrand,
     source,
+    prefilledFlavourId,
+    prefilledBrandName,
+    prefilledFlavourName,
+    openNewEdition,
+    returnTo,
   }: {
     ean?: string
     prefilledName?: string
     prefilledBrand?: string
     source?: string
+    prefilledFlavourId?: string
+    prefilledBrandName?: string
+    prefilledFlavourName?: string
+    openNewEdition?: boolean
+    returnTo?: string
   }) => (
     <div data-testid="create-edition-flow">
       create-edition-flow:{ean ?? 'none'}:{prefilledName ?? 'none'}:{prefilledBrand ?? 'none'}:
-      {source ?? 'none'}
+      {source ?? 'none'}:flavourId={prefilledFlavourId ?? 'none'}:brandName=
+      {prefilledBrandName ?? 'none'}:flavourName={prefilledFlavourName ?? 'none'}:openNew=
+      {openNewEdition ? 'true' : 'false'}:returnTo={returnTo ?? 'none'}
     </div>
   ),
 }))
@@ -1028,6 +1047,79 @@ describe('App', () => {
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 
+  it('renders MemberCollection when path is /members/u1', async () => {
+    window.history.replaceState({}, '', '/members/u1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('member-collection')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('member-collection')).toHaveAttribute('data-user-id', 'u1')
+  })
+
+  it('passes the decoded id to MemberCollection for an encoded /members path', async () => {
+    window.history.replaceState({}, '', '/members/u%2F1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('member-collection')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('member-collection')).toHaveAttribute('data-user-id', 'u/1')
+  })
+
+  it('back button in /members/u1 navigates to /leaderboard', async () => {
+    window.history.replaceState({}, '', '/members/u1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('member-collection')).toBeInTheDocument()
+    })
+    // Click back button (aria-label from en.memberCollection.back = 'Back')
+    const backButton = screen.getByRole('button', { name: 'Back' })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/leaderboard')
+    })
+    expect(screen.getByTestId('leaderboard')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /members/u1', async () => {
+    window.history.replaceState({}, '', '/members/u1')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Scanister' })).toBeInTheDocument()
+    })
+    // Should show AuthScreen, not MemberCollection
+    expect(screen.queryByTestId('member-collection')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
   it('shows Waiting to sync button in Me tab that navigates to /outbox', async () => {
     vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
       authenticated: true,
@@ -1273,7 +1365,7 @@ describe('App', () => {
     })
     // First comma-separated brand only; name and source passed through.
     expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
-      'create-edition-flow:4006381333931:Test:Brand:OPEN_FOOD_FACTS',
+      'create-edition-flow:4006381333931:Test:Brand:OPEN_FOOD_FACTS:flavourId=none:brandName=none:flavourName=none:openNew=false:returnTo=none',
     )
   })
 
@@ -1291,7 +1383,70 @@ describe('App', () => {
       expect(screen.getByTestId('create-edition-flow')).toBeInTheDocument()
     })
     expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
-      'create-edition-flow:none:none:none:none',
+      'create-edition-flow:none:none:none:none:flavourId=none:brandName=none:flavourName=none:openNew=false:returnTo=none',
+    )
+  })
+
+  it('passes direct new-edition params to CreateEditionFlow on /create (E11-S5)', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/create?flavourId=f1&brandName=Red%20Bull&flavourName=Original&openNew=1&ean=4006381333931&returnTo=%2Fscan',
+    )
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('create-edition-flow')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
+      'create-edition-flow:4006381333931:none:none:none:flavourId=f1:brandName=Red Bull:flavourName=Original:openNew=true:returnTo=/scan',
+    )
+  })
+
+  it('ignores an unsafe returnTo on /create (E11-S5)', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/create?flavourId=f1&openNew=1&returnTo=//evil.example.com',
+    )
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('create-edition-flow')).toBeInTheDocument()
+    })
+    // Unsafe returnTo dropped by the parser; other params still passed.
+    expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
+      'flavourId=f1:brandName=none:flavourName=none:openNew=true:returnTo=none',
+    )
+  })
+
+  it('treats openNew values other than 1 as false on /create (E11-S5)', async () => {
+    window.history.replaceState({}, '', '/create?flavourId=f1&openNew=yes')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('create-edition-flow')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('create-edition-flow')).toHaveTextContent(
+      'flavourId=f1:brandName=none:flavourName=none:openNew=false:returnTo=none',
     )
   })
 

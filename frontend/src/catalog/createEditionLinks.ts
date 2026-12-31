@@ -11,10 +11,17 @@ export const CREATE_NEW_EDITION_OPEN = '1'
 
 /**
  * A returnTo value is safe only when it is a plain relative path: it must
- * start with '/' but not '//' (protocol-relative) and never an absolute URL.
+ * start with '/' but not '//' (protocol-relative), never an absolute URL,
+ * and contain no backslash ('\'), which browsers treat like a slash and
+ * could turn into a protocol-relative URL after navigation.
  */
 export function isSafeReturnTo(value: string | null | undefined): value is string {
-  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
+  return (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    !value.startsWith('//') &&
+    !value.includes('\\')
+  )
 }
 
 /**

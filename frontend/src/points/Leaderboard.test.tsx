@@ -4,8 +4,16 @@ import * as pointsApi from '../api/points'
 import type { RankingEntry } from '../api/points'
 import { ApiError } from '../api/client'
 import { en } from '../i18n/en'
+import * as router from '../app/router'
 
 vi.mock('../api/points')
+vi.mock('../app/router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../app/router')>()
+  return {
+    ...actual,
+    navigate: vi.fn(),
+  }
+})
 
 const mockEntries: RankingEntry[] = [
   {
@@ -234,6 +242,68 @@ describe('Leaderboard', () => {
     })
 
     expect(screen.getByText('1 point')).toBeInTheDocument()
+  })
+
+  it('renders each entry as a button with an accessible name for the member collection', async () => {
+    vi.mocked(pointsApi.getRanking).mockResolvedValue(mockEntries)
+    render(<Leaderboard />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('leaderboard-entry-u1')).toBeInTheDocument()
+    })
+
+    // Accessible name starts with the sr-only prefix and also includes the
+    // visible row text (rank, name, stats, points), not just the prefix.
+    expect(
+      screen.getByRole('button', { name: /View Alice's collection.*Alice.*100 points/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /View Bob's collection.*You.*85 points/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /View Charlie's collection.*Charlie.*70 points/ }),
+    ).toBeInTheDocument()
+  })
+
+  it('navigates to the member collection when an entry is clicked', async () => {
+    vi.mocked(pointsApi.getRanking).mockResolvedValue(mockEntries)
+    render(<Leaderboard />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('leaderboard-entry-u1')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /View Alice's collection/ }))
+
+    expect(router.navigate).toHaveBeenCalledTimes(1)
+    expect(router.navigate).toHaveBeenCalledWith('/members/u1')
+  })
+
+  it('URL-encodes the user id when navigating to a member collection', async () => {
+    const specialIdEntry: RankingEntry[] = [
+      {
+        rank: 1,
+        userId: 'u/1',
+        displayName: 'Slash',
+        role: 'MEMBER',
+        user: { id: 'u/1', displayName: 'Slash', role: 'MEMBER' },
+        points: 42,
+        ownedCount: 4,
+        discoveries: 3,
+        isCurrentUser: false,
+      },
+    ]
+    vi.mocked(pointsApi.getRanking).mockResolvedValue(specialIdEntry)
+    render(<Leaderboard />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('leaderboard-entry-u/1')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /View Slash's collection/ }))
+
+    expect(router.navigate).toHaveBeenCalledTimes(1)
+    expect(router.navigate).toHaveBeenCalledWith('/members/u%2F1')
   })
 
   it('calls getRanking on mount', async () => {

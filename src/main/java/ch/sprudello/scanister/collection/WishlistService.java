@@ -181,9 +181,7 @@ public class WishlistService {
       return false;
     }
     Optional<FlavourRepository.FlavourRecord> flavour =
-        flavourRepository
-            .findById(canonical.get().flavourId())
-            .filter(f -> f.deletedAt() == null);
+        flavourRepository.findById(canonical.get().flavourId()).filter(f -> f.deletedAt() == null);
     if (flavour.isEmpty()) {
       return false;
     }
@@ -257,22 +255,20 @@ public class WishlistService {
     }
     // Order: discoverer first, then display name (case-insensitive), then user id — same as the
     // catalogue edition detail.
-    owners.sort(
-        (a, b) -> {
-          boolean aDisc = (Boolean) a.get("isDiscoverer");
-          boolean bDisc = (Boolean) b.get("isDiscoverer");
-          if (aDisc != bDisc) return aDisc ? -1 : 1;
-          String aName = (String) a.get("displayName");
-          String bName = (String) b.get("displayName");
-          int cmp = (aName == null ? "" : aName).compareToIgnoreCase(bName == null ? "" : bName);
-          if (cmp != 0) return cmp;
-          return ((String) a.get("userId")).compareTo((String) b.get("userId"));
-        });
+    owners.sort((a, b) -> {
+      boolean aDisc = (Boolean) a.get("isDiscoverer");
+      boolean bDisc = (Boolean) b.get("isDiscoverer");
+      if (aDisc != bDisc) return aDisc ? -1 : 1;
+      String aName = (String) a.get("displayName");
+      String bName = (String) b.get("displayName");
+      int cmp = (aName == null ? "" : aName).compareToIgnoreCase(bName == null ? "" : bName);
+      if (cmp != 0) return cmp;
+      return ((String) a.get("userId")).compareTo((String) b.get("userId"));
+    });
     map.put("owners", owners);
 
     List<Map<String, Object>> places = new ArrayList<>();
-    for (FindRepository.PlaceRow row :
-        findRepository.findPlacesByEditionIdsOrdered(clusterIds)) {
+    for (FindRepository.PlaceRow row : findRepository.findPlacesByEditionIdsOrdered(clusterIds)) {
       Map<String, Object> place = new LinkedHashMap<>();
       place.put("userId", row.userId());
       place.put("displayName", row.displayName());

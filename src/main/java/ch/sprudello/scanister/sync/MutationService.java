@@ -2,10 +2,10 @@ package ch.sprudello.scanister.sync;
 
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthUser;
+import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.catalog.CatalogService;
 import ch.sprudello.scanister.collection.FindService;
 import ch.sprudello.scanister.collection.WishlistService;
-import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.common.JsonBody;
 import ch.sprudello.scanister.photos.PhotoRepository;
 import ch.sprudello.scanister.photos.PhotoService;
@@ -198,9 +198,7 @@ public class MutationService {
       Object photoValue = body.get("photo");
       if (!(photoValue instanceof Map<?, ?>)) {
         throw new ApiException(
-            HttpStatus.BAD_REQUEST,
-            "VALIDATION_ERROR",
-            "photo is required for ADD_EDITION_PHOTO");
+            HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "photo is required for ADD_EDITION_PHOTO");
       }
       @SuppressWarnings("unchecked")
       Map<String, Object> photo = (Map<String, Object>) photoValue;
@@ -254,7 +252,8 @@ public class MutationService {
                   case "ATTACH_EAN" -> attachEan(payload, user.id());
                   case "REASSIGN_EAN" -> reassignEan(payload, user.id());
                   case "WISHLIST_ADD" ->
-                      wishlistService.addWish(user.id(), JsonBody.strictString(payload, "editionId"));
+                      wishlistService.addWish(
+                          user.id(), JsonBody.strictString(payload, "editionId"));
                   case "WISHLIST_REMOVE" ->
                       wishlistService.removeWish(
                           user.id(), JsonBody.strictString(payload, "editionId"));
@@ -306,6 +305,10 @@ public class MutationService {
                     yield combined;
                   }
                   case "ADD_EDITION_PHOTO" -> {
+                    // Re-validate inside the transaction: the edition may have been deleted or
+                    // merged after prepareUploadBytes validated it outside the transaction. The
+                    // throw rolls back and the finally block discards the prepared files.
+                    catalogService.assertActiveEditionForPhoto(finalPreparedPhoto.editionId());
                     photoService.savePreparedPhoto(finalPreparedPhoto);
                     Map<String, Object> photoResult = new LinkedHashMap<>();
                     photoResult.put("id", finalPreparedPhoto.id());

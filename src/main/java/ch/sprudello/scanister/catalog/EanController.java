@@ -6,6 +6,7 @@ import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,7 +31,7 @@ public class EanController {
       @PathVariable String code, HttpServletRequest request) {
     AuthContext.require(request);
     Map<String, Object> ean = catalogService.lookupEan(code);
-    return ResponseEntity.ok(ean);
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "private, no-store").body(ean);
   }
 
   @PostMapping
@@ -48,8 +49,9 @@ public class EanController {
       throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "code is required");
     }
 
-    Map<String, Object> ean = catalogService.createEan(code, flavourId, editionId, source, user.id());
-    return ResponseEntity.ok(ean);
+    Map<String, Object> ean =
+        catalogService.createEan(code, flavourId, editionId, source, user.id());
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "private, no-store").body(ean);
   }
 
   @PostMapping("/{code}/reassign")
@@ -64,7 +66,8 @@ public class EanController {
     String editionId = JsonBody.strictString(body, "editionId");
     String source = JsonBody.strictString(body, "source");
 
-    Map<String, Object> ean = catalogService.reassignEan(code, flavourId, editionId, source, user.id());
-    return ResponseEntity.ok(ean);
+    Map<String, Object> ean =
+        catalogService.reassignEan(code, flavourId, editionId, source, user.id());
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "private, no-store").body(ean);
   }
 }

@@ -46,6 +46,7 @@ import LoadingState from '../components/ui/LoadingState'
 import { navigate } from '../app/router'
 import { submitSyncMutation } from '../api/sync'
 import { getLastUsedCountry } from '../lib/countries'
+import { isSafeReturnTo } from './createEditionLinks'
 import {
   blobToBase64,
   enqueueOutboxMutation,
@@ -78,6 +79,16 @@ type Props = {
   prefilledName?: string
   prefilledBrand?: string
   source?: Source
+  /** Direct targeted mode (E11-S5): skip brand/flavour steps for this flavour. */
+  prefilledFlavourId?: string
+  /** Read-only header context for direct mode (brand name from the link). */
+  prefilledBrandName?: string
+  /** Read-only header context for direct mode (flavour name from the link). */
+  prefilledFlavourName?: string
+  /** Direct mode: auto-open the new-edition form once the flavour resolves. */
+  openNewEdition?: boolean
+  /** Safe relative path Back returns to; falls back to /scan when unsafe. */
+  returnTo?: string
 }
 
 /** Selected brand: either an existing catalogue entry or a newly created one. */
@@ -101,6 +112,11 @@ function errorMessageFor(error: unknown, fallback: string): string {
   return fallback
 }
 
+/** True when the flavour detail already contains a Standard edition (E11-S3). */
+function hasStandardIn(detail: FlavourDetail): boolean {
+  return detail.editions.some((e) => editionTypeOf(e) === 'STANDARD')
+}
+
 /**
  * Create-edition flow (E1-S6), route /create. Existing editions first:
  * brand -> flavour -> edition steps; an existing flavour shows its known
@@ -108,18 +124,38 @@ function errorMessageFor(error: unknown, fallback: string): string {
  * creates a find (stub without owning); the user adds a find on the edition
  * page later. E11-S3 adds Standard/Special edition types and the barcode
  * question for scanned EANs meeting flavours that already have a Standard.
+ * E11-S5 adds direct targeted mode: with `prefilledFlavourId` the brand and
+ * flavour steps are skipped, the barcode question never runs, and
+ * `openNewEdition` auto-opens the new-edition form once the flavour resolves.
  */
-export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, source }: Props) {
+export default function CreateEditionFlow({
+  ean,
+  prefilledName,
+  prefilledBrand,
+  source,
+  prefilledFlavourId,
+  prefilledBrandName,
+  prefilledFlavourName,
+  openNewEdition,
+  returnTo,
+}: Props) {
   const effectiveSource: Source = source ?? 'OURS'
   const online = useOnlineStatus()
 
-  const [step, setStep] = useState<Step>('brand')
+  // Direct targeted mode (E11-S5): the flavour is known from the link; the
+  // brand/flavour steps are skipped and the barcode question never runs.
+  const directMode = prefilledFlavourId !== undefined && prefilledFlavourId !== ''
+  /** Safe returnTo for Back; unsafe/missing values fall back to /scan. */
+  const safeReturnTo = isSafeReturnTo(returnTo) ? returnTo : '/scan'
+
+  const [step, setStep] = useState<Step>(directMode ? 'edition' : 'brand')
   const [notice, setNotice] = useState<string | null>(null)
   const [warning, setWarning] = useState<string | null>(null)
 
-  // Brand step state.
+  // Brand step state. Direct mode (E11-S5) never fetches the brand list, so it
+  // starts without a spinner (the wizard flow starts with one).
   const [brands, setBrands] = useState<BrandWithCounts[] | null>(null)
-  const [brandsLoading, setBrandsLoading] = useState(true)
+  const [brandsLoading, setBrandsLoading] = useState(!directMode)
   const [brandsError, setBrandsError] = useState<string | null>(null)
   const [reloadBrandsKey, setReloadBrandsKey] = useState(0)
   const [brandNameInput, setBrandNameInput] = useState((prefilledBrand ?? '').slice(0, 120))
@@ -135,12 +171,21 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [creatingFlavour, setCreatingFlavour] = useState(false)
   const [flavourFormError, setFlavourFormError] = useState<string | null>(null)
 
-  // Edition step state.
-  const [targetFlavourId, setTargetFlavourId] = useState<string | null>(null)
-  const [targetBrandName, setTargetBrandName] = useState<string | null>(null)
-  const [targetFlavourName, setTargetFlavourName] = useState<string | null>(null)
+  // Edition step state. In direct mode the target flavour comes from the link;
+  // the header names fall back to the prefilled display values.
+  const [targetFlavourId, setTargetFlavourId] = useState<string | null>(
+    directMode ? prefilledFlavourId : null,
+  )
+  const [targetBrandName, setTargetBrandName] = useState<string | null>(
+    directMode ? (prefilledBrandName ?? null) : null,
+  )
+  const [targetFlavourName, setTargetFlavourName] = useState<string | null>(
+    directMode ? (prefilledFlavourName ?? null) : null,
+  )
   const [flavourDetail, setFlavourDetail] = useState<FlavourDetail | null>(null)
-  const [editionsLoading, setEditionsLoading] = useState(false)
+  // Direct mode starts in the loading state so the first render already shows
+  // the loader (loadDirectFlavour sets it again when it runs).
+  const [editionsLoading, setEditionsLoading] = useState(directMode)
   const [editionsError, setEditionsError] = useState<string | null>(null)
   const [showNewEditionForm, setShowNewEditionForm] = useState(false)
   const [editionTypeInput, setEditionTypeInput] = useState<EditionType>('SPECIAL')
@@ -159,7 +204,11 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   const [barcodePrompt, setBarcodePrompt] = useState<BarcodePrompt | null>(null)
   const [attachingBarcode, setAttachingBarcode] = useState(false)
   /** True when a special edition is being created from the barcode prompt. */
-  const [attachEanToCreatedEdition, setAttachEanToCreatedEdition] = useState(false)
+  const [attachEanToCreatedEdition, setAttachEanToCreatedEdition] = useState(
+    // Direct mode with a scanned EAN: attach it to the created edition (the
+    // barcode question never runs in direct mode).
+    directMode && typeof ean === 'string' && ean !== '',
+  )
 
   // Remember which target the EAN was already attached to (attach once). Keys
   // are namespaced: `flavour:<id>` for flavour-level attaches, `edition:<id>`
@@ -169,6 +218,101 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
   // Monotonic request guards for stale-async race conditions.
   const [flavoursGuard] = useState(createRequestGuard)
   const [editionsGuard] = useState(createRequestGuard)
+
+  /**
+   * Open the new-edition form with the E11-S3 preselection rule: Special when
+   * the flavour already has a Standard, otherwise Standard. Resets stale form
+   * state first (same as handleStartNewEdition).
+   */
+  const openNewEditionForm = useCallback((hasStandard: boolean) => {
+    setEditionFormError(null)
+    setCreatedEditionId(null)
+    setEditionTypeInput(hasStandard ? 'SPECIAL' : 'STANDARD')
+    setShowNewEditionForm(true)
+  }, [])
+
+  /**
+   * Direct-mode entry (E11-S5): load the prefilled flavour detail without the
+   * brand/flavour steps and without the E11-S3 barcode question. Local-... ids
+   * (queued offline) and offline mode read the local catalogue only; a server
+   * id falls back to the local store on network errors like the wizard flow.
+   * When `openNewEdition` is set, the new-edition form opens automatically once
+   * the detail resolves.
+   */
+  const loadDirectFlavour = useCallback(async () => {
+    if (!directMode || prefilledFlavourId === undefined) return
+    const flavourId = prefilledFlavourId
+    const requestId = editionsGuard.next()
+    setEditionsLoading(true)
+    setEditionsError(null)
+
+    // Local-... ids have no server counterpart: never call the API for them.
+    if (flavourId.startsWith('local-') || !online) {
+      try {
+        const local = await readLocalFlavour(flavourId)
+        if (!editionsGuard.isCurrent(requestId)) return
+        if (local !== null) {
+          setFlavourDetail(local)
+          // Header names from the link win; fall back to the local detail.
+          setTargetBrandName((prev) => prev ?? local.brandName)
+          setTargetFlavourName((prev) => prev ?? local.name)
+          if (openNewEdition) openNewEditionForm(hasStandardIn(local))
+          return
+        }
+      } catch {
+        // Local read failed: fall through to the error message below.
+      }
+      if (editionsGuard.isCurrent(requestId)) {
+        setEditionsError(en.createEdition.editionsLoadFailed)
+      }
+      return
+    }
+
+    try {
+      const data = await getFlavour(flavourId)
+      if (!editionsGuard.isCurrent(requestId)) return
+      setFlavourDetail(data)
+      // Header names from the link win; fall back to the server detail.
+      setTargetBrandName((prev) => prev ?? data.brandName)
+      setTargetFlavourName((prev) => prev ?? data.name)
+      if (openNewEdition) openNewEditionForm(hasStandardIn(data))
+    } catch (err: unknown) {
+      if (!editionsGuard.isCurrent(requestId)) return
+      // Cold-offline fallback: try the local catalogue store on network errors.
+      if (isNetworkError(err)) {
+        try {
+          const local = await readLocalFlavour(flavourId)
+          if (!editionsGuard.isCurrent(requestId)) return
+          if (local !== null) {
+            setFlavourDetail(local)
+            setTargetBrandName((prev) => prev ?? local.brandName)
+            setTargetFlavourName((prev) => prev ?? local.name)
+            if (openNewEdition) openNewEditionForm(hasStandardIn(local))
+            return
+          }
+        } catch {
+          // Local fallback failed: fall through to the error message.
+        }
+      }
+      if (editionsGuard.isCurrent(requestId)) {
+        setEditionsError(errorMessageFor(err, en.createEdition.editionsLoadFailed))
+      }
+    } finally {
+      if (editionsGuard.isCurrent(requestId)) setEditionsLoading(false)
+    }
+  }, [directMode, prefilledFlavourId, online, openNewEdition, editionsGuard, openNewEditionForm])
+
+  // Direct mode loads the prefilled flavour once on mount. Retry uses the same
+  // loader through the error state's retry button. setState never runs
+  // synchronously in the effect body (react-hooks lint): the loader sets
+  // editionsLoading immediately, so it is scheduled via a 0 ms timeout instead.
+  useEffect(() => {
+    if (!directMode) return
+    const timer = window.setTimeout(() => {
+      void loadDirectFlavour()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [directMode, loadDirectFlavour])
 
   // Local similar-name detection (E3-S1): debounced, catalogue-only, non-blocking.
   const [brandSimilar, setBrandSimilar] = useState<DetectedBrand[]>([])
@@ -297,7 +441,9 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
 
   // Fetch the brand list. Runs only from the effect (initial load and retries);
   // state is set inside promise callbacks so no setState happens synchronously in the effect.
+  // Direct mode (E11-S5) never shows the brand step, so it returns early without fetching.
   useEffect(() => {
+    if (directMode) return
     let cancelled = false
     listBrands()
       .then((data) => {
@@ -325,7 +471,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     return () => {
       cancelled = true
     }
-  }, [reloadBrandsKey])
+  }, [reloadBrandsKey, directMode])
 
   /** Reload the brand list from an event handler (retry button, duplicate fallback). */
   const reloadBrands = useCallback(() => {
@@ -371,13 +517,14 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
    * Attach the scanned EAN to a target (flavour or edition). Failures are
    * non-blocking warnings; network errors queue an ATTACH_EAN outbox record.
    * Dedupe key is namespaced (`flavour:<id>` / `edition:<id>`) so one target
-   * type does not suppress the other.
+   * type does not suppress the other. Multi-target EANs (E11-S5): a response
+   * naming a different target is not a conflict; existing:true for this exact
+   * target is a no-op success.
    *
    * Returns true when the EAN was attached or queued successfully, false
-   * otherwise (no EAN in the flow, already attached for this target, a
-   * conflict response from the server, or a non-recoverable failure). Callers
-   * that navigate after attaching use the result to stay on the created
-   * edition and keep the warning visible instead.
+   * otherwise (no EAN in the flow, already attached for this target, or a
+   * non-recoverable failure). Callers that navigate after attaching use the
+   * result to stay on the created edition and keep the warning visible instead.
    */
   const attachEanToTarget = useCallback(
     async (target: { kind: 'flavour' | 'edition'; id: string }): Promise<boolean> => {
@@ -386,22 +533,15 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       if (eanAttachedFor.has(dedupeKey)) return false
       eanAttachedFor.add(dedupeKey)
       try {
-        const result = await createEan(
+        await createEan(
           target.kind === 'flavour'
             ? { code: ean, flavourId: target.id, source: effectiveSource }
             : { code: ean, editionId: target.id, source: effectiveSource },
         )
-        // Conflict: the server reports an existing mapping for a different
-        // entry. Warn and let the caller stay (do not clear the pending scan).
-        const targetMatches =
-          target.kind === 'flavour'
-            ? result.flavourId === target.id && result.editionId === null
-            : result.editionId === target.id
-        if (result.existing && !targetMatches) {
-          eanAttachedFor.delete(dedupeKey)
-          setWarning(en.createEdition.barcodeAlreadyLinked)
-          return false
-        }
+        // Multi-target EANs (E11-S5): the server adds the new target and
+        // returns existing:false; existing:true only means this exact target
+        // was already linked (a no-op success). A different target in the
+        // response is NOT a conflict — one code can link to several entries.
         // EAN attached online: clear any stale pending scan for this code.
         void deletePendingScan(ean).catch(() => {})
         notifyCatalogueMutation()
@@ -862,18 +1002,15 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
     try {
       if (online) {
         try {
-          const result = await createEan({
+          await createEan({
             code: ean,
             editionId: standard.id,
             source: effectiveSource,
           })
-          // Conflict: the barcode is already linked to a different entry. Warn
-          // and keep the prompt so the user can retry; do not clear the pending
-          // scan, clear the prompt or navigate.
-          if (result.existing && result.editionId !== standard.id) {
-            setWarning(en.createEdition.barcodeAlreadyLinked)
-            return
-          }
+          // Multi-target EANs (E11-S5): the server adds this target and returns
+          // existing:false; existing:true only means this exact edition was
+          // already linked (a no-op success). A different target in the response
+          // is NOT a conflict — one code can link to several entries.
           notifyCatalogueMutation()
           void deletePendingScan(ean).catch(() => {})
           setWarning(null)
@@ -1269,6 +1406,12 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       return
     }
     if (step === 'edition') {
+      // Direct mode (E11-S5): there is no flavour step to return to; Back
+      // leaves the flow via the safe returnTo (default /scan).
+      if (directMode) {
+        navigate(safeReturnTo)
+        return
+      }
       // Reset edition form state on back.
       setEditionTypeInput('SPECIAL')
       setEditionNameInput('')
@@ -1303,7 +1446,7 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       editionsGuard.invalidate()
       return
     }
-    navigate('/scan')
+    navigate(safeReturnTo)
   }
 
   const sourceBadge =
@@ -1661,7 +1804,10 @@ export default function CreateEditionFlow({ ean, prefilledName, prefilledBrand, 
       {!editionsLoading && editionsError && (
         <ErrorState
           message={editionsError}
-          onRetry={() => targetFlavourId && void loadEditions(targetFlavourId)}
+          onRetry={() => {
+            if (directMode) void loadDirectFlavour()
+            else if (targetFlavourId) void loadEditions(targetFlavourId)
+          }}
         />
       )}
 

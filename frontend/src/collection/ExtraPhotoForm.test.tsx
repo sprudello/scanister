@@ -16,6 +16,7 @@ vi.mock('../offline/Outbox', () => ({
     return 'ZmFrZWJhc2U2NA=='
   }),
   createClientMutationId: vi.fn(() => 'stable-id-1'),
+  resolveLocalId: vi.fn(async (id: string) => id),
 }))
 
 // Track the first photo blob so retry tests can verify the same blob is reused.
@@ -74,6 +75,8 @@ describe('ExtraPhotoForm', () => {
       result: {},
     })
     vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+    // Default: no alias known, so ids pass through unchanged.
+    vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) => id)
   })
 
   it('renders editionName context and CapturePhoto', () => {
@@ -126,6 +129,68 @@ describe('ExtraPhotoForm', () => {
 
     expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
     expect(await screen.findByRole('status')).toHaveTextContent('Photo added!')
+  })
+
+  it('submits online with the resolved server id for a local edition id', async () => {
+    vi.mocked(outbox.resolveLocalId).mockImplementation(async (id: string) =>
+      id === 'local-e' ? 'e-server' : id,
+    )
+
+    render(
+      <ExtraPhotoForm
+        editionId="local-e"
+        editionName="Summer Edition"
+        onAdded={onAdded}
+        onCancel={onCancel}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(syncApi.submitSyncMutation).toHaveBeenCalledWith({
+        clientMutationId: 'stable-id-1',
+        type: 'ADD_EDITION_PHOTO',
+        payload: { editionId: 'e-server' },
+        photo: { fullBase64: 'ZmFrZWJhc2U2NA==', previewBase64: 'ZmFrZWJhc2U2NA==' },
+      })
+    })
+
+    expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+    expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('status')).toHaveTextContent('Photo added!')
+  })
+
+  it('queues online when the edition id remains local- after resolution', async () => {
+    // resolveLocalId leaves 'local-e' unchanged: no server record exists yet,
+    // so an online submit would 404. The photo must be queued instead.
+    render(
+      <ExtraPhotoForm
+        editionId="local-e"
+        editionName="Summer Edition"
+        onAdded={onAdded}
+        onCancel={onCancel}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'confirm' }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+        clientMutationId: 'stable-id-1',
+        type: 'ADD_EDITION_PHOTO',
+        payload: { editionId: 'local-e' },
+        name: 'Summer Edition',
+        fullBlob: expect.any(Blob),
+        previewBlob: expect.any(Blob),
+      })
+    })
+
+    expect(syncApi.submitSyncMutation).not.toHaveBeenCalled()
+    expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Photo saved offline. It will sync when you are back online.',
+    )
   })
 
   it('calls onAdded when Continue is clicked after success', async () => {

@@ -24,6 +24,7 @@ import { isLocalCatalogueSynced, readLocalEdition, editionWishState } from '../o
 import { CATALOGUE_UPDATED_EVENT, notifyCatalogueMutation } from '../offline/SyncManager'
 import { OUTBOX_CHANGED_EVENT, enqueueOutboxMutation } from '../offline/Outbox'
 import { editionDisplayName, editionTypeOf } from '../catalog/editionDisplay'
+import { buildCreateNewEditionUrl } from '../catalog/createEditionLinks'
 import FindForm from './FindForm'
 
 type Props = {
@@ -387,6 +388,24 @@ export default function EditionPage({ editionId, initialShowFindForm, isAdmin }:
           )}
         </div>
       )}
+
+      {/* Add another edition for this flavour (E11-S5); works online and offline. */}
+      <Button
+        variant="secondary"
+        aria-label={en.createEdition.addEditionAria.replace('{name}', displayName)}
+        onClick={() =>
+          navigate(
+            buildCreateNewEditionUrl({
+              flavourId: edition.flavourId,
+              brandName: edition.brandName ?? '',
+              flavourName: edition.flavourName || edition.name,
+              returnTo: `/editions/${encodeURIComponent(edition.id)}`,
+            }),
+          )
+        }
+      >
+        {en.createEdition.addEditionButton}
+      </Button>
 
       {/* Wish list toggle (E5-S3) */}
       <div className="flex flex-col gap-2">

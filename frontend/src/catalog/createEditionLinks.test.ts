@@ -10,6 +10,13 @@ describe('isSafeReturnTo', () => {
     expect(isSafeReturnTo('/scan')).toBe(true)
     expect(isSafeReturnTo('/')).toBe(true)
     expect(isSafeReturnTo('/catalogue/editions/e1')).toBe(true)
+    expect(isSafeReturnTo('/foo/bar')).toBe(true)
+  })
+
+  it('rejects backslashes, which browsers treat like slashes', () => {
+    expect(isSafeReturnTo('/\\evil')).toBe(false)
+    expect(isSafeReturnTo('/a\\b')).toBe(false)
+    expect(isSafeReturnTo('/foo\\bar')).toBe(false)
   })
 
   it('rejects protocol-relative and absolute URLs', () => {
@@ -62,6 +69,21 @@ describe('buildCreateNewEditionUrl', () => {
     })
 
     expect(url).toBe('/create?flavourId=f1&brandName=Brand&flavourName=Flavour&openNew=1')
+  })
+
+  it('omits a returnTo containing a backslash', () => {
+    const url = buildCreateNewEditionUrl({
+      flavourId: 'f1',
+      brandName: 'Brand',
+      flavourName: 'Flavour',
+      ean: '4006381333931',
+      returnTo: '/\\evil.example',
+    })
+
+    expect(url).toBe(
+      '/create?flavourId=f1&brandName=Brand&flavourName=Flavour&openNew=1&ean=4006381333931',
+    )
+    expect(new URLSearchParams(url.slice('/create?'.length)).get('returnTo')).toBeNull()
   })
 
   it('omits null ean and absolute returnTo', () => {
@@ -156,6 +178,21 @@ describe('parseCreateNewEditionParams', () => {
     expect(parseCreateNewEditionParams('?returnTo=%2F%2Fevil')).toEqual({ openNew: false })
     expect(parseCreateNewEditionParams('?returnTo=https%3A%2F%2Fevil')).toEqual({ openNew: false })
     expect(parseCreateNewEditionParams('?returnTo=').openNew).toBe(false)
+  })
+
+  it('ignores a returnTo containing a backslash while parsing other params', () => {
+    const result = parseCreateNewEditionParams(
+      '?flavourId=f1&brandName=Brand&flavourName=Flavour&openNew=1&returnTo=%2F%5Cevil.example',
+    )
+
+    expect(result).toEqual({
+      prefilledFlavourId: 'f1',
+      prefilledBrandName: 'Brand',
+      prefilledFlavourName: 'Flavour',
+      openNew: true,
+    })
+    expect(result.returnTo).toBeUndefined()
+    expect(parseCreateNewEditionParams('?returnTo=%2Fa%5Cb').returnTo).toBeUndefined()
   })
 
   it('keeps a valid relative returnTo', () => {

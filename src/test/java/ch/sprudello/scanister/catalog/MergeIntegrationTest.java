@@ -1071,6 +1071,59 @@ class MergeIntegrationTest {
         .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
   }
 
+  // --- Duplicate EAN codes across cluster editions ---
+
+  @Test
+  void duplicateEanCodeAcrossClusterEditionsReportedOnce() throws Exception {
+    String flavourId =
+        createFlavour(bobCookie, createBrand(bobCookie, "Dup Code Brand"), "Original");
+    String sourceId = createEdition(bobCookie, flavourId, "Source");
+    String targetId = createEdition(bobCookie, flavourId, "Target");
+
+    // Two distinct eans rows sharing one code, attached to the two cluster editions.
+    jdbcTemplate.update(
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
+        "123456789012",
+        sourceId,
+        aliceId,
+        Timestamps.format(START));
+    jdbcTemplate.update(
+        "INSERT INTO eans (id, code, edition_id, source, created_by, created_at)"
+            + " VALUES (?, ?, ?, 'OURS', ?, ?)",
+        UUID.randomUUID().toString(),
+        "123456789012",
+        targetId,
+        bobId,
+        Timestamps.format(START));
+
+    // Merge source into target.
+    clock.advance(Duration.ofHours(1));
+    mockMvc
+        .perform(
+            post("/api/catalog/editions/" + sourceId + "/merge")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetEditionId\":\"" + targetId + "\"}"))
+        .andExpect(status().isOk());
+
+    // GET canonical edition detail: the shared code appears exactly once.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + targetId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.eans.length()").value(1))
+        .andExpect(jsonPath("$.eans[0]").value("123456789012"));
+
+    // GET the merged source alias: resolves to the same canonical detail, also once.
+    mockMvc
+        .perform(get("/api/catalog/editions/" + sourceId).cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(targetId))
+        .andExpect(jsonPath("$.eans.length()").value(1))
+        .andExpect(jsonPath("$.eans[0]").value("123456789012"));
+  }
+
   // --- Sync changes and delta ---
 
   @Test

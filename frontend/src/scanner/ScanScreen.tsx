@@ -10,6 +10,7 @@ import { resolveEan } from './EanLookup'
 import type { EanLookupOutcome, OffProduct } from './EanLookup'
 import { isValidEanCode } from './eanCode'
 import { navigate } from '../app/router'
+import type { EanLookup } from '../api/catalog'
 import { getCatalogueStore } from '../offline/CatalogueStore'
 import { deletePendingScan, savePendingScan } from '../offline/PendingScans'
 
@@ -268,7 +269,16 @@ export default function ScanScreen({ onClose }: Props) {
             code={localResult.code}
             lookup={localResult}
             onScanAnother={handleScanAnother}
-            onReload={() => void performLookup(lastAttemptedCode)}
+            onReload={(updated?: EanLookup) => {
+              if (updated) {
+                // A reassignment already returned the fresh lookup; applying
+                // it directly avoids re-reading the stale local store.
+                setOutcome({ status: 'local', ean: updated })
+                void deletePendingScan(updated.code).catch(() => {})
+                return
+              }
+              void performLookup(lastAttemptedCode)
+            }}
           />
         </div>
       )}

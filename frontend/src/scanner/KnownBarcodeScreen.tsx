@@ -39,7 +39,7 @@ type Props = {
   lookup: EanLookup
   onScanAnother: () => void
   /** Re-run the parent's lookup (e.g. after a wrong-product reassignment). */
-  onReload?: () => void | Promise<void>
+  onReload?: (updated?: EanLookup) => void | Promise<void>
 }
 
 /** A flavour group derived from the lookup targets. */
@@ -126,16 +126,29 @@ function sortEditions(editions: EditionEntry[]): EditionEntry[] {
  * Only rows explicitly marked `pending` and absent from the server list are
  * added; a cached row the server no longer returns was deleted/merged and must
  * not reappear as a ghost.
+ *
+ * For server editions that also exist locally, overlay only the pending
+ * local state (`owned` / `pending`); server fields remain authoritative for
+ * names, photos, and everything else. Inputs are never mutated.
  */
 function mergeEditions(
   serverEdits: FlavourDetail['editions'],
   localEdits: LocalEditionSummary[] | null,
 ): LocalEditionSummary[] {
   if (localEdits === null) return serverEdits
+  const localById = new Map(localEdits.map((e) => [e.id, e]))
   const apiIds = new Set(serverEdits.map((e) => e.id))
+  const overlaid = serverEdits.map((server) => {
+    const local = localById.get(server.id)
+    if (!local) return server
+    return {
+      ...server,
+      owned: local.owned === true ? true : server.owned,
+      pending: local.pending === true,
+    }
+  })
   const pending = localEdits.filter((e) => e.pending === true && !apiIds.has(e.id))
-  if (pending.length === 0) return serverEdits
-  return [...serverEdits, ...pending]
+  return [...overlaid, ...pending]
 }
 
 // ---------------------------------------------------------------------------
@@ -157,13 +170,17 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
   const [findFormEditionId, setFindFormEditionId] = useState<string | null>(null)
   const [ownedPanelEditionId, setOwnedPanelEditionId] = useState<string | null>(null)
   const [showWrongProduct, setShowWrongProduct] = useState(false)
+  // Confirmation notice shown after a find is created or queued (the inline
+  // FindForm unmounts immediately, so the confirmation lives here instead).
+  const [findNotice, setFindNotice] = useState<'added' | 'queued' | null>(null)
 
-  // Ref to cancel in-flight loads on unmount or reload.
-  const loadCancelledRef = useRef(false)
+  // Monotonic epoch guard: only the latest load run may write state, so a
+  // stale in-flight load cannot overwrite a newer one.
+  const loadEpochRef = useRef(0)
 
   /** Load editions for one flavour group. */
   const loadGroup = useCallback(
-    async (group: FlavourGroup, cancelled: () => boolean): Promise<void> => {
+    async (group: FlavourGroup, isCurrent: () => boolean): Promise<void> => {
       setGroupStates((prev) => ({ ...prev, [group.flavourId]: { status: 'loading' } }))
 
       if (!online || group.flavourId.startsWith('local-')) {
@@ -174,7 +191,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
         } catch {
           // Broken store: treat as no data.
         }
-        if (cancelled()) return
+        if (!isCurrent()) return
 
         if (local !== null) {
           const entries = sortEditions(
@@ -190,7 +207,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
         } else {
           // Local flavour missing: check if catalogue was ever synced.
           const synced = await isLocalCatalogueSynced().catch(() => false)
-          if (cancelled()) return
+          if (!isCurrent()) return
           if (synced) {
             setGroupStates((prev) => ({
               ...prev,
@@ -209,7 +226,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
       // Online: try the API, merge pending local overlays.
       try {
         const data = await getFlavour(group.flavourId)
-        if (cancelled()) return
+        if (!isCurrent()) return
 
         let local: Awaited<ReturnType<typeof readLocalFlavour>> = null
         try {
@@ -217,7 +234,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
         } catch {
           // Broken store: proceed without overlay.
         }
-        if (cancelled()) return
+        if (!isCurrent()) return
 
         const merged = mergeEditions(data.editions, local?.editions ?? null)
         const entries = sortEditions(
@@ -231,7 +248,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
           [group.flavourId]: { status: 'ready', editions: entries },
         }))
       } catch (err: unknown) {
-        if (cancelled()) return
+        if (!isCurrent()) return
 
         if (!isNetworkError(err)) {
           // Non-network API error: show error with retry.
@@ -249,7 +266,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
         } catch {
           // Broken store: treat as no data.
         }
-        if (cancelled()) return
+        if (!isCurrent()) return
 
         if (local !== null) {
           const entries = sortEditions(
@@ -264,7 +281,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
           }))
         } else {
           const synced = await isLocalCatalogueSynced().catch(() => false)
-          if (cancelled()) return
+          if (!isCurrent()) return
           if (synced) {
             setGroupStates((prev) => ({
               ...prev,
@@ -284,15 +301,15 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
 
   // Load all groups on mount and when reloadKey or online changes.
   useEffect(() => {
-    loadCancelledRef.current = false
-    const cancelled = () => loadCancelledRef.current
+    const epoch = ++loadEpochRef.current
+    const isCurrent = () => loadEpochRef.current === epoch
 
     for (const group of flavourGroups) {
-      void loadGroup(group, cancelled)
+      void loadGroup(group, isCurrent)
     }
 
     return () => {
-      loadCancelledRef.current = true
+      loadEpochRef.current += 1
     }
   }, [flavourGroups, online, reloadKey, loadGroup])
 
@@ -309,27 +326,39 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
 
   /** Retry all groups. */
   const retry = useCallback(() => {
-    loadCancelledRef.current = false
     setReloadKey((k) => k + 1)
   }, [])
 
-  /** Called after a find is created or queued: refresh ownership/pending state. */
-  const handleFindDone = useCallback(() => {
+  /** Called after a find is created: close the form, show notice, refresh. */
+  const handleFindCreated = useCallback(() => {
     setFindFormEditionId(null)
+    setFindNotice('added')
+    retry()
+  }, [retry])
+
+  /** Called after a find is queued offline: close the form, show notice, refresh. */
+  const handleFindQueued = useCallback(() => {
+    setFindFormEditionId(null)
+    setFindNotice('queued')
     retry()
   }, [retry])
 
   /** Called after ExtraPhotoForm adds a photo: refresh and return to tiles. */
   const handlePhotoAdded = useCallback(() => {
     setOwnedPanelEditionId(null)
+    setFindNotice(null)
     retry()
   }, [retry])
 
   /** Called after WrongProductFlow completes: re-run the parent lookup. */
-  const handleWrongProductDone = useCallback(() => {
-    setShowWrongProduct(false)
-    if (onReload) void onReload()
-  }, [onReload])
+  const handleWrongProductDone = useCallback(
+    (updated?: EanLookup) => {
+      setShowWrongProduct(false)
+      setFindNotice(null)
+      if (onReload) void onReload(updated)
+    },
+    [onReload],
+  )
 
   // ---------------------------------------------------------------------------
   // Render helpers
@@ -341,10 +370,10 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
       <Card className="flex flex-col gap-4">
         <FindForm
           editionId={editionId}
-          onCreated={handleFindDone}
+          onCreated={handleFindCreated}
           onCancel={() => setFindFormEditionId(null)}
           editionName={editionName}
-          onQueued={handleFindDone}
+          onQueued={handleFindQueued}
         />
       </Card>
     )
@@ -400,6 +429,7 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
           type="button"
           aria-label={accessibleName}
           onClick={() => {
+            setFindNotice(null)
             if (isOwned) {
               setOwnedPanelEditionId(edition.id)
               setFindFormEditionId(null)
@@ -518,6 +548,17 @@ export default function KnownBarcodeScreen({ code, lookup, onScanAnother, onRelo
       {/* Flavour groups */}
       {!showWrongProduct && (
         <>
+          {findNotice !== null && (
+            <p
+              role="status"
+              className="m-0 rounded-lg border border-accent/40 bg-card px-4 py-3 text-sm text-text"
+            >
+              {findNotice === 'added'
+                ? en.knownBarcode.findAdded
+                : en.knownBarcode.findSavedOffline}
+            </p>
+          )}
+
           {flavourGroups.map((group) => renderGroup(group))}
 
           {/* Different-edition buttons: one per flavour group */}

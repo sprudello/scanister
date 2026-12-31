@@ -2,10 +2,10 @@ package ch.sprudello.scanister.collection;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -25,7 +25,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -180,7 +179,9 @@ class WishlistIntegrationTest {
 
   @Test
   void wishlistIsPrivatePerUser() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     // Bob sees his own (empty) list, never Alice's wish.
     mockMvc
@@ -247,12 +248,11 @@ class WishlistIntegrationTest {
     // path segment never reaches the controller; AuthFilter answers it first.)
     assertThatThrownBy(() -> wishlistService.addWish(aliceId, " "))
         .isInstanceOf(ApiException.class)
-        .satisfies(
-            e -> {
-              ApiException api = (ApiException) e;
-              assertThat(api.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-              assertThat(api.getCode()).isEqualTo("VALIDATION_ERROR");
-            });
+        .satisfies(e -> {
+          ApiException api = (ApiException) e;
+          assertThat(api.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+          assertThat(api.getCode()).isEqualTo("VALIDATION_ERROR");
+        });
 
     // Unknown edition: 404 EDITION_NOT_FOUND.
     mockMvc
@@ -271,7 +271,9 @@ class WishlistIntegrationTest {
     String otherFlavour = insertFlavour(brandId, "Yellow");
     String otherEdition = insertEdition(otherFlavour, "Tropical");
     jdbcTemplate.update(
-        "UPDATE flavours SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), otherFlavour);
+        "UPDATE flavours SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        otherFlavour);
     mockMvc
         .perform(put("/api/wishlist/" + otherEdition).cookie(aliceCookie))
         .andExpect(status().isNotFound())
@@ -282,7 +284,9 @@ class WishlistIntegrationTest {
     String otherBrandFlavour = insertFlavour(otherBrand, "Original Taste");
     String otherBrandEdition = insertEdition(otherBrandFlavour, "330ml");
     jdbcTemplate.update(
-        "UPDATE brands SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), otherBrand);
+        "UPDATE brands SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        otherBrand);
     mockMvc
         .perform(put("/api/wishlist/" + otherBrandEdition).cookie(aliceCookie))
         .andExpect(status().isNotFound())
@@ -291,7 +295,9 @@ class WishlistIntegrationTest {
 
   @Test
   void duplicateAddIsIdempotentAndKeepsOriginalCreatedAt() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     clock.advance(Duration.ofHours(2));
     String secondCreatedAt = Timestamps.format(clock.instant());
@@ -315,7 +321,9 @@ class WishlistIntegrationTest {
 
   @Test
   void listWishlistReturnsOwnWishesNewestFirst() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
     clock.advance(Duration.ofHours(1));
     mockMvc
         .perform(put("/api/wishlist/" + otherEditionId).cookie(aliceCookie))
@@ -327,7 +335,8 @@ class WishlistIntegrationTest {
         .andExpect(jsonPath("$.length()").value(2))
         // Newest wish first.
         .andExpect(jsonPath("$[0].editionId").value(otherEditionId))
-        .andExpect(jsonPath("$[0].createdAt").value(Timestamps.format(START.plus(Duration.ofHours(1)))))
+        .andExpect(
+            jsonPath("$[0].createdAt").value(Timestamps.format(START.plus(Duration.ofHours(1)))))
         .andExpect(jsonPath("$[1].editionId").value(editionId))
         .andExpect(jsonPath("$[1].createdAt").value(Timestamps.format(START)));
   }
@@ -343,13 +352,17 @@ class WishlistIntegrationTest {
     String carolId = userRepository.insert("Carol", "MEMBER", clock.instant());
     insertFind(carolId, editionId, null, "Zurich, Switzerland", "ch");
     jdbcTemplate.update(
-        "UPDATE users SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), carolId);
+        "UPDATE users SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        carolId);
 
     // A fourth user owns but is disabled: also excluded.
     String daveId = userRepository.insert("Dave", "MEMBER", clock.instant());
     insertFind(daveId, editionId, null, null, null);
     jdbcTemplate.update(
-        "UPDATE users SET disabled_at = ? WHERE id = ?", Timestamps.format(clock.instant()), daveId);
+        "UPDATE users SET disabled_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        daveId);
 
     mockMvc.perform(put("/api/wishlist/" + editionId).cookie(bobCookie)).andExpect(status().isOk());
 
@@ -372,7 +385,9 @@ class WishlistIntegrationTest {
 
   @Test
   void removeWishDeletesTheRow() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     mockMvc
         .perform(delete("/api/wishlist/" + editionId).cookie(aliceCookie))
@@ -414,12 +429,11 @@ class WishlistIntegrationTest {
     // path segment never reaches the controller; AuthFilter answers it first.)
     assertThatThrownBy(() -> wishlistService.removeWish(aliceId, " "))
         .isInstanceOf(ApiException.class)
-        .satisfies(
-            e -> {
-              ApiException api = (ApiException) e;
-              assertThat(api.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-              assertThat(api.getCode()).isEqualTo("VALIDATION_ERROR");
-            });
+        .satisfies(e -> {
+          ApiException api = (ApiException) e;
+          assertThat(api.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+          assertThat(api.getCode()).isEqualTo("VALIDATION_ERROR");
+        });
   }
 
   // --- Merge behaviour ---
@@ -445,7 +459,9 @@ class WishlistIntegrationTest {
     String aliasId = insertEdition(flavourId, "Original Limited");
 
     // Wish the canonical first.
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
     clock.advance(Duration.ofHours(1));
     // Merge the alias into the canonical, then wish via the alias id: it resolves to the
     // canonical edition and is ignored as a duplicate.
@@ -472,7 +488,9 @@ class WishlistIntegrationTest {
     mergeEditions(editionId, aliasId);
 
     // Wishing the merged-away alias stores the canonical (alias) id.
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     String stored =
         jdbcTemplate.queryForObject(
@@ -531,7 +549,9 @@ class WishlistIntegrationTest {
     String aliasId = insertEdition(flavourId, "Original Limited");
 
     // Wish both editions while separate.
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
     clock.advance(Duration.ofHours(1));
     mockMvc.perform(put("/api/wishlist/" + aliasId).cookie(aliceCookie)).andExpect(status().isOk());
 
@@ -559,7 +579,9 @@ class WishlistIntegrationTest {
   @Test
   void deleteCanonicalAfterMergeRemovesAliasRowAndUndoDoesNotResurrect() throws Exception {
     String aliasId = insertEdition(flavourId, "Original Limited");
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     mergeEditions(editionId, aliasId);
 
@@ -576,8 +598,7 @@ class WishlistIntegrationTest {
     assertThat(rows).isZero();
 
     // Undo the merge: the wish must not come back.
-    String mergeId =
-        jdbcTemplate.queryForObject("SELECT id FROM edition_merges", String.class);
+    String mergeId = jdbcTemplate.queryForObject("SELECT id FROM edition_merges", String.class);
     undoMerge(mergeId);
     mockMvc
         .perform(get("/api/wishlist").cookie(aliceCookie))
@@ -589,7 +610,9 @@ class WishlistIntegrationTest {
   void deleteAliasResolvesCanonicalAndRemovesClusterRows() throws Exception {
     String aliasId = insertEdition(flavourId, "Original Limited");
     // Wish the canonical while it is still separate.
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     mergeEditions(editionId, aliasId);
 
@@ -610,7 +633,9 @@ class WishlistIntegrationTest {
 
   @Test
   void softDeletedEditionIsHiddenButRowRetainedAndRestoreReshows() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     Instant deletedAt = clock.instant();
     softDeleteEdition(editionId);
@@ -656,10 +681,14 @@ class WishlistIntegrationTest {
 
   @Test
   void softDeletedFlavourHidesWishUntilRestored() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     jdbcTemplate.update(
-        "UPDATE flavours SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), flavourId);
+        "UPDATE flavours SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        flavourId);
 
     mockMvc
         .perform(get("/api/wishlist").cookie(aliceCookie))
@@ -676,10 +705,14 @@ class WishlistIntegrationTest {
 
   @Test
   void softDeletedBrandHidesWishUntilRestored() throws Exception {
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
 
     jdbcTemplate.update(
-        "UPDATE brands SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), brandId);
+        "UPDATE brands SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        brandId);
 
     mockMvc
         .perform(get("/api/wishlist").cookie(aliceCookie))
@@ -700,9 +733,13 @@ class WishlistIntegrationTest {
   void syncWishlistReturnsCanonicalDedupedVisibleItems() throws Exception {
     String aliasId = insertEdition(flavourId, "Original Limited");
 
-    mockMvc.perform(put("/api/wishlist/" + editionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + editionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
     clock.advance(Duration.ofHours(1));
-    mockMvc.perform(put("/api/wishlist/" + otherEditionId).cookie(aliceCookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(put("/api/wishlist/" + otherEditionId).cookie(aliceCookie))
+        .andExpect(status().isOk());
     // Duplicate wish on the alias of the first edition: deduped, earliest createdAt kept.
     clock.advance(Duration.ofHours(1));
     mergeEditions(editionId, aliasId);
@@ -768,8 +805,10 @@ class WishlistIntegrationTest {
   }
 
   private void undoMerge(String mergeId) {
-    jdbcTemplate.update("UPDATE edition_merges SET undone_at = ? WHERE id = ?",
-        Timestamps.format(clock.instant()), mergeId);
+    jdbcTemplate.update(
+        "UPDATE edition_merges SET undone_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        mergeId);
     // Clear the alias of whatever source this merge recorded.
     String sourceId =
         jdbcTemplate.queryForObject(
@@ -786,7 +825,8 @@ class WishlistIntegrationTest {
   }
 
   private void restoreEdition(String id) {
-    jdbcTemplate.update("UPDATE editions SET deleted_at = NULL, deleted_by = NULL WHERE id = ?", id);
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = NULL, deleted_by = NULL WHERE id = ?", id);
   }
 
   private String insertPhoto(String editionId, String userId, boolean isTitle) {

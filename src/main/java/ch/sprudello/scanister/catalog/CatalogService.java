@@ -7,7 +7,6 @@ import ch.sprudello.scanister.points.PointsService;
 import ch.sprudello.scanister.sync.SyncChangeRecorder;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -433,6 +432,101 @@ public class CatalogService {
         details);
   }
 
+  /**
+   * Asserts that an edition can still receive a photo: the edition itself must exist and be neither
+   * soft-deleted nor merged into another edition, and its flavour and brand ancestors must not be
+   * soft-deleted (same rules as the direct photo upload). Throws 404 EDITION_NOT_FOUND otherwise.
+   * Runs in the caller's transaction when one is active, so it closes the race between preparing an
+   * offline photo upload and committing its row: a delete/merge that commits before this check
+   * makes the mutation fail instead of attaching a photo to an invisible edition.
+   */
+  public void assertActiveEditionForPhoto(String editionId) {
+    EditionRepository.EditionRecord edition =
+        editionRepository
+            .findById(editionId)
+            .filter(e -> e.deletedAt() == null && e.mergedIntoId() == null)
+            .orElseThrow(() -> notFoundEdition());
+
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository
+            .findById(edition.flavourId())
+            .filter(f -> f.deletedAt() == null)
+            .orElseThrow(CatalogService::notFoundEdition);
+    brandRepository
+        .findById(flavour.brandId())
+        .filter(b -> b.deletedAt() == null)
+        .orElseThrow(CatalogService::notFoundEdition);
+  }
+
+  private static ApiException notFoundEdition() {
+    return new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found");
+  }
+
+  /**
+   * Returns the flavour when it exists, is not soft-deleted, and its brand exists and is not
+   * soft-deleted; otherwise throws 404 {@code FLAVOUR_NOT_FOUND}.
+   */
+  private FlavourRepository.FlavourRecord requireActiveFlavour(String flavourId) {
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository
+            .findById(flavourId)
+            .filter(f -> f.deletedAt() == null)
+            .orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+    if (flavour.brandId() == null
+        || brandRepository
+            .findById(flavour.brandId())
+            .filter(b -> b.deletedAt() == null)
+            .isEmpty()) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found");
+    }
+    return flavour;
+  }
+
+  /**
+   * Returns the canonical edition for the given edition id (a merged alias resolves to its
+   * canonical edition) when the requested edition exists and is not soft-deleted, the canonical
+   * edition exists and is not soft-deleted, and its flavour and brand are active; otherwise throws
+   * 404 {@code EDITION_NOT_FOUND}.
+   */
+  private EditionRepository.EditionRecord requireActiveEdition(String editionId) {
+    EditionRepository.EditionRecord target =
+        editionRepository
+            .findById(editionId)
+            .filter(e -> e.deletedAt() == null)
+            .orElseThrow(CatalogService::notFoundEdition);
+    return requireActiveCanonicalEdition(canonicalResolver.resolveCanonicalId(target.id()));
+  }
+
+  /**
+   * Returns the edition when it exists, is not soft-deleted, and its flavour and brand exist and
+   * are not soft-deleted; otherwise throws 404 {@code EDITION_NOT_FOUND}. The id is expected to
+   * already be canonicalised by the caller.
+   */
+  private EditionRepository.EditionRecord requireActiveCanonicalEdition(String canonicalId) {
+    EditionRepository.EditionRecord canonical =
+        editionRepository
+            .findById(canonicalId)
+            .filter(e -> e.deletedAt() == null)
+            .orElseThrow(CatalogService::notFoundEdition);
+    if (canonical.flavourId() == null) {
+      throw notFoundEdition();
+    }
+    FlavourRepository.FlavourRecord flavour =
+        flavourRepository
+            .findById(canonical.flavourId())
+            .filter(f -> f.deletedAt() == null)
+            .orElseThrow(CatalogService::notFoundEdition);
+    if (flavour.brandId() == null
+        || brandRepository
+            .findById(flavour.brandId())
+            .filter(b -> b.deletedAt() == null)
+            .isEmpty()) {
+      throw notFoundEdition();
+    }
+    return canonical;
+  }
+
   public Map<String, Object> getEdition(String id, String currentUserId) {
     EditionRepository.EditionRecord edition =
         editionRepository
@@ -536,12 +630,13 @@ public class CatalogService {
     }
     map.put("places", places);
 
-    // EANs attached to any edition in the cluster (E3-S3), as sorted code strings.
-    List<String> eans = new java.util.ArrayList<>();
+    // EANs attached to any edition in the cluster (E3-S3), as sorted code strings. Codes are
+    // deduplicated: several editions of one cluster may carry rows with the same code, and each
+    // code is reported exactly once.
+    Set<String> eans = new java.util.TreeSet<>();
     for (EanRepository.EanRecord ean : eanRepository.findByEditionIds(clusterIds)) {
       eans.add(ean.code());
     }
-    Collections.sort(eans);
     map.put("eans", eans);
 
     // Total photo count across the cluster (E3-S3).
@@ -597,30 +692,13 @@ public class CatalogService {
 
     Instant now = clock.instant();
 
-    // Validate that the target exists and is visible. A merged edition resolves to its canonical
-    // edition (E3-S3): the EAN row is attached to the canonical edition id.
+    // Validate that the target exists and is visible, including its brand/flavour ancestors. A
+    // merged edition resolves to its canonical edition (E3-S3): the EAN row is attached to the
+    // canonical edition id.
     if (hasFlavour) {
-      flavourRepository
-          .findById(flavourId)
-          .filter(f -> f.deletedAt() == null)
-          .orElseThrow(() ->
-              new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+      requireActiveFlavour(flavourId);
     } else {
-      EditionRepository.EditionRecord target =
-          editionRepository
-              .findById(editionId)
-              .filter(e -> e.deletedAt() == null)
-              .orElseThrow(() ->
-                  new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
-      // A merged edition resolves to its canonical edition (E3-S3): the EAN is attached to the
-      // canonical edition id.
-      String resolvedId = canonicalResolver.resolveCanonicalId(target.id());
-      editionRepository
-          .findById(resolvedId)
-          .filter(e -> e.deletedAt() == null)
-          .orElseThrow(() ->
-              new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
-      editionId = resolvedId;
+      editionId = requireActiveEdition(editionId).id();
     }
 
     // Idempotency (E11-S5): if this exact canonical target already exists for the code, keep the
@@ -689,27 +767,13 @@ public class CatalogService {
       throw new ApiException(HttpStatus.NOT_FOUND, "EAN_NOT_FOUND", "EAN not found");
     }
 
-    // Validate that the requested target exists and is visible; canonicalise merged editions.
+    // Validate that the requested target exists and is visible, including its brand/flavour
+    // ancestors; canonicalise merged editions. This runs before any delete/insert, so an invalid
+    // request leaves all rows for the code untouched.
     if (hasFlavour) {
-      flavourRepository
-          .findById(flavourId)
-          .filter(f -> f.deletedAt() == null)
-          .orElseThrow(() ->
-              new ApiException(HttpStatus.NOT_FOUND, "FLAVOUR_NOT_FOUND", "Flavour not found"));
+      requireActiveFlavour(flavourId);
     } else {
-      EditionRepository.EditionRecord target =
-          editionRepository
-              .findById(editionId)
-              .filter(e -> e.deletedAt() == null)
-              .orElseThrow(() ->
-                  new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
-      String resolvedId = canonicalResolver.resolveCanonicalId(target.id());
-      editionRepository
-          .findById(resolvedId)
-          .filter(e -> e.deletedAt() == null)
-          .orElseThrow(() ->
-              new ApiException(HttpStatus.NOT_FOUND, "EDITION_NOT_FOUND", "Edition not found"));
-      editionId = resolvedId;
+      editionId = requireActiveEdition(editionId).id();
     }
 
     // No-op: the code already has exactly one row and it is the requested target.
@@ -742,7 +806,8 @@ public class CatalogService {
     for (String oldEditionId : oldEditionIds) {
       changeRecorder.recordEdition(oldEditionId);
     }
-    if (hasEdition) {
+    // The new target edition may already be among the removed rows' editions; record it only once.
+    if (hasEdition && !oldEditionIds.contains(editionId)) {
       changeRecorder.recordEdition(editionId);
     }
 
@@ -763,8 +828,9 @@ public class CatalogService {
   /**
    * Visible, canonicalised and deduplicated target rows for one code, deterministically ordered:
    * created_at ASC, flavour targets before edition targets, then target id/code. Rows whose flavour
-   * or canonical edition is missing or soft-deleted are filtered out (E3-S5): deleted targets never
-   * leak to clients. Edition targets are canonicalised via {@link CanonicalResolver}.
+   * or canonical edition, or any brand/flavour ancestor, is missing or soft-deleted are filtered
+   * out (E3-S5): deleted targets never leak to clients. Edition targets are canonicalised via
+   * {@link CanonicalResolver}.
    */
   private List<EanRepository.EanRecord> visibleTargetsForCode(String code) {
     List<EanRepository.EanRecord> rows = eanRepository.findByCode(code);
@@ -791,30 +857,34 @@ public class CatalogService {
 
   /**
    * Canonicalises one row: resolves a merged edition to its canonical id and returns the row with
-   * that id, or {@code null} when the target is missing or soft-deleted (never leaks deleted data).
+   * that id, or {@code null} when the target or any of its brand/flavour ancestors is missing or
+   * soft-deleted (never leaks deleted data).
    */
   private EanRepository.EanRecord canonicaliseRow(EanRepository.EanRecord row) {
     if (row.flavourId() != null) {
-      Optional<FlavourRepository.FlavourRecord> flavour =
-          flavourRepository.findById(row.flavourId());
-      if (flavour.isEmpty() || flavour.get().deletedAt() != null) {
+      try {
+        requireActiveFlavour(row.flavourId());
+      } catch (ApiException e) {
         return null;
       }
       return row;
     }
-    String resolvedEditionId = canonicalResolver.resolveCanonicalId(row.editionId());
-    Optional<EditionRepository.EditionRecord> edition =
-        editionRepository.findById(resolvedEditionId);
-    if (edition.isEmpty() || edition.get().deletedAt() != null) {
+    if (row.editionId() == null) {
       return null;
     }
-    return new EanRepository.EanRecord(
-        row.code(),
-        row.flavourId(),
-        resolvedEditionId,
-        row.source(),
-        row.createdBy(),
-        row.createdAt());
+    try {
+      EditionRepository.EditionRecord canonical =
+          requireActiveCanonicalEdition(canonicalResolver.resolveCanonicalId(row.editionId()));
+      return new EanRepository.EanRecord(
+          row.code(),
+          row.flavourId(),
+          canonical.id(),
+          row.source(),
+          row.createdBy(),
+          row.createdAt());
+    } catch (ApiException e) {
+      return null;
+    }
   }
 
   /** Semantic identity of a target: the flavour id or the canonical edition id. */
@@ -972,7 +1042,9 @@ public class CatalogService {
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("flavourId", target.flavourId());
     String resolvedEditionId =
-        target.editionId() != null ? canonicalResolver.resolveCanonicalId(target.editionId()) : null;
+        target.editionId() != null
+            ? canonicalResolver.resolveCanonicalId(target.editionId())
+            : null;
     map.put("editionId", resolvedEditionId);
     map.put("source", target.source());
     map.put("createdBy", target.createdBy());

@@ -6,6 +6,7 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { en } from '../i18n/en'
+import { navigate } from '../app/router'
 
 /** Map error to friendly message. */
 function errorMessageFor(error: unknown): string {
@@ -95,27 +96,36 @@ export default function Leaderboard() {
                       : 'flex items-center gap-3'
                   }
                 >
-                  <span className="w-8 text-center text-sm font-bold">
-                    <span className="sr-only">{rankAriaLabel}</span>
-                    <span aria-hidden="true">{rankLabel}</span>
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/members/${encodeURIComponent(entry.userId)}`)}
+                    className="flex min-h-11 w-full items-center gap-3 text-left text-inherit"
+                  >
+                    <span className="sr-only">
+                      {en.memberCollection.openMemberCollection(entry.displayName)}
+                    </span>
+                    <span className="w-8 text-center text-sm font-bold">
+                      <span className="sr-only">{rankAriaLabel}</span>
+                      <span aria-hidden="true">{rankLabel}</span>
+                    </span>
 
-                  <div className="flex flex-1 flex-col gap-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold">{entry.displayName}</span>
-                      {entry.isCurrentUser && (
-                        <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-bold text-[#141C30]">
-                          {en.points.leaderboardYou}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xs text-text-muted">{statsText}</span>
-                  </div>
+                    <span className="flex flex-1 flex-col gap-1">
+                      <span className="flex items-center gap-2">
+                        <span className="text-sm font-bold">{entry.displayName}</span>
+                        {entry.isCurrentUser && (
+                          <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-bold text-[#141C30]">
+                            {en.points.leaderboardYou}
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-xs text-text-muted">{statsText}</span>
+                    </span>
 
-                  <span className="flex items-center gap-1 text-sm font-bold text-accent">
-                    <span aria-hidden="true">★</span>
-                    <span>{pointsText}</span>
-                  </span>
+                    <span className="flex items-center gap-1 text-sm font-bold text-accent">
+                      <span aria-hidden="true">★</span>
+                      <span>{pointsText}</span>
+                    </span>
+                  </button>
                 </Card>
               </li>
             )

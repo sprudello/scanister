@@ -46,21 +46,24 @@ public class EanRepository {
 
   /**
    * All target rows for one code, deterministically ordered: created_at ASC, flavour targets before
-   * edition targets, then id ASC.
+   * edition targets, then COALESCE(flavour_id, edition_id) ASC (the same string tie-break the
+   * service comparator uses), then id ASC.
    */
   public List<EanRecord> findByCode(String code) {
     return jdbcTemplate.query(
         "SELECT * FROM eans WHERE code = ?"
             + " ORDER BY created_at ASC, CASE WHEN flavour_id IS NOT NULL THEN 0 ELSE 1 END ASC,"
-            + " id ASC",
+            + " COALESCE(flavour_id, edition_id) ASC, id ASC",
         ROW_MAPPER,
         code);
   }
 
-  /** All EAN rows ordered by code, created_at and id (for sync delta). */
+  /** All EAN rows ordered by code, created_at, target id and row id (for sync delta). */
   public List<EanRecord> findAll() {
     return jdbcTemplate.query(
-        "SELECT * FROM eans ORDER BY code ASC, created_at ASC, id ASC", ROW_MAPPER);
+        "SELECT * FROM eans ORDER BY code ASC, created_at ASC,"
+            + " COALESCE(flavour_id, edition_id) ASC, id ASC",
+        ROW_MAPPER);
   }
 
   /** Maximum number of bind variables in one {@code IN (...)} query. */
@@ -77,8 +80,9 @@ public class EanRepository {
 
   /**
    * All target rows for the given codes, deterministically ordered by code, created_at ASC, flavour
-   * targets before edition targets, then id ASC; empty list for empty codes. Codes are queried in
-   * chunks of 500.
+   * targets before edition targets, then COALESCE(flavour_id, edition_id) ASC (the same string
+   * tie-break the service comparator uses), then id ASC; empty list for empty codes. Codes are
+   * queried in chunks of 500.
    */
   public List<EanRecord> findByCodes(Collection<String> codes) {
     if (codes == null || codes.isEmpty()) {
@@ -92,7 +96,8 @@ public class EanRepository {
               "SELECT * FROM eans WHERE code IN ("
                   + placeholders
                   + ") ORDER BY code ASC, created_at ASC,"
-                  + " CASE WHEN flavour_id IS NOT NULL THEN 0 ELSE 1 END ASC, id ASC",
+                  + " CASE WHEN flavour_id IS NOT NULL THEN 0 ELSE 1 END ASC,"
+                  + " COALESCE(flavour_id, edition_id) ASC, id ASC",
               ROW_MAPPER,
               chunk.toArray()));
     }

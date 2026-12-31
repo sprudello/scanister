@@ -1,9 +1,10 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import KnownBarcodeScreen from './KnownBarcodeScreen'
 import type { EanLookup, EanTarget } from '../api/catalog'
 import * as catalogModule from '../api/catalog'
 import * as routerModule from '../app/router'
 import * as localCatalogModule from '../offline/localCatalog'
+import type { LocalEditionSummary, LocalFlavourDetail } from '../offline/localCatalog'
 import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
 import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 import { en } from '../i18n/en'
@@ -38,13 +39,31 @@ vi.mock('./WrongProductFlow', () => ({
     code: string
     targets: EanTarget[]
     onCancel: () => void
-    onDone: () => void
+    onDone: (updated?: EanLookup) => void
   }) => (
     <div data-testid="mock-wrong-product-flow">
       <span>WrongProductFlow: {code}</span>
       <span data-testid="wrong-product-targets">{targets.length}</span>
       <button onClick={onCancel}>Cancel</button>
-      <button onClick={onDone}>Done</button>
+      <button onClick={() => onDone()}>Done</button>
+      <button
+        onClick={() =>
+          onDone({
+            code,
+            targets,
+            flavourId: targets[0]?.flavourId ?? null,
+            editionId: targets[0]?.editionId ?? null,
+            source: 'OURS',
+            createdBy: 'user-1',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            existing: true,
+            flavour: targets[0]?.flavour ?? null,
+            edition: targets[0]?.edition ?? null,
+          })
+        }
+      >
+        Done with update
+      </button>
     </div>
   ),
 }))
@@ -147,7 +166,7 @@ const lookupWithTwoEditions: EanLookup = {
   edition: targetEdition1.edition,
 }
 
-const localEdition1 = {
+const localEdition1: LocalEditionSummary = {
   id: 'edition-1',
   flavourId: 'flavour-1',
   name: 'Test Edition',
@@ -162,7 +181,7 @@ const localEdition1 = {
   pending: false,
 }
 
-const localEdition2 = {
+const localEdition2: LocalEditionSummary = {
   id: 'edition-2',
   flavourId: 'flavour-1',
   name: 'Special Edition',
@@ -177,7 +196,7 @@ const localEdition2 = {
   pending: false,
 }
 
-const localFlavourDetail = {
+const localFlavourDetail: LocalFlavourDetail = {
   id: 'flavour-1',
   brandId: 'brand-1',
   name: 'Test Flavour',
@@ -408,6 +427,56 @@ describe('KnownBarcodeScreen', () => {
     })
   })
 
+  it('carries pending local owned and pending onto a server edition in the online merge', async () => {
+    // Server says the edition is not owned yet; the local catalogue has a
+    // pending CREATE_FIND overlay for the same edition id.
+    vi.mocked(catalogModule.getFlavour).mockResolvedValue({
+      ...localFlavourDetail,
+      // Server editions carry no `pending` flag; only the local overlay below does.
+      editions: [{ ...localEdition1, owned: false }],
+    })
+    vi.mocked(localCatalogModule.readLocalFlavour).mockResolvedValue({
+      ...localFlavourDetail,
+      editions: [{ ...localEdition1, name: 'Local Overlay Name', owned: true, pending: true }],
+    })
+
+    render(
+      <KnownBarcodeScreen
+        code="4006381333931"
+        lookup={lookupWithTwoEditions}
+        onScanAnother={onScanAnother}
+        onReload={onReload}
+      />,
+    )
+
+    // Server fields stay authoritative for the name.
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Local Overlay Name')).not.toBeInTheDocument()
+
+    // Pending local owned/pending state is overlaid onto the server edition.
+    expect(screen.getByText(en.knownBarcode.ownedBadge)).toBeInTheDocument()
+    expect(screen.getByText(en.knownBarcode.pendingBadge)).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', {
+        name: en.knownBarcode.ownedChoiceLabel.replace('{name}', 'Test Edition'),
+      }),
+    ).toBeInTheDocument()
+
+    // Tapping the overlaid tile opens the owned panel, not the FindForm.
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: en.knownBarcode.ownedChoiceLabel.replace('{name}', 'Test Edition'),
+      }),
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(en.knownBarcode.alreadyOwnTitle)).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('mock-find-form')).not.toBeInTheDocument()
+  })
+
   it('tapping unowned tile opens inline FindForm', async () => {
     render(
       <KnownBarcodeScreen
@@ -427,6 +496,64 @@ describe('KnownBarcodeScreen', () => {
     await waitFor(() => {
       expect(screen.getByTestId('mock-find-form')).toBeInTheDocument()
     })
+  })
+
+  it('shows findAdded notice after Create find and closes FindForm', async () => {
+    render(
+      <KnownBarcodeScreen
+        code="4006381333931"
+        lookup={lookupWithTwoEditions}
+        onScanAnother={onScanAnother}
+        onReload={onReload}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose Test Edition/ }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-find-form')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create find' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.knownBarcode.findAdded)).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId('mock-find-form')).not.toBeInTheDocument()
+  })
+
+  it('shows findSavedOffline notice after Queue find and closes FindForm', async () => {
+    render(
+      <KnownBarcodeScreen
+        code="4006381333931"
+        lookup={lookupWithTwoEditions}
+        onScanAnother={onScanAnother}
+        onReload={onReload}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Edition')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose Test Edition/ }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-find-form')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Queue find' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(en.knownBarcode.findSavedOffline)).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId('mock-find-form')).not.toBeInTheDocument()
   })
 
   it('tapping owned tile shows already-own panel without navigation', async () => {
@@ -582,6 +709,42 @@ describe('KnownBarcodeScreen', () => {
     })
   })
 
+  it('WrongProductFlow onDone forwards the updated lookup to onReload', async () => {
+    render(
+      <KnownBarcodeScreen
+        code="4006381333931"
+        lookup={lookupWithTwoEditions}
+        onScanAnother={onScanAnother}
+        onReload={onReload}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: en.knownBarcode.wrongProductButton }),
+      ).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.knownBarcode.wrongProductButton }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-wrong-product-flow')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done with update' }))
+
+    await waitFor(() => {
+      expect(onReload).toHaveBeenCalledTimes(1)
+    })
+    expect(onReload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: '4006381333931',
+        existing: true,
+        targets: lookupWithTwoEditions.targets,
+      }),
+    )
+  })
+
   it('scan another button calls onScanAnother', async () => {
     render(
       <KnownBarcodeScreen
@@ -641,6 +804,63 @@ describe('KnownBarcodeScreen', () => {
     await waitFor(() => {
       expect(catalogModule.getFlavour).toHaveBeenCalledTimes(2)
     })
+  })
+
+  it('does not let a stale getFlavour result overwrite a newer load', async () => {
+    let resolveFirst!: (value: typeof localFlavourDetail) => void
+    let resolveSecond!: (value: typeof localFlavourDetail) => void
+    const firstPromise = new Promise<typeof localFlavourDetail>((resolve) => {
+      resolveFirst = resolve
+    })
+    const secondPromise = new Promise<typeof localFlavourDetail>((resolve) => {
+      resolveSecond = resolve
+    })
+    vi.mocked(catalogModule.getFlavour)
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise)
+
+    render(
+      <KnownBarcodeScreen
+        code="4006381333931"
+        lookup={lookupWithTwoEditions}
+        onScanAnother={onScanAnother}
+        onReload={onReload}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(catalogModule.getFlavour).toHaveBeenCalledTimes(1)
+    })
+
+    // Start a second load while the first getFlavour is still pending.
+    fireEvent(window, new Event(CATALOGUE_UPDATED_EVENT))
+
+    await waitFor(() => {
+      expect(catalogModule.getFlavour).toHaveBeenCalledTimes(2)
+    })
+
+    // The newer load resolves first with fresh editions.
+    await act(async () => {
+      resolveSecond({
+        ...localFlavourDetail,
+        editions: [{ ...localEdition1, id: 'edition-fresh', name: 'Fresh Edition' }],
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Fresh Edition')).toBeInTheDocument()
+    })
+
+    // The stale first load resolves afterwards and must not replace the fresh state.
+    await act(async () => {
+      resolveFirst({
+        ...localFlavourDetail,
+        editions: [{ ...localEdition1, id: 'edition-stale', name: 'Stale Edition' }],
+      })
+    })
+
+    expect(screen.getByText('Fresh Edition')).toBeInTheDocument()
+    expect(screen.queryByText('Stale Edition')).not.toBeInTheDocument()
   })
 
   it('shows empty editions message when no editions are linked', async () => {

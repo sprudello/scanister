@@ -18,8 +18,8 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
  * E11-S5 package P1: verifies the V15 eans rebuild on a temp SQLite database. Seeds a pre-V15
- * catalogue (target 14), migrates to 15 and checks that every row is preserved losslessly, that
- * the same code can now have multiple targets, and that the new partial unique indexes and CHECK
+ * catalogue (target 14), migrates to 15 and checks that every row is preserved losslessly, that the
+ * same code can now have multiple targets, and that the new partial unique indexes and CHECK
  * constraints behave as expected. Plain JUnit with Flyway + JDBC on its own file: no app DB
  * involved.
  */
@@ -64,7 +64,8 @@ class EanMigrationTest {
       }
 
       // Flavour target row.
-      Map<String, Object> flavourRow = queryRow(dataSource, "SELECT * FROM eans WHERE code = '12345678'");
+      Map<String, Object> flavourRow =
+          queryRow(dataSource, "SELECT * FROM eans WHERE code = '12345678'");
       assertThat(flavourRow)
           .containsEntry("flavour_id", "fa")
           .containsEntry("edition_id", null)
@@ -73,7 +74,8 @@ class EanMigrationTest {
           .containsEntry("created_at", TS);
 
       // Edition target row.
-      Map<String, Object> editionRow = queryRow(dataSource, "SELECT * FROM eans WHERE code = '123456789012'");
+      Map<String, Object> editionRow =
+          queryRow(dataSource, "SELECT * FROM eans WHERE code = '123456789012'");
       assertThat(editionRow)
           .containsEntry("flavour_id", null)
           .containsEntry("edition_id", "ea1")
@@ -226,8 +228,7 @@ class EanMigrationTest {
     // A row with merged/deleted state (editions can be soft-deleted or merged; eans stays).
     insertEdition(dataSource, "ea3", "fa", "Old Edition", "old edition");
     jdbcTemplateUpdate(
-        dataSource,
-        "UPDATE editions SET deleted_at = ?, deleted_by = 'u1' WHERE id = 'ea3'");
+        dataSource, "UPDATE editions SET deleted_at = ?, deleted_by = 'u1' WHERE id = 'ea3'");
     jdbcTemplateUpdate(
         dataSource,
         "INSERT INTO eans (code, flavour_id, edition_id, source, created_by, created_at)"

@@ -6,6 +6,7 @@ import type { ContentRevision, FlavourDetail, EditionSummary } from '../api/cata
 import type { LocalEditionSummary, LocalFlavourDetail } from '../offline/localCatalog'
 import { en } from '../i18n/en'
 import { NetworkError } from '../lib/errors'
+import { buildCreateNewEditionUrl } from './createEditionLinks'
 import { CATALOGUE_UPDATED_EVENT } from '../offline/SyncManager'
 import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 
@@ -537,5 +538,102 @@ describe('FlavourPage', () => {
       expect(screen.getByRole('button', { name: 'Open edition Original' })).toBeInTheDocument()
     })
     expect(screen.queryByText('Standard Edition')).not.toBeInTheDocument()
+  })
+
+  // --- E11-S5 Add edition entry point -----------------------------------------
+
+  it('shows the Add edition button online and navigates to the prefilled create URL', async () => {
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'f-1',
+        name: 'Original',
+        brandName: 'Red Bull',
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
+    )
+    render(<FlavourPage flavourId="f-1" />)
+
+    const button = await screen.findByRole('button', { name: 'Add edition to Original' })
+    expect(button).toHaveTextContent(en.createEdition.addEditionButton)
+    // Full-width primary button with a ≥44px tap target.
+    expect(button.className).toContain('w-full')
+    expect(button.className).toContain('min-h-11')
+
+    fireEvent.click(button)
+    expect(router.navigate).toHaveBeenCalledWith(
+      buildCreateNewEditionUrl({
+        flavourId: 'f-1',
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        returnTo: '/catalog/flavours/f-1',
+      }),
+    )
+  })
+
+  it('shows the Add edition button in the empty state and navigates with an encoded returnTo', async () => {
+    vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+      makeFlavour({ id: 'f-1', name: 'Zero', brandName: 'Red Bull', editions: [] }),
+    )
+    render(<FlavourPage flavourId="f-1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('No editions yet for this flavour.')).toBeInTheDocument()
+    })
+    const button = screen.getByRole('button', { name: 'Add edition to Zero' })
+    fireEvent.click(button)
+    // The URL is built by the shared helper; assert the exact encoded result.
+    expect(router.navigate).toHaveBeenCalledWith(
+      '/create?flavourId=f-1&brandName=Red+Bull&flavourName=Zero&openNew=1&returnTo=%2Fcatalog%2Fflavours%2Ff-1',
+    )
+  })
+
+  it('shows the Add edition button offline with local data and navigates without API calls', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(
+      makeFlavour({
+        id: 'local-f1',
+        name: 'Original',
+        brandName: 'Red Bull',
+        editions: [makeEdition({ id: 'e1', name: '330ml' })],
+      }),
+    )
+    render(<FlavourPage flavourId="local-f1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    const button = screen.getByRole('button', { name: 'Add edition to Original' })
+    fireEvent.click(button)
+    expect(router.navigate).toHaveBeenCalledWith(
+      buildCreateNewEditionUrl({
+        flavourId: 'local-f1',
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        returnTo: '/catalog/flavours/local-f1',
+      }),
+    )
+    // Adding must never require the network.
+    expect(catalogApi.getFlavour).not.toHaveBeenCalled()
+  })
+
+  it('shows the Add edition button when online with a local fallback flavour', async () => {
+    vi.mocked(catalogApi.getFlavour).mockRejectedValue(new NetworkError())
+    vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(
+      makeFlavour({ id: 'f1', name: 'Original', brandName: 'Red Bull', editions: [] }),
+    )
+    render(<FlavourPage flavourId="f1" />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add edition to Original' }))
+    expect(router.navigate).toHaveBeenCalledWith(
+      buildCreateNewEditionUrl({
+        flavourId: 'f1',
+        brandName: 'Red Bull',
+        flavourName: 'Original',
+        returnTo: '/catalog/flavours/f1',
+      }),
+    )
   })
 })

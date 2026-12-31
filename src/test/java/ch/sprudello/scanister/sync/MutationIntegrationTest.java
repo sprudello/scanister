@@ -561,11 +561,19 @@ class MutationIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_ADD",
+            "{\"editionId\":\"" + editionId + "\"}",
+            null),
         "applied");
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_ADD",
+            "{\"editionId\":\"" + editionId + "\"}",
+            null),
         "applied");
 
     // Still exactly one row for the same (user, edition).
@@ -578,14 +586,22 @@ class MutationIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_ADD",
+            "{\"editionId\":\"" + editionId + "\"}",
+            null),
         "applied");
 
     // Remove the wish: removed true.
     String remove =
         postMutation(
             aliceCookie,
-            mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}", null),
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "WISHLIST_REMOVE",
+                "{\"editionId\":\"" + editionId + "\"}",
+                null),
             "applied");
     assertThat((Boolean) JsonPath.read(remove, "$.result.removed")).isEqualTo(true);
     assertThat(countWishRows()).isZero();
@@ -594,7 +610,11 @@ class MutationIntegrationTest {
     String removeAgain =
         postMutation(
             aliceCookie,
-            mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}", null),
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "WISHLIST_REMOVE",
+                "{\"editionId\":\"" + editionId + "\"}",
+                null),
             "applied");
     assertThat((Boolean) JsonPath.read(removeAgain, "$.result.removed")).isEqualTo(false);
     assertThat(countWishRows()).isZero();
@@ -642,7 +662,9 @@ class MutationIntegrationTest {
             post("/api/sync/mutations")
                 .cookie(aliceCookie)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":123}", null)))
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":123}", null)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
@@ -652,7 +674,12 @@ class MutationIntegrationTest {
             post("/api/sync/mutations")
                 .cookie(aliceCookie)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"   \"}", null)))
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "WISHLIST_ADD",
+                        "{\"editionId\":\"   \"}",
+                        null)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
@@ -668,7 +695,8 @@ class MutationIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
         "applied");
 
     // Same id with a different type -> 400 VALIDATION_ERROR.
@@ -685,15 +713,24 @@ class MutationIntegrationTest {
   @Test
   void wishlistMutationDoesNotGrowSyncChanges() throws Exception {
     String editionId = createEditionViaHttp(aliceCookie);
-    Integer before = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
+    Integer before =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_ADD",
+            "{\"editionId\":\"" + editionId + "\"}",
+            null),
         "applied");
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_REMOVE",
+            "{\"editionId\":\"" + editionId + "\"}",
+            null),
         "applied");
 
     Integer after = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sync_changes", Integer.class);
@@ -713,7 +750,10 @@ class MutationIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     mutationBody(
-                        clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + unknownEditionId + "\"}", null)))
+                        clientMutationId,
+                        "WISHLIST_ADD",
+                        "{\"editionId\":\"" + unknownEditionId + "\"}",
+                        null)))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
 
@@ -721,7 +761,8 @@ class MutationIntegrationTest {
     String editionId = createEditionViaHttp(aliceCookie);
     postMutation(
         aliceCookie,
-        mutationBody(clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
+        mutationBody(
+            clientMutationId, "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}", null),
         "applied");
 
     assertThat(countRows("client_mutations")).isEqualTo(1);
@@ -1609,7 +1650,8 @@ class MutationIntegrationTest {
             post("/api/sync/mutations")
                 .cookie(aliceCookie)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(mutationBody(clientMutationId, "REASSIGN_EAN", "{\"code\":\"123\"}", null)))
+                .content(
+                    mutationBody(clientMutationId, "REASSIGN_EAN", "{\"code\":\"123\"}", null)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
@@ -1645,6 +1687,47 @@ class MutationIntegrationTest {
     assertThat((String) JsonPath.read(retry, "$.result.editionId")).isEqualTo(secondEditionId);
     // ATTACH_EAN row plus the retried reassign row.
     assertThat(countRows("client_mutations")).isEqualTo(2);
+  }
+
+  @Test
+  void reassignEanWithBothTargetsRejected() throws Exception {
+    String editionId = createEditionViaHttp(aliceCookie);
+
+    // Both flavourId and editionId -> 400 VALIDATION_ERROR.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "REASSIGN_EAN",
+                        "{\"code\":\"9000123456789\",\"flavourId\":\"f-x\",\"editionId\":\""
+                            + editionId
+                            + "\"}",
+                        null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // Neither target -> 400 VALIDATION_ERROR.
+    mockMvc
+        .perform(
+            post("/api/sync/mutations")
+                .cookie(aliceCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mutationBody(
+                        UUID.randomUUID().toString(),
+                        "REASSIGN_EAN",
+                        "{\"code\":\"9000123456789\"}",
+                        null)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // No side effects: no EAN rows, no cached mutations.
+    assertThat(countRows("eans")).isZero();
+    assertThat(countRows("client_mutations")).isZero();
   }
 
   @Test
@@ -1743,7 +1826,8 @@ class MutationIntegrationTest {
             "SELECT is_title FROM photos WHERE id = ?", Integer.class, photoId);
     assertThat(isTitle).isZero();
     String findId =
-        jdbcTemplate.queryForObject("SELECT find_id FROM photos WHERE id = ?", String.class, photoId);
+        jdbcTemplate.queryForObject(
+            "SELECT find_id FROM photos WHERE id = ?", String.class, photoId);
     assertThat(findId).isNull();
 
     // No find created and no points/discoverer change; no sync changes recorded.

@@ -47,6 +47,7 @@ class SpaPageControllerTest {
         "/catalog",
         "/catalog/brands/abc-123",
         "/catalog/flavours/abc-123",
+        "/members/abc-123",
         "/wishlist"
       })
   void spaPagesServeIndexHtmlForBrowserNavigation(String path) throws Exception {

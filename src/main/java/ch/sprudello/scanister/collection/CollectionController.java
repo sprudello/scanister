@@ -4,6 +4,7 @@ import ch.sprudello.scanister.auth.AuthContext;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,13 +25,17 @@ public class CollectionController {
   @GetMapping("/me")
   public ResponseEntity<List<Map<String, Object>>> myCollection(HttpServletRequest request) {
     var user = AuthContext.require(request);
-    return ResponseEntity.ok(collectionService.myCollection(user.id()));
+    return ResponseEntity.ok()
+        .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+        .body(collectionService.myCollection(user.id()));
   }
 
   @GetMapping("/{userId}")
-  public ResponseEntity<List<Map<String, Object>>> userCollection(
+  public ResponseEntity<Map<String, Object>> userCollection(
       @PathVariable String userId, HttpServletRequest request) {
     AuthContext.require(request);
-    return ResponseEntity.ok(collectionService.userCollection(userId));
+    return ResponseEntity.ok()
+        .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+        .body(collectionService.userCollection(userId));
   }
 }

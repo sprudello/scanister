@@ -106,6 +106,14 @@ Two-column grid of the user's owned editions on `/collection` (opened from the M
 - **Empty state:** centered message with a primary Scan action navigating to `/scan`.
 - **Deleted editions:** the backend omits deleted/merged editions from `GET /api/collections/me`, so they are hidden; any item with `deleted: true` is still rendered defensively as a non-tappable "Edition removed" card (grey placeholder, no tap target).
 
+### Member collection (E5-S4)
+
+Route `/members/{userId}` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard), entered by tapping any leaderboard row — each row is a button whose accessible name starts with a screen-reader-only "View {name}'s collection" prefix followed by the visible row content (no overriding `aria-label`). The back button returns to `/leaderboard`.
+
+- **Grid:** two-column `CollectionItemCard` grid with the same visual card layout/pattern as My collection (My collection keeps its own inline card markup; the reusable `CollectionItemCard` is used by the member and compare screens; tapping a card opens the edition page), with "Load more" pagination 20 at a time; heading "{name}'s collection"; empty state "No cans yet."; loading and error+retry states (a 404 shows the server error message with retry).
+- **Former member:** only a "Former member" heading and the note "This member has left the group. Their collection is no longer available." — no cards and no compare button.
+- **Compare with mine:** shown only for active members when viewing someone else. It fetches the viewer's own collection and shows summary counts plus three `aria-pressed` tabs (Both / Only me / Only them, each labelled with its count) listing `CollectionItemCard` cards, paginated 20 at a time with "Load more" per tab (the visible count resets on tab switch), with per-tab empty texts; "Back to collection" returns to the member collection view and is available while loading or on error. All strings live in the `memberCollection` i18n block (`frontend/src/i18n/en.ts`).
+
 ### Pending scans (E2-S5)
 
 Mobile-first card list on `/pending-scans` for unknown/offline scans the user can resolve later.
@@ -159,6 +167,7 @@ All interactive elements must be accessible via tap. Hover states are optional e
 - **Camera scanner full screen:** scanner view takes the entire viewport with minimal chrome; close button top-left or top-right. While scanning, a "Hold still…" prompt appears below the centre scan frame; after 3 s without a result a delayed hint suggests the torch (when supported) or manual entry.
 - **Scan screen layout:** full-screen camera with overlays; close/back button top-left ≥44px and kept reachable above the loading overlay (the overlay renders below the header); primary actions (manual entry submit, result panel actions, scan another) at bottom in thumb reach; camera/manual tabs large ≥44px tap targets; camera-only notice shown in the bottom panel while the camera/manual controls are visible (the camera is stopped whenever a result/error panel is shown or the Manual entry tab is selected); the camera stops as soon as a lookup starts to save battery; loading/error overlays with retry buttons.
 - **Scan confirmation panel:** after a barcode is accepted, the camera pauses and a bottom panel shows the detected code in large text (text-3xl font-bold tracking-wider break-all) with two ≥44px buttons at the bottom in thumb reach: primary gold "Look up" and secondary "Scan again". The mode tabs are hidden while the panel is shown; Close stays reachable above it.
+- **Known-barcode choice screen (E11-S5):** a known barcode opens "Which one do you have?" — never an auto-opened edition. Edition tiles are ≥44px with photo/placeholder, display name and owned/pending badges; the primary "It's a different edition" button sits at the bottom of each flavour group in thumb reach and is always visible; "Wrong product?" and "Scan another" stay in the bottom action area. See [Known-barcode choice screen](#known-barcode-choice-screen-wrong-product-and-extra-photo-e11-s5).
 - **Big tap targets:** ≥44px for all interactive elements (buttons, list items, checkboxes).
 - **Swipe cards for Wrapped:** yearly Wrapped uses horizontal swipe gestures between cards (native-like transitions).
 
@@ -248,6 +257,7 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 - **Existing items as tappable rows:** brands and flavours are listed as full-width card rows ≥44px tall, each showing the name and a "{count} editions" hint; the create-new form sits below the list.
 - **Edition cards:** photo (title photo preview) or grey placeholder card, edition name, owner count ("Owned by {count}"), source badge; tapping the card opens the edition page.
 - **Actions at bottom:** per-card "Yours" secondary button with an accessible name that includes the edition name; omitted on editions the current user already owns (per-edition `owned` flag) — they open the edition page via the card, which shows "I have it". "Add new edition" primary full-width button at the bottom of the list in thumb reach.
+- **Add edition entries (E11-S5):** FlavourPage gets a full-width primary "Add edition" button (visible online, offline and with an empty list; aria-label includes the flavour name) and EditionPage a secondary "Add edition" button outside the online-only actions — both open the direct create mode (`/create` with `flavourId`/`brandName`/`flavourName`/`openNew=1`/`ean`/safe `returnTo`: a relative path starting with `/`, not `//`, and containing no backslash) in thumb reach, ≥44px.
 - **Create-with-photo form (E11-S2):** below the optional photo capture the form shows the muted hint "Add a photo to put it in your collection." when no photo is captured yet; once a photo is confirmed, a second muted line explains "The photo creates your find for this edition." and two optional fields appear — Place (free text, ≤100 chars) and Country (searchable picker with a one-tap clear button) — both ≥44px tap targets in the form's thumb-reach column. The submit button states the outcome: "Create and add to my collection" with a photo, "Create only" without.
 - **Offline saved state:** when the create is queued offline (composite `CREATE_EDITION_FIND`), the saved-offline notice stays visible with a button to `/outbox`; the pending overlay shows the synthetic edition and its pending find in My collection and on the edition page.
 - **Back behavior:** from the new-edition form on an existing flavour, back closes the form and returns to the known editions list (resetting name/photo); from the new-edition form after creating a new flavour, back returns to the flavour step. Creating a new flavour clears any previously loaded editions; choosing a different brand/flavour ignores stale in-flight responses.
@@ -277,8 +287,32 @@ Background: `--color-card`, border-radius 8px. Can icon: grey outline (`#A0AEC0`
 ```
 
 - **Edition type selector:** when the flavour has no Standard yet, a fieldset (legend "Edition type") with two ≥44px radio options — Standard and Special. Standard is preselected for the first edition of a flavour; selecting Standard shows a short hint ("The default edition of this flavour.") and hides the edition-name input (name is not typed). Special shows the name input and flavour-scoped similarity warning. When the flavour already has a Standard, no type selector is shown: an info message says the flavour already has a Standard and the form is Special only (name required). Button texts unchanged: "Create and add to my collection" with photo vs "Create only" without.
-- **Barcode question prompt:** scanning an EAN and choosing a flavour that already has a Standard replaces the new-edition form with a prompt card: title "Same can with another barcode?", body explaining it may be the same can with another barcode, one secondary/link button per existing Standard labelled with the Standard's display name (flavour name), primary button to create a special edition, and a ghost cancel. All targets ≥44px, thumb reach/one-handed, works online and offline with pending states consistent with other offline actions.
+- **Barcode question prompt:** scanning an EAN and choosing a flavour that already has a Standard replaces the new-edition form with a prompt card: title "Same can with another barcode?", body explaining it may be the same can with another barcode, one secondary/link button per existing Standard labelled with the Standard's display name (flavour name), primary button to create a special edition, and a ghost cancel. All targets ≥44px, thumb reach/one-handed, works online and offline with pending states consistent with other offline actions. Since E11-S5 linking adds one more target to the code (`POST /api/eans`); an already-present same target is a no-op success instead of a conflict warning.
 - **Offline saved states:** linking a barcode to an existing Standard or creating a special edition with the barcode queues outbox mutations and shows saved-offline state consistent with existing patterns.
+
+### Known-barcode choice screen, wrong product and extra photo (E11-S5)
+
+```
+┌───────────────────────────────────────┐
+│ Which one do you have?                │  ← heading (bold)
+│                                       │
+│ ┌ Brand · Flavour group ────────────┐ │  ← one card per flavour target group
+│ │ [tile][tile][tile]                │ │  ← edition tiles ≥44px, photo or grey
+│ │                                   │ │     placeholder, display name, owned /
+│ │ [It's a different edition]        │ │  ← always-visible primary button,
+│ └───────────────────────────────────┘ │     bottom of the group, thumb reach
+│                                       │
+│ [Wrong product?]                      │  ← secondary action
+│ [Scan another]                        │  ← secondary action
+└───────────────────────────────────────┘
+```
+
+- **Never auto-navigates:** a known barcode (local or server catalogue) always lands here, even when only one edition is known; the user picks their can explicitly.
+- **Tiles:** photo (title photo) or grey placeholder, display name (Standard editions show the flavour name), owned badge and pending badge; unowned editions first, then owned, deterministic by display name/id. Tapping an unowned tile opens the inline FindForm in place; tapping an owned tile opens the already-owned panel in place (no navigation) with "Add another photo" (`ExtraPhotoForm`, same CapturePhoto pattern as find photos) and "Open edition".
+- **"It's a different edition":** always visible per flavour group as the primary bottom button (thumb reach, ≥44px), opening the direct create mode for that flavour.
+- **Wrong product steps:** summary of the current mapping → brand → flavour → target, one step at a time with a back button top-left, same row/card patterns as the create wizard; online success passes the updated lookup back to the parent (no done banner), offline/network error (or a `local-` target) queues the reassignment and the parent re-runs the lookup, non-network errors show failed + retry.
+- **No source badge or about link:** the known-barcode screen shows neither. The source badge also appears in the create wizard header and on existing-edition cards and the edition page, and an about/attribution link also appears on the base scan screen (as well as on the Open Food Facts panel).
+- **States:** loading, error + retry, and the calm "not saved on this phone yet" notice for editions never synced on this phone; all tap targets ≥44px; strings in i18n.
 
 ### Country picker pattern (E11-S4)
 
@@ -475,7 +509,7 @@ Leaderboard                   ← heading
 └─────────────────────────────┘
 ```
 
-Route `/leaderboard` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Me tab "Leaderboard" secondary button. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`) so deep-linked visits land on Me, not Catalogue. Tapping a breakdown edition row still navigates to the edition page (the existing edition-page Back returns to the catalogue). Self-fetches `getRanking()` with loading ("Loading leaderboard…"), error+retry ("Could not load the leaderboard." or ApiError message) and empty ("No active members yet.") states. Rows follow the API order (sequential ranks, ties in tie-break order); no row navigation in E4-S3. The current user's row is highlighted with a gold accent border and `data-current-user="true"` (others false). Gold accents used sparingly; rows ≥44px.
+Route `/leaderboard` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen via the client guard); entered from the Me tab "Leaderboard" secondary button. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`) so deep-linked visits land on Me, not Catalogue. Tapping a breakdown edition row still navigates to the edition page (the existing edition-page Back returns to the catalogue). Self-fetches `getRanking()` with loading ("Loading leaderboard…"), error+retry ("Could not load the leaderboard." or ApiError message) and empty ("No active members yet.") states. Rows follow the API order (sequential ranks, ties in tie-break order); since E5-S4 each row is a button whose accessible name starts with a screen-reader-only "View {name}'s collection" prefix followed by the visible row content (no overriding `aria-label`) navigating to `/members/{userId}` (see [Member collection (E5-S4)](#member-collection-e5-s4)). The current user's row is highlighted with a gold accent border and `data-current-user="true"` (others false). Gold accents used sparingly; rows ≥44px.
 
 All points strings live in the top-level `points` i18n block (`frontend/src/i18n/en.ts`).
 

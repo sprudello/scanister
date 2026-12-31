@@ -1,12 +1,15 @@
 package ch.sprudello.scanister.catalog;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import ch.sprudello.scanister.ScanisterApplication;
+import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthFilter;
 import ch.sprudello.scanister.auth.MutableClock;
 import ch.sprudello.scanister.auth.RequestLoggingFilter;
@@ -29,6 +32,8 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -74,6 +79,7 @@ class CatalogIntegrationTest {
   @Autowired private MutableClock clock;
   @Autowired private UserRepository userRepository;
   @Autowired private SessionService sessionService;
+  @Autowired private CatalogService catalogService;
 
   private String aliceId;
   private String bobId;
@@ -457,6 +463,108 @@ class CatalogIntegrationTest {
         .andExpect(jsonPath("$.id").value(e1))
         .andExpect(jsonPath("$.discovererId").value(aliceId))
         .andExpect(jsonPath("$.ownerCount").value(2));
+  }
+
+  // --- assertActiveEditionForPhoto (offline ADD_EDITION_PHOTO re-validation) ---
+
+  @Test
+  void assertActiveEditionForPhotoAcceptsActiveEdition() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    // No exception: the edition and its ancestors are all active.
+    catalogService.assertActiveEditionForPhoto(editionId);
+  }
+
+  @Test
+  void assertActiveEditionForPhotoRejectsUnknownEdition() {
+    assertThatThrownBy(
+            () -> catalogService.assertActiveEditionForPhoto(UUID.randomUUID().toString()))
+        .isInstanceOfSatisfying(
+            ApiException.class,
+            e -> {
+              assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+              assertThat(e.getCode()).isEqualTo("EDITION_NOT_FOUND");
+            });
+  }
+
+  @Test
+  void assertActiveEditionForPhotoRejectsSoftDeletedEdition() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    jdbcTemplate.update(
+        "UPDATE editions SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        editionId);
+
+    assertThatThrownBy(() -> catalogService.assertActiveEditionForPhoto(editionId))
+        .isInstanceOfSatisfying(
+            ApiException.class,
+            e -> {
+              assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+              assertThat(e.getCode()).isEqualTo("EDITION_NOT_FOUND");
+            });
+  }
+
+  @Test
+  void assertActiveEditionForPhotoRejectsMergedEdition() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String canonicalId = createEdition(bobCookie, flavourId, "250ml");
+    String mergedId = createEdition(bobCookie, flavourId, "330ml");
+
+    jdbcTemplate.update(
+        "UPDATE editions SET merged_into_id = ? WHERE id = ?", canonicalId, mergedId);
+    assertThatThrownBy(() -> catalogService.assertActiveEditionForPhoto(mergedId))
+        .isInstanceOfSatisfying(
+            ApiException.class,
+            e -> {
+              assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+              assertThat(e.getCode()).isEqualTo("EDITION_NOT_FOUND");
+            });
+  }
+
+  @Test
+  void assertActiveEditionForPhotoRejectsDeletedFlavour() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    jdbcTemplate.update(
+        "UPDATE flavours SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        flavourId);
+
+    assertThatThrownBy(() -> catalogService.assertActiveEditionForPhoto(editionId))
+        .isInstanceOfSatisfying(
+            ApiException.class,
+            e -> {
+              assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+              assertThat(e.getCode()).isEqualTo("EDITION_NOT_FOUND");
+            });
+  }
+
+  @Test
+  void assertActiveEditionForPhotoRejectsDeletedBrand() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    jdbcTemplate.update(
+        "UPDATE brands SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        brandId);
+
+    assertThatThrownBy(() -> catalogService.assertActiveEditionForPhoto(editionId))
+        .isInstanceOfSatisfying(
+            ApiException.class,
+            e -> {
+              assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+              assertThat(e.getCode()).isEqualTo("EDITION_NOT_FOUND");
+            });
   }
 
   // --- Helpers ---
@@ -1120,6 +1228,7 @@ class CatalogIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"code\":\"4006381333931\",\"flavourId\":\"" + flavourId + "\"}"))
         .andExpect(status().isOk())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "private, no-store"))
         .andExpect(jsonPath("$.code").value("4006381333931"))
         .andExpect(jsonPath("$.flavourId").value(flavourId))
         .andExpect(jsonPath("$.editionId").doesNotExist())
@@ -1170,6 +1279,7 @@ class CatalogIntegrationTest {
     mockMvc
         .perform(get("/api/eans/4006381333931").cookie(aliceCookie))
         .andExpect(status().isOk())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "private, no-store"))
         .andExpect(jsonPath("$.code").value("4006381333931"))
         .andExpect(jsonPath("$.flavourId").value(flavourId))
         .andExpect(jsonPath("$.existing").value(true))
@@ -1258,6 +1368,7 @@ class CatalogIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"flavourId\":\"" + flavourId3 + "\"}"))
         .andExpect(status().isOk())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "private, no-store"))
         .andExpect(jsonPath("$.code").value("4006381333931"))
         .andExpect(jsonPath("$.flavourId").value(flavourId3))
         .andExpect(jsonPath("$.existing").value(false));
@@ -1293,6 +1404,58 @@ class CatalogIntegrationTest {
         .andExpect(jsonPath("$.existing").value(true));
 
     // Still only one row.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanRecordsEditionChangeOnlyOnce() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    // Two targets on the same code: one flavour target and an edition target. The edition is
+    // already among the removed rows' editions when it is also the new target.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+    clock.advance(Duration.ofSeconds(1));
+    createEan(aliceCookie, "4006381333931", null, editionId);
+
+    long baseline =
+        jdbcTemplate.queryForObject("SELECT COALESCE(MAX(seq),0) FROM sync_changes", Long.class);
+
+    // Reassign to the same edition target: it must be recorded exactly once.
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + editionId + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value("4006381333931"))
+        .andExpect(jsonPath("$.editionId").value(editionId))
+        .andExpect(jsonPath("$.existing").value(false));
+
+    // Exactly one EDITION change row for the edition after the baseline.
+    Integer editionChangeCount =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM sync_changes WHERE seq > ? AND entity_type = 'EDITION'"
+                + " AND entity_id = ?",
+            Integer.class,
+            baseline,
+            editionId);
+    assertThat(editionChangeCount).isEqualTo(1);
+
+    // Exactly one EAN change row for the code after the baseline.
+    Integer eanChangeCount =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM sync_changes WHERE seq > ? AND entity_type = 'EAN'"
+                + " AND entity_id = ?",
+            Integer.class,
+            baseline,
+            "4006381333931");
+    assertThat(eanChangeCount).isEqualTo(1);
+
+    // Only one row remains, pointing at the edition target.
     Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
     assertThat(count).isEqualTo(1);
   }
@@ -1343,6 +1506,77 @@ class CatalogIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"flavourId\":\"f1\"}"))
         .andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void reassignEanWithBothTargetsRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    // Create one target so the code exists and only the target shape is at fault.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"flavourId\":\"" + flavourId + "\",\"editionId\":\"" + editionId + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // The original row is untouched.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanWithNeitherTargetRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    // Create one target so the code exists and only the target shape is at fault.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // The original row is untouched.
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+  }
+
+  @Test
+  void reassignEanWithInvalidSourceRejected() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String targetFlavourId = createFlavour(bobCookie, brandId, "Zero Sugar");
+
+    // Create one target so the code exists and only the source is at fault.
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + targetFlavourId + "\",\"source\":\"SOMETHING\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+    // The original row is untouched.
+    String storedFlavourId =
+        jdbcTemplate.queryForObject(
+            "SELECT flavour_id FROM eans WHERE code = ?", String.class, "4006381333931");
+    assertThat(storedFlavourId).isEqualTo(flavourId);
   }
 
   @Test
@@ -1486,6 +1720,234 @@ class CatalogIntegrationTest {
   }
 
   @Test
+  void createEanWithFlavourUnderDeletedBrandReturns404() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+
+    softDeleteBrand(brandId);
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"flavourId\":\"" + flavourId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(0);
+  }
+
+  @Test
+  void createEanWithEditionUnderDeletedFlavourReturns404() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    softDeleteFlavour(flavourId);
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"editionId\":\"" + editionId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(0);
+  }
+
+  @Test
+  void createEanWithEditionUnderDeletedBrandReturns404() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+
+    softDeleteBrand(brandId);
+
+    mockMvc
+        .perform(
+            post("/api/eans")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"4006381333931\",\"editionId\":\"" + editionId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(0);
+  }
+
+  @Test
+  void reassignEanToFlavourUnderDeletedBrandReturns404AndKeepsExistingRow() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    String targetBrandId = createBrand(bobCookie, "Monster");
+    String targetFlavourId = createFlavour(bobCookie, targetBrandId, "Original");
+    softDeleteBrand(targetBrandId);
+
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"flavourId\":\"" + targetFlavourId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FLAVOUR_NOT_FOUND"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+    String storedFlavourId =
+        jdbcTemplate.queryForObject(
+            "SELECT flavour_id FROM eans WHERE code = ?", String.class, "4006381333931");
+    assertThat(storedFlavourId).isEqualTo(flavourId);
+  }
+
+  @Test
+  void reassignEanToEditionUnderDeletedFlavourReturns404AndKeepsExistingRow() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    String targetBrandId = createBrand(bobCookie, "Monster");
+    String targetFlavourId = createFlavour(bobCookie, targetBrandId, "Original");
+    String targetEditionId = createEdition(bobCookie, targetFlavourId, "250ml");
+    softDeleteFlavour(targetFlavourId);
+
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + targetEditionId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+    String storedFlavourId =
+        jdbcTemplate.queryForObject(
+            "SELECT flavour_id FROM eans WHERE code = ?", String.class, "4006381333931");
+    assertThat(storedFlavourId).isEqualTo(flavourId);
+  }
+
+  @Test
+  void reassignEanToEditionUnderDeletedBrandReturns404AndKeepsExistingRow() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    String targetBrandId = createBrand(bobCookie, "Monster");
+    String targetFlavourId = createFlavour(bobCookie, targetBrandId, "Original");
+    String targetEditionId = createEdition(bobCookie, targetFlavourId, "250ml");
+    softDeleteBrand(targetBrandId);
+
+    mockMvc
+        .perform(
+            post("/api/eans/4006381333931/reassign")
+                .cookie(bobCookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"editionId\":\"" + targetEditionId + "\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EDITION_NOT_FOUND"));
+
+    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM eans", Integer.class);
+    assertThat(count).isEqualTo(1);
+    String storedFlavourId =
+        jdbcTemplate.queryForObject(
+            "SELECT flavour_id FROM eans WHERE code = ?", String.class, "4006381333931");
+    assertThat(storedFlavourId).isEqualTo(flavourId);
+  }
+
+  @Test
+  void eanLookupFiltersTargetsWithDeletedAncestors() throws Exception {
+    // Valid flavour target.
+    String validBrandId = createBrand(bobCookie, "Valid Brand");
+    String validFlavourId = createFlavour(bobCookie, validBrandId, "Original");
+    createEan(bobCookie, "4006381333931", validFlavourId, null);
+
+    clock.advance(Duration.ofSeconds(1));
+    // Flavour target whose brand will be deleted.
+    String deletedBrandId = createBrand(bobCookie, "Deleted Brand");
+    String deletedBrandFlavourId = createFlavour(bobCookie, deletedBrandId, "Original");
+    createEan(bobCookie, "4006381333931", deletedBrandFlavourId, null);
+
+    clock.advance(Duration.ofSeconds(1));
+    // Edition target whose flavour will be deleted.
+    String flavourBrandId = createBrand(bobCookie, "Flavour Brand");
+    String deletedFlavourId = createFlavour(bobCookie, flavourBrandId, "Original");
+    String deletedFlavourEditionId = createEdition(bobCookie, deletedFlavourId, "250ml");
+    createEan(bobCookie, "4006381333931", null, deletedFlavourEditionId);
+
+    clock.advance(Duration.ofSeconds(1));
+    // Edition target whose brand will be deleted.
+    String editionBrandId = createBrand(bobCookie, "Edition Brand");
+    String editionFlavourId = createFlavour(bobCookie, editionBrandId, "Original");
+    String deletedBrandEditionId = createEdition(bobCookie, editionFlavourId, "250ml");
+    createEan(bobCookie, "4006381333931", null, deletedBrandEditionId);
+
+    softDeleteBrand(deletedBrandId);
+    softDeleteFlavour(deletedFlavourId);
+    softDeleteBrand(editionBrandId);
+
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.flavourId").value(validFlavourId))
+        .andExpect(jsonPath("$.targets.length()").value(1))
+        .andExpect(jsonPath("$.targets[0].flavourId").value(validFlavourId));
+  }
+
+  @Test
+  void eanLookupReturns404WhenOnlyFlavourTargetBrandDeleted() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    createEan(bobCookie, "4006381333931", flavourId, null);
+
+    softDeleteBrand(brandId);
+
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+  }
+
+  @Test
+  void eanLookupReturns404WhenOnlyEditionTargetFlavourDeleted() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+    createEan(bobCookie, "4006381333931", null, editionId);
+
+    softDeleteFlavour(flavourId);
+
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+  }
+
+  @Test
+  void eanLookupReturns404WhenOnlyEditionTargetBrandDeleted() throws Exception {
+    String brandId = createBrand(bobCookie, "Red Bull");
+    String flavourId = createFlavour(bobCookie, brandId, "Original");
+    String editionId = createEdition(bobCookie, flavourId, "250ml");
+    createEan(bobCookie, "4006381333931", null, editionId);
+
+    softDeleteBrand(brandId);
+
+    mockMvc
+        .perform(get("/api/eans/4006381333931").cookie(bobCookie))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("EAN_NOT_FOUND"));
+  }
+
+  @Test
   void brandsOrderedAlphabeticallyCaseInsensitive() throws Exception {
     createBrand(bobCookie, "zebra");
     createBrand(bobCookie, "Apple");
@@ -1589,6 +2051,20 @@ class CatalogIntegrationTest {
         .perform(
             post("/api/eans").cookie(cookie).contentType(MediaType.APPLICATION_JSON).content(body))
         .andExpect(status().isOk());
+  }
+
+  private void softDeleteBrand(String brandId) {
+    jdbcTemplate.update(
+        "UPDATE brands SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        brandId);
+  }
+
+  private void softDeleteFlavour(String flavourId) {
+    jdbcTemplate.update(
+        "UPDATE flavours SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        flavourId);
   }
 
   private String extractId(String json) {

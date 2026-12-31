@@ -18,6 +18,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class CollectionService {
 
+  static final String FORMER_MEMBER_DISPLAY_NAME = "Former member";
+
   private final FindRepository findRepository;
   private final UserRepository userRepository;
   private final FindService findService;
@@ -42,20 +44,38 @@ public class CollectionService {
     return collectionItems(userId);
   }
 
-  /** Collection of another user; former members get an empty list, disabled/unknown users 404. */
-  public List<Map<String, Object>> userCollection(String targetUserId) {
+  /**
+   * Collection of another user as an envelope {@code {user, items}}; former members get an empty
+   * items list, disabled/unknown users 404.
+   */
+  public Map<String, Object> userCollection(String targetUserId) {
     UserRepository.UserRecord user =
         userRepository.findById(targetUserId).orElseThrow(() -> notFoundUser());
     // Check deleted first: a former member has both deleted_at and disabled_at set (admin delete
-    // and self-delete), so the deleted check must win to return an empty list instead of 404.
+    // and self-delete), so the deleted check must win to return an empty envelope instead of 404.
     if (user.deletedAt() != null) {
-      // Former member: collection removed, keep the endpoint usable with an empty list.
-      return List.of();
+      // Former member: collection removed, keep the endpoint usable with an empty items list.
+      return envelope(userMap(user, true), List.of());
     }
     if (user.disabledAt() != null) {
       throw notFoundUser();
     }
-    return collectionItems(targetUserId);
+    return envelope(userMap(user, false), collectionItems(targetUserId));
+  }
+
+  private Map<String, Object> envelope(Map<String, Object> user, List<Map<String, Object>> items) {
+    Map<String, Object> envelope = new LinkedHashMap<>();
+    envelope.put("user", user);
+    envelope.put("items", items);
+    return envelope;
+  }
+
+  private Map<String, Object> userMap(UserRepository.UserRecord user, boolean formerMember) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("id", user.id());
+    map.put("displayName", formerMember ? FORMER_MEMBER_DISPLAY_NAME : user.displayName());
+    map.put("formerMember", formerMember);
+    return map;
   }
 
   /**

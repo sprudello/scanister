@@ -5,6 +5,7 @@ import type { ContentRevision, EditionDetail, MergeRecord } from '../api/catalog
 import { getWishlist, addToWishlist, removeFromWishlist } from '../api/wishlist'
 import type { WishlistItem } from '../api/wishlist'
 import * as outbox from '../offline/Outbox'
+import * as router from '../app/router'
 import { en } from '../i18n/en'
 import useOnlineStatus from '../lib/useOnlineStatus'
 import { readLocalEdition, isLocalCatalogueSynced, editionWishState } from '../offline/localCatalog'
@@ -1526,5 +1527,61 @@ describe('EditionPage', () => {
     expect(button).toHaveAttribute('aria-pressed', 'true')
     // editionWishState was called with null (fallback path).
     expect(editionWishState).toHaveBeenCalledWith('e1', null)
+  })
+
+  // ---------------------------------------------------------------------------
+  // Add edition entry point (E11-S5)
+  // ---------------------------------------------------------------------------
+
+  it('shows the Add edition button online and navigates to the prefilled create URL', async () => {
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(mockEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: 'Add edition to 330ml' })
+    expect(button).toHaveTextContent(en.createEdition.addEditionButton)
+    // Secondary variant with a ≥44px tap target.
+    expect(button.className).toContain('min-h-11')
+
+    fireEvent.click(button)
+    expect(router.navigate).toHaveBeenCalledWith(
+      '/create?flavourId=f1&brandName=Red+Bull&flavourName=Original&openNew=1&returnTo=%2Feditions%2Fe1',
+    )
+  })
+
+  it('shows the Add edition button offline for a local edition and navigates without API calls', async () => {
+    vi.mocked(useOnlineStatus).mockReturnValue(false)
+    const localEdition: LocalEditionDetail = { ...mockEdition }
+    vi.mocked(readLocalEdition).mockResolvedValue(localEdition)
+
+    render(<EditionPage editionId="e1" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '330ml' })).toBeInTheDocument()
+    })
+    // The button is outside the online-only actions block, so it stays visible.
+    const button = screen.getByRole('button', { name: 'Add edition to 330ml' })
+    fireEvent.click(button)
+    expect(router.navigate).toHaveBeenCalledWith(
+      '/create?flavourId=f1&brandName=Red+Bull&flavourName=Original&openNew=1&returnTo=%2Feditions%2Fe1',
+    )
+    // Adding must never require the network.
+    expect(catalogApi.getEdition).not.toHaveBeenCalled()
+  })
+
+  it('uses the flavour display name in the Add edition aria-label for a Standard edition', async () => {
+    const standardEdition: EditionDetail = {
+      ...mockEdition,
+      name: 'Standard Edition',
+      editionType: 'STANDARD',
+      flavourName: 'Original',
+    }
+    vi.mocked(catalogApi.getEdition).mockResolvedValue(standardEdition)
+    render(<EditionPage editionId="e1" />)
+
+    const button = await screen.findByRole('button', { name: 'Add edition to Original' })
+    fireEvent.click(button)
+    expect(router.navigate).toHaveBeenCalledWith(
+      '/create?flavourId=f1&brandName=Red+Bull&flavourName=Original&openNew=1&returnTo=%2Feditions%2Fe1',
+    )
   })
 })

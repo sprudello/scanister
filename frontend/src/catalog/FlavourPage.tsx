@@ -15,6 +15,7 @@ import { OUTBOX_CHANGED_EVENT } from '../offline/Outbox'
 import EditionList from './EditionList'
 import NameEditor from './NameEditor'
 import RevisionHistory from './RevisionHistory'
+import { buildCreateNewEditionUrl } from './createEditionLinks'
 
 /** Format "34 of 52" progress text (E1-S8). */
 function formatProgress(owned: number, total: number): string {
@@ -161,6 +162,19 @@ export default function FlavourPage({ flavourId }: Props) {
     navigate(`/editions/${encodeURIComponent(editionId)}?addFind=1`)
   }
 
+  /** Open the create flow prefilled for this flavour (E11-S5). Works offline. */
+  const handleAddEdition = () => {
+    if (!flavour) return
+    navigate(
+      buildCreateNewEditionUrl({
+        flavourId: flavour.id,
+        brandName: flavour.brandName ?? '',
+        flavourName: flavour.name,
+        returnTo: `/catalog/flavours/${encodeURIComponent(flavour.id)}`,
+      }),
+    )
+  }
+
   const retry = () => {
     setLoading(true)
     setError(null)
@@ -220,6 +234,14 @@ export default function FlavourPage({ flavourId }: Props) {
           </p>
         )}
       </header>
+
+      <Button
+        onClick={handleAddEdition}
+        aria-label={en.createEdition.addEditionAria.replace('{name}', flavour.name)}
+        className="w-full"
+      >
+        {en.createEdition.addEditionButton}
+      </Button>
 
       <EditionList
         editions={flavour.editions}

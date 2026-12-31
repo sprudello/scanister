@@ -131,13 +131,20 @@ describe('getUserCollection', () => {
     vi.unstubAllGlobals()
   })
 
-  it('GETs /api/collections/{userId} with URL-encoded id', async () => {
-    const mockFetch = vi.fn().mockResolvedValue(jsonResponse([collectionItem]))
+  it('GETs /api/collections/{userId} and returns the envelope', async () => {
+    const envelope = {
+      user: { id: 'u2', displayName: 'Bob', formerMember: false },
+      items: [collectionItem],
+    }
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(envelope))
     vi.stubGlobal('fetch', mockFetch)
 
     const result = await getUserCollection('u2')
 
-    expect(result).toHaveLength(1)
+    expect(result).toEqual(envelope)
+    expect(result.user).toEqual({ id: 'u2', displayName: 'Bob', formerMember: false })
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toEqual(collectionItem)
     expect(mockFetch).toHaveBeenCalledWith('/api/collections/u2', {
       body: undefined,
       headers: {},
@@ -145,12 +152,39 @@ describe('getUserCollection', () => {
     })
   })
 
-  it('URL-encodes special characters in the userId', async () => {
-    const mockFetch = vi.fn().mockResolvedValue(jsonResponse([]))
+  it('passes a former-member envelope through unchanged', async () => {
+    const envelope = {
+      user: { id: 'u3', displayName: 'Former member', formerMember: true },
+      items: [],
+    }
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse(envelope))
     vi.stubGlobal('fetch', mockFetch)
 
-    await getUserCollection('u/special')
+    const result = await getUserCollection('u3')
 
+    expect(result).toEqual(envelope)
+    expect(result.user.formerMember).toBe(true)
+    expect(result.user.displayName).toBe('Former member')
+    expect(result.items).toEqual([])
+    expect(mockFetch).toHaveBeenCalledWith('/api/collections/u3', {
+      body: undefined,
+      headers: {},
+      credentials: 'include',
+    })
+  })
+
+  it('URL-encodes special characters in the userId', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        user: { id: 'u/special', displayName: 'Bob', formerMember: false },
+        items: [],
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const result = await getUserCollection('u/special')
+
+    expect(result.items).toEqual([])
     expect(mockFetch).toHaveBeenCalledWith('/api/collections/u%2Fspecial', {
       body: undefined,
       headers: {},

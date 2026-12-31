@@ -34,23 +34,52 @@ vi.mock('../app/router', () => ({
 }))
 
 // Mock KnownBarcodeScreen to render a simple testid with the code.
-vi.mock('./KnownBarcodeScreen', () => ({
-  default: ({
-    code,
-    onScanAnother,
-  }: {
-    code: string
-    lookup: EanLookup
-    onScanAnother: () => void
-    onClose?: () => void
-    onReload?: () => void | Promise<void>
-  }) => (
-    <div data-testid="mock-known-barcode-screen">
-      <span data-testid="known-barcode-code">{code}</span>
-      <button onClick={onScanAnother}>{en.scanScreen.scanAnother}</button>
-    </div>
-  ),
-}))
+vi.mock('./KnownBarcodeScreen', () => {
+  const updatedLookup: EanLookup = {
+    code: '4006381333931',
+    targets: [],
+    flavourId: null,
+    editionId: 'edition-updated',
+    source: 'OURS',
+    createdBy: 'user-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    existing: false,
+    flavour: null,
+    edition: {
+      id: 'edition-updated',
+      flavourId: 'flavour-1',
+      brandId: 'brand-1',
+      brandName: 'Test Brand',
+      flavourName: 'Test Flavour',
+      name: 'Updated Edition',
+      normalizedName: 'updated edition',
+    },
+  }
+  return {
+    default: ({
+      code,
+      lookup,
+      onScanAnother,
+      onReload,
+    }: {
+      code: string
+      lookup: EanLookup
+      onScanAnother: () => void
+      onClose?: () => void
+      onReload?: (updated?: EanLookup) => void | Promise<void>
+    }) => (
+      <div data-testid="mock-known-barcode-screen">
+        <span data-testid="known-barcode-code">{code}</span>
+        <span data-testid="known-barcode-target">
+          {lookup.edition?.name ?? lookup.flavour?.name ?? ''}
+        </span>
+        <button onClick={onScanAnother}>{en.scanScreen.scanAnother}</button>
+        <button onClick={() => void onReload?.(updatedLookup)}>Reload updated</button>
+        <button onClick={() => void onReload?.()}>Reload plain</button>
+      </div>
+    ),
+  }
+})
 
 // Mock CatalogueStore with a lookupEan function that returns null by default.
 const mockLookupEan = vi.fn(async (): Promise<EanLookup | null> => null)
@@ -289,6 +318,61 @@ describe('ScanScreen', () => {
     await waitFor(() => {
       expect(screen.getByTestId('scanner-active')).toHaveTextContent('true')
     })
+  })
+
+  it('onReload with an updated lookup renders it directly without re-running the lookup', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    detectAndConfirm()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('known-barcode-target')).toHaveTextContent('Test Edition')
+    expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+
+    vi.mocked(pendingScansModule.deletePendingScan).mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Reload updated' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('known-barcode-target')).toHaveTextContent('Updated Edition')
+    })
+    // The returned lookup is applied directly: no fresh lookup or local-store
+    // read, and the stale pending scan for the code is cleared.
+    expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+    expect(mockLookupEan).toHaveBeenCalledTimes(1)
+    expect(pendingScansModule.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+  })
+
+  it('onReload without an updated lookup re-runs the lookup for the last code', async () => {
+    vi.mocked(eanLookupModule.resolveEan).mockResolvedValue({
+      status: 'local',
+      ean: localEditionResult,
+    })
+
+    render(<ScanScreen onClose={onClose} />)
+
+    detectAndConfirm()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-known-barcode-screen')).toBeInTheDocument()
+    })
+    expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload plain' }))
+
+    await waitFor(() => {
+      expect(eanLookupModule.resolveEan).toHaveBeenCalledTimes(2)
+    })
+    expect(eanLookupModule.resolveEan).toHaveBeenLastCalledWith(
+      '4006381333931',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
   })
 
   it('shows unknown EAN fallback on not-found', async () => {

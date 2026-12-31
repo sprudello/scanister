@@ -1381,6 +1381,8 @@ describe('CatalogueStore', () => {
     await memStore.applySyncResponse(
       baseResponse({
         cursor: 112,
+        brands: [brand('b1', 'Merge Brand')],
+        flavours: [flavour('f1', 'b1', 'Merge Flavour')],
         editions: [
           edition('e-alias', 'f1', 'Alias', {
             mergedIntoId: 'e-canonical',
@@ -2229,6 +2231,8 @@ describe('CatalogueStore', () => {
     await store.applySyncResponse(
       baseResponse({
         cursor: 301,
+        brands: [brand('b1', 'Delta Brand')],
+        flavours: [flavour('f1', 'b1', 'Delta Flavour')],
         editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
         eans: [
           {
@@ -2282,6 +2286,8 @@ describe('CatalogueStore', () => {
     const memStore = await openCatalogueStore({ indexedDBFactory: null })
     const response = baseResponse({
       cursor: 303,
+      brands: [brand('b1', 'Identical Brand')],
+      flavours: [flavour('f1', 'b1', 'Identical Flavour')],
       editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
       eans: [
         {
@@ -2356,7 +2362,8 @@ describe('CatalogueStore', () => {
     const lookup = await store.lookupEan('4444444444444')
     expect(lookup).not.toBeNull()
     expect(lookup?.targets).toHaveLength(3)
-    // Deterministic order: edition targets first, then flavour targets.
+    // Deterministic order (backend parity): created_at ASC first, so the earliest
+    // edition target wins even though a flavour target exists.
     expect(lookup?.targets[0].editionId).toBe('e1')
     expect(lookup?.targets[1].editionId).toBe('e2')
     expect(lookup?.targets[2].flavourId).toBe('f1')
@@ -2364,10 +2371,91 @@ describe('CatalogueStore', () => {
     expect(lookup?.editionId).toBe('e1')
   })
 
+  it('sorts targets by createdAt before target kind (backend parity)', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 313,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour')],
+        editions: [edition('e-late', 'f1', 'Edition Late')],
+        eans: [
+          // Flavour target created earlier than the edition target.
+          {
+            code: '9111111111111',
+            flavourId: 'f1',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '9111111111111',
+            flavourId: null,
+            editionId: 'e-late',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('9111111111111')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+    // createdAt ASC decides first: the flavour target is first despite being a flavour.
+    expect(lookup?.targets[0].flavourId).toBe('f1')
+    expect(lookup?.targets[1].editionId).toBe('e-late')
+    // Legacy fields mirror the first target (from targets[0]).
+    expect(lookup?.flavourId).toBe('f1')
+    expect(lookup?.editionId).toBeNull()
+  })
+
+  it('sorts same-createdAt flavour target before edition target', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 314,
+        brands: [brand('b1', 'Brand')],
+        flavours: [flavour('f1', 'b1', 'Flavour One'), flavour('f-z', 'b1', 'Flavour Z')],
+        editions: [edition('e-a', 'f1', 'Edition A')],
+        eans: [
+          // Same createdAt: flavour target before edition target regardless of ids.
+          {
+            code: '9222222222222',
+            flavourId: null,
+            editionId: 'e-a',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-05T00:00:00Z',
+          },
+          {
+            code: '9222222222222',
+            flavourId: 'f-z',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-05T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('9222222222222')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+    // Same createdAt: flavour target first even though 'f-z' > 'e-a'.
+    expect(lookup?.targets[0].flavourId).toBe('f-z')
+    expect(lookup?.targets[1].editionId).toBe('e-a')
+    // Legacy fields mirror the first target.
+    expect(lookup?.flavourId).toBe('f-z')
+  })
+
   it('pending ATTACH_EAN adds a target to lookupEan', async () => {
     await store.applySyncResponse(
       baseResponse({
         cursor: 305,
+        brands: [brand('b1', 'Attach Brand')],
+        flavours: [flavour('f1', 'b1', 'Attach Flavour')],
         editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
         eans: [
           {
@@ -2393,7 +2481,7 @@ describe('CatalogueStore', () => {
     const lookup = await store.lookupEan('5555555555555')
     expect(lookup).not.toBeNull()
     expect(lookup?.targets).toHaveLength(2)
-    // Edition targets sorted by editionId.
+    // createdAt ASC decides first: the stored target (01-01) precedes the pending one (01-04).
     expect(lookup?.targets[0].editionId).toBe('e1')
     expect(lookup?.targets[1].editionId).toBe('e2')
   })
@@ -2402,6 +2490,8 @@ describe('CatalogueStore', () => {
     await store.applySyncResponse(
       baseResponse({
         cursor: 306,
+        brands: [brand('b1', 'Reassign Brand')],
+        flavours: [flavour('f1', 'b1', 'Reassign Flavour')],
         editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
         eans: [
           {
@@ -2489,6 +2579,8 @@ describe('CatalogueStore', () => {
     await store.applySyncResponse(
       baseResponse({
         cursor: 309,
+        brands: [brand('b1', 'Dedupe Brand')],
+        flavours: [flavour('f1', 'b1', 'Dedupe Flavour')],
         editions: [
           edition('e-alias', 'f1', 'Alias', { mergedIntoId: 'e-canonical' }),
           edition('e-canonical', 'f1', 'Canonical'),
@@ -2525,6 +2617,8 @@ describe('CatalogueStore', () => {
     await store.applySyncResponse(
       baseResponse({
         cursor: 310,
+        brands: [brand('b1', 'Deleted Edition Brand')],
+        flavours: [flavour('f1', 'b1', 'Deleted Edition Flavour')],
         editions: [
           edition('e-active', 'f1', 'Active'),
           edition('e-deleted', 'f1', 'Deleted', { deleted: true }),
@@ -2556,6 +2650,325 @@ describe('CatalogueStore', () => {
     expect(lookup?.editionId).toBe('e-active')
   })
 
+  it('lookupEan filters targets with deleted brand/flavour ancestors (IDB)', async () => {
+    // Mirrors backend CatalogIntegrationTest.eanLookupFiltersTargetsWithDeletedAncestors:
+    // one valid flavour target plus a flavour target under a deleted brand, an
+    // edition target under a deleted flavour, and an edition target under a
+    // deleted brand. Only the valid target survives.
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 315,
+        brands: [
+          brand('b-valid', 'Valid Brand'),
+          {
+            ...brand('b-deleted-brand', 'Deleted Brand'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          brand('b-flavour', 'Flavour Brand'),
+          {
+            ...brand('b-edition', 'Edition Brand'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+        flavours: [
+          flavour('f-valid', 'b-valid', 'Original'),
+          flavour('f-deleted-brand', 'b-deleted-brand', 'Original'),
+          {
+            ...flavour('f-deleted', 'b-flavour', 'Original'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          flavour('f-edition', 'b-edition', 'Original'),
+        ],
+        editions: [
+          edition('e-deleted-flavour', 'f-deleted', '250ml'),
+          edition('e-deleted-brand', 'f-edition', '250ml'),
+        ],
+        eans: [
+          {
+            code: '4006381333931',
+            flavourId: 'f-valid',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '4006381333931',
+            flavourId: 'f-deleted-brand',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            code: '4006381333931',
+            flavourId: null,
+            editionId: 'e-deleted-flavour',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            code: '4006381333931',
+            flavourId: null,
+            editionId: 'e-deleted-brand',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-04T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await store.lookupEan('4006381333931')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.flavourId).toBe('f-valid')
+    expect(lookup?.targets[0].flavourId).toBe('f-valid')
+  })
+
+  it('lookupEan returns null when every target has a deleted ancestor (IDB)', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 316,
+        brands: [
+          {
+            ...brand('b-deleted', 'Deleted Brand'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          brand('b-active', 'Active Brand'),
+        ],
+        flavours: [
+          flavour('f-deleted-brand', 'b-deleted', 'Original'),
+          {
+            ...flavour('f-deleted', 'b-active', 'Original'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          flavour('f-edition', 'b-deleted', 'Original'),
+        ],
+        editions: [
+          edition('e-deleted-flavour', 'f-deleted', '250ml'),
+          edition('e-deleted-brand', 'f-edition', '250ml'),
+        ],
+        eans: [
+          {
+            code: '1000000000001',
+            flavourId: 'f-deleted-brand',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '1000000000002',
+            flavourId: null,
+            editionId: 'e-deleted-flavour',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '1000000000003',
+            flavourId: null,
+            editionId: 'e-deleted-brand',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    // Each code has exactly one target, and every target's ancestor is deleted.
+    expect(await store.lookupEan('1000000000001')).toBeNull()
+    expect(await store.lookupEan('1000000000002')).toBeNull()
+    expect(await store.lookupEan('1000000000003')).toBeNull()
+  })
+
+  it('lookupEan filters targets with deleted brand/flavour ancestors (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 317,
+        brands: [
+          brand('b-valid', 'Valid Brand'),
+          {
+            ...brand('b-deleted-brand', 'Deleted Brand'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          brand('b-flavour', 'Flavour Brand'),
+          {
+            ...brand('b-edition', 'Edition Brand'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+        flavours: [
+          flavour('f-valid', 'b-valid', 'Original'),
+          flavour('f-deleted-brand', 'b-deleted-brand', 'Original'),
+          {
+            ...flavour('f-deleted', 'b-flavour', 'Original'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          flavour('f-edition', 'b-edition', 'Original'),
+        ],
+        editions: [
+          edition('e-deleted-flavour', 'f-deleted', '250ml'),
+          edition('e-deleted-brand', 'f-edition', '250ml'),
+        ],
+        eans: [
+          {
+            code: '4006381333931',
+            flavourId: 'f-valid',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '4006381333931',
+            flavourId: 'f-deleted-brand',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            code: '4006381333931',
+            flavourId: null,
+            editionId: 'e-deleted-flavour',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            code: '4006381333931',
+            flavourId: null,
+            editionId: 'e-deleted-brand',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-04T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const lookup = await memStore.lookupEan('4006381333931')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.flavourId).toBe('f-valid')
+
+    memStore.close()
+  })
+
+  it('lookupEan returns null when every target has a deleted ancestor (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 318,
+        brands: [
+          {
+            ...brand('b-deleted', 'Deleted Brand'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          brand('b-active', 'Active Brand'),
+        ],
+        flavours: [
+          flavour('f-deleted-brand', 'b-deleted', 'Original'),
+          {
+            ...flavour('f-deleted', 'b-active', 'Original'),
+            deleted: true,
+            deletedAt: '2026-01-02T00:00:00Z',
+          },
+          flavour('f-edition', 'b-deleted', 'Original'),
+        ],
+        editions: [
+          edition('e-deleted-flavour', 'f-deleted', '250ml'),
+          edition('e-deleted-brand', 'f-edition', '250ml'),
+        ],
+        eans: [
+          {
+            code: '1000000000001',
+            flavourId: 'f-deleted-brand',
+            editionId: null,
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '1000000000002',
+            flavourId: null,
+            editionId: 'e-deleted-flavour',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            code: '1000000000003',
+            flavourId: null,
+            editionId: 'e-deleted-brand',
+            source: 'OURS',
+            createdBy: 'u1',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    expect(await memStore.lookupEan('1000000000001')).toBeNull()
+    expect(await memStore.lookupEan('1000000000002')).toBeNull()
+    expect(await memStore.lookupEan('1000000000003')).toBeNull()
+
+    memStore.close()
+  })
+
+  it('pending CREATE_BRAND + CREATE_FLAVOUR chain stays visible in memory lookupEan', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-brand',
+      type: 'CREATE_BRAND',
+      payload: { localId: 'local-b-mem', name: 'Pending Memory Brand' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-flavour-chain',
+      type: 'CREATE_FLAVOUR',
+      payload: {
+        localId: 'local-f-mem-chain',
+        name: 'Chained Memory Flavour',
+        brandId: 'local-b-mem',
+      },
+      status: 'pending',
+      createdAt: '2026-01-05T00:00:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-attach-chain',
+      type: 'ATTACH_EAN',
+      payload: { code: '5555555555557', flavourId: 'local-f-mem-chain' },
+      status: 'pending',
+      createdAt: '2026-01-06T00:00:00Z',
+    })
+
+    const lookup = await memStore.lookupEan('5555555555557')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.flavourId).toBe('local-f-mem-chain')
+    expect(lookup?.flavour?.name).toBe('Chained Memory Flavour')
+    expect(lookup?.flavour?.brandName).toBe('Pending Memory Brand')
+
+    memStore.close()
+  })
+
   it('pending ADD_EDITION_PHOTO does not affect eans overlay', async () => {
     await store.applySyncResponse(
       baseResponse({
@@ -2580,6 +2993,8 @@ describe('CatalogueStore', () => {
     await store.applySyncResponse(
       baseResponse({
         cursor: 312,
+        brands: [brand('b1', 'Synthetic Brand')],
+        flavours: [flavour('f1', 'b1', 'Synthetic Flavour')],
         editions: [edition('e1', 'f1', 'E1'), edition('e2', 'f1', 'E2')],
       }),
     )
@@ -2604,6 +3019,327 @@ describe('CatalogueStore', () => {
     expect(lookup).not.toBeNull()
     expect(lookup?.targets).toHaveLength(2)
     expect(lookup?.editionId).toBe('e1')
+  })
+
+  it('pending CREATE_FLAVOUR and CREATE_EDITION_FIND targets are kept in lookupEan', async () => {
+    // Seed a brand so the pending flavour can reference it.
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 320,
+        brands: [brand('b1', 'Brand One')],
+      }),
+    )
+
+    // Pending CREATE_FLAVOUR under existing brand b1.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-flavour',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f', name: 'Pending Flavour', brandId: 'b1' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+
+    // Pending CREATE_EDITION_FIND with STANDARD edition type.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-edition-find',
+      type: 'CREATE_EDITION_FIND',
+      payload: {
+        localId: 'local-e',
+        flavourId: 'local-f',
+        name: '',
+        editionType: 'STANDARD',
+      },
+      status: 'pending',
+      createdAt: '2026-01-05T00:00:00Z',
+    })
+
+    // Pending ATTACH_EAN for both the flavour and the edition.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-attach-flavour',
+      type: 'ATTACH_EAN',
+      payload: { code: '4444444444444', flavourId: 'local-f' },
+      status: 'pending',
+      createdAt: '2026-01-06T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'mut-attach-edition',
+      type: 'ATTACH_EAN',
+      payload: { code: '4444444444444', editionId: 'local-e' },
+      status: 'pending',
+      createdAt: '2026-01-07T00:00:00Z',
+    })
+
+    const lookup = await store.lookupEan('4444444444444')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+
+    // Flavour target (createdAt 01-06 comes before edition target 01-07).
+    const flavourTarget = lookup?.targets.find((t) => t.flavourId === 'local-f')
+    expect(flavourTarget).toBeDefined()
+    expect(flavourTarget?.flavour).not.toBeNull()
+    expect(flavourTarget?.flavour?.name).toBe('Pending Flavour')
+    expect(flavourTarget?.flavour?.brandName).toBe('Brand One')
+
+    // Edition target.
+    const editionTarget = lookup?.targets.find((t) => t.editionId === 'local-e')
+    expect(editionTarget).toBeDefined()
+    expect(editionTarget?.edition).not.toBeNull()
+    expect(editionTarget?.edition?.flavourId).toBe('local-f')
+    expect(editionTarget?.edition?.name).toBe('')
+    expect(editionTarget?.edition?.brandName).toBe('Brand One')
+    expect(editionTarget?.edition?.flavourName).toBe('Pending Flavour')
+  })
+
+  it('pending CREATE_BRAND + CREATE_FLAVOUR chain works in lookupEan', async () => {
+    // Pending CREATE_BRAND.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-brand',
+      type: 'CREATE_BRAND',
+      payload: { localId: 'local-b', name: 'Pending Brand' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+
+    // Pending CREATE_FLAVOUR under pending brand.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-flavour-chain',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f-chain', name: 'Chained Flavour', brandId: 'local-b' },
+      status: 'pending',
+      createdAt: '2026-01-05T00:00:00Z',
+    })
+
+    // Pending ATTACH_EAN for the flavour.
+    await store.putOutboxItem({
+      clientMutationId: 'mut-attach-chain',
+      type: 'ATTACH_EAN',
+      payload: { code: '5555555555556', flavourId: 'local-f-chain' },
+      status: 'pending',
+      createdAt: '2026-01-06T00:00:00Z',
+    })
+
+    const lookup = await store.lookupEan('5555555555556')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.flavourId).toBe('local-f-chain')
+    expect(lookup?.flavour).not.toBeNull()
+    expect(lookup?.flavour?.name).toBe('Chained Flavour')
+    expect(lookup?.flavour?.brandName).toBe('Pending Brand')
+  })
+
+  it('memory-only store keeps pending targets in lookupEan', async () => {
+    // Create a memory-only store (indexedDBFactory: null).
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+
+    // Seed a brand.
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 321,
+        brands: [brand('b1', 'Memory Brand')],
+      }),
+    )
+
+    // Pending CREATE_FLAVOUR.
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-flavour',
+      type: 'CREATE_FLAVOUR',
+      payload: { localId: 'local-f-mem', name: 'Memory Flavour', brandId: 'b1' },
+      status: 'pending',
+      createdAt: '2026-01-04T00:00:00Z',
+    })
+
+    // Pending ATTACH_EAN.
+    await memStore.putOutboxItem({
+      clientMutationId: 'mut-mem-attach',
+      type: 'ATTACH_EAN',
+      payload: { code: '6666666666667', flavourId: 'local-f-mem' },
+      status: 'pending',
+      createdAt: '2026-01-05T00:00:00Z',
+    })
+
+    const lookup = await memStore.lookupEan('6666666666667')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(1)
+    expect(lookup?.flavourId).toBe('local-f-mem')
+    expect(lookup?.flavour).not.toBeNull()
+    expect(lookup?.flavour?.name).toBe('Memory Flavour')
+
+    memStore.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // Pending EAN overlay order: sequence beats clientMutationId key order
+  // -------------------------------------------------------------------------
+
+  it('lookupEan applies pending EAN records in sequence order, not key order (IDB)', async () => {
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 400,
+        brands: [brand('b1', 'Order Brand')],
+        flavours: [flavour('f1', 'b1', 'Order Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    // Insert the lexicographically-first id first, so both IDB key order and
+    // insertion order put the attach before the reassign. Sequence order is
+    // the only correct order: reassign (seq 1) first, then attach (seq 2).
+    // createdAt is also reversed, so it cannot rescue a wrong comparator.
+    await store.putOutboxItem({
+      clientMutationId: 'aaa',
+      type: 'ATTACH_EAN',
+      payload: { code: '1234567890123', editionId: 'e2' },
+      status: 'pending',
+      sequence: 2,
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'zzz',
+      type: 'REASSIGN_EAN',
+      payload: { code: '1234567890123', editionId: 'e1' },
+      status: 'pending',
+      sequence: 1,
+      createdAt: '2026-01-02T00:00:00Z',
+    })
+
+    const lookup = await store.lookupEan('1234567890123')
+    expect(lookup).not.toBeNull()
+    // Key order would apply attach then reassign, dropping e2 and leaving
+    // only e1. Sequence order keeps both targets.
+    expect(lookup?.targets).toHaveLength(2)
+    expect(lookup?.targets.map((t) => t.editionId).sort()).toEqual(['e1', 'e2'])
+  })
+
+  it('lookupEan applies pending EAN records in sequence order, not insertion order (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 401,
+        brands: [brand('b1', 'Order Brand')],
+        flavours: [flavour('f1', 'b1', 'Order Flavour')],
+        editions: [edition('e1', 'f1', 'Edition One'), edition('e2', 'f1', 'Edition Two')],
+      }),
+    )
+
+    // Same trap as the IDB test: the seq-2 attach is inserted (and keyed)
+    // first, so insertion/key order would drop e2.
+    await memStore.putOutboxItem({
+      clientMutationId: 'aaa',
+      type: 'ATTACH_EAN',
+      payload: { code: '1234567890123', editionId: 'e2' },
+      status: 'pending',
+      sequence: 2,
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'zzz',
+      type: 'REASSIGN_EAN',
+      payload: { code: '1234567890123', editionId: 'e1' },
+      status: 'pending',
+      sequence: 1,
+      createdAt: '2026-01-02T00:00:00Z',
+    })
+
+    const lookup = await memStore.lookupEan('1234567890123')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.targets).toHaveLength(2)
+    expect(lookup?.targets.map((t) => t.editionId).sort()).toEqual(['e1', 'e2'])
+
+    memStore.close()
+  })
+
+  it('edition eans overlay applies pending records in sequence order, not key order (IDB)', async () => {
+    // e1 already carries stored code B; code A is only pending. The seq-1
+    // reassign moves A to e2, then the seq-2 attach adds A to e1, so in
+    // sequence order e1 ends with both A and B and e2 with A. In key order
+    // the attach would run first and the reassign would then remove A from
+    // e1 (its target is e2), dropping A.
+    await store.applySyncResponse(
+      baseResponse({
+        cursor: 402,
+        brands: [brand('b1', 'Overlay Brand')],
+        flavours: [flavour('f1', 'b1', 'Overlay Flavour')],
+        editions: [
+          edition('e1', 'f1', 'Edition One', { eans: ['4000000000002'] }),
+          edition('e2', 'f1', 'Edition Two', { eans: [] }),
+        ],
+      }),
+    )
+
+    await store.putOutboxItem({
+      clientMutationId: 'aaa',
+      type: 'ATTACH_EAN',
+      payload: { code: '4000000000001', editionId: 'e1' },
+      status: 'pending',
+      sequence: 2,
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    await store.putOutboxItem({
+      clientMutationId: 'zzz',
+      type: 'REASSIGN_EAN',
+      payload: { code: '4000000000001', editionId: 'e2' },
+      status: 'pending',
+      sequence: 1,
+      createdAt: '2026-01-02T00:00:00Z',
+    })
+
+    const e1 = await store.getEdition('e1')
+    expect(e1?.eans).toContain('4000000000001')
+    expect(e1?.eans).toContain('4000000000002')
+
+    const e2 = await store.getEdition('e2')
+    expect(e2?.eans).toContain('4000000000001')
+
+    const listed = await store.listEditions()
+    expect(listed.find((e) => e.id === 'e1')?.eans).toContain('4000000000001')
+    expect(listed.find((e) => e.id === 'e1')?.eans).toContain('4000000000002')
+    expect(listed.find((e) => e.id === 'e2')?.eans).toContain('4000000000001')
+  })
+
+  it('edition eans overlay applies pending records in sequence order, not insertion order (memory)', async () => {
+    const memStore = await openCatalogueStore({ indexedDBFactory: null })
+    await memStore.applySyncResponse(
+      baseResponse({
+        cursor: 403,
+        brands: [brand('b1', 'Overlay Brand')],
+        flavours: [flavour('f1', 'b1', 'Overlay Flavour')],
+        editions: [
+          edition('e1', 'f1', 'Edition One', { eans: ['4000000000002'] }),
+          edition('e2', 'f1', 'Edition Two', { eans: [] }),
+        ],
+      }),
+    )
+
+    await memStore.putOutboxItem({
+      clientMutationId: 'aaa',
+      type: 'ATTACH_EAN',
+      payload: { code: '4000000000001', editionId: 'e1' },
+      status: 'pending',
+      sequence: 2,
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    await memStore.putOutboxItem({
+      clientMutationId: 'zzz',
+      type: 'REASSIGN_EAN',
+      payload: { code: '4000000000001', editionId: 'e2' },
+      status: 'pending',
+      sequence: 1,
+      createdAt: '2026-01-02T00:00:00Z',
+    })
+
+    const e1 = await memStore.getEdition('e1')
+    expect(e1?.eans).toContain('4000000000001')
+    expect(e1?.eans).toContain('4000000000002')
+
+    const e2 = await memStore.getEdition('e2')
+    expect(e2?.eans).toContain('4000000000001')
+
+    const listed = await memStore.listEditions()
+    expect(listed.find((e) => e.id === 'e1')?.eans).toContain('4000000000001')
+    expect(listed.find((e) => e.id === 'e1')?.eans).toContain('4000000000002')
+    expect(listed.find((e) => e.id === 'e2')?.eans).toContain('4000000000001')
+
+    memStore.close()
   })
 
   // -------------------------------------------------------------------------
@@ -2806,6 +3542,190 @@ describe('CatalogueStore', () => {
         },
       ],
     })
+
+    migrated.close()
+    await deleteDatabase(dbName)
+  })
+
+  it('retries the v1 -> v2 eans migration after the first migration transaction aborts', async () => {
+    const dbName = uniqueDbName('migration-retry')
+
+    // Build a v1 database with a flat eans record and a non-null cursor.
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(dbName, 1)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        db.createObjectStore('brands', { keyPath: 'id' })
+        db.createObjectStore('flavours', { keyPath: 'id' })
+        db.createObjectStore('editions', { keyPath: 'id' })
+        db.createObjectStore('eans', { keyPath: 'code' })
+        db.createObjectStore('users', { keyPath: 'id' })
+        db.createObjectStore('collection', { keyPath: 'editionId' })
+        db.createObjectStore('wishlist', { keyPath: 'editionId' })
+        db.createObjectStore('meta', { keyPath: 'key' })
+        db.createObjectStore('outbox', { keyPath: 'clientMutationId' })
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        const tx = db.transaction(['brands', 'flavours', 'editions', 'eans', 'meta'], 'readwrite')
+        tx.objectStore('brands').put(brand('b1', 'Retry Brand'))
+        tx.objectStore('flavours').put(flavour('f1', 'b1', 'Retry Flavour'))
+        tx.objectStore('editions').put({
+          ...edition('e1', 'f1', 'Retry Edition'),
+          brandName: 'Retry Brand',
+          flavourName: 'Retry Flavour',
+          searchText: 'retry brand retry flavour retry edition',
+        })
+        tx.objectStore('eans').put({
+          code: '1234567890123',
+          flavourId: null,
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00Z',
+        })
+        tx.objectStore('meta').put({
+          key: 'sync',
+          cursor: 77,
+          serverTime: '2026-01-03T00:00:00Z',
+          lastSyncedAt: '2026-01-03T00:00:00Z',
+          userId: 'u1',
+          schemaVersion: 1,
+        })
+        tx.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('v1 retry setup failed'))
+      }
+      request.onerror = () => reject(request.error ?? new Error('open v1 retry failed'))
+    })
+
+    // Force the first post-open migration transaction (readwrite on
+    // ['eans', 'meta']) to abort, simulating a failed migration after the
+    // database version has already committed to 2. The open must fall back
+    // to a memory-only store and leave the flat records and cursor untouched.
+    const proto = IDBDatabase.prototype as unknown as {
+      transaction: (...args: never[]) => IDBTransaction
+    }
+    const originalTransaction = proto.transaction
+    let abortArmed = true
+    proto.transaction = function (this: IDBDatabase, ...args: never[]): IDBTransaction {
+      const tx = originalTransaction.apply(this, args)
+      const storeNames: unknown = args[0]
+      if (
+        abortArmed &&
+        args[1] === 'readwrite' &&
+        Array.isArray(storeNames) &&
+        storeNames.includes('eans') &&
+        storeNames.includes('meta')
+      ) {
+        abortArmed = false
+        queueMicrotask(() => {
+          try {
+            tx.abort()
+          } catch {
+            // Transaction may already be done.
+          }
+        })
+      }
+      return tx
+    }
+    let first: CatalogueStore
+    try {
+      first = await openCatalogueStore({ name: dbName })
+    } finally {
+      proto.transaction = originalTransaction
+    }
+    expect(first.memoryOnly).toBe(true)
+    first.close()
+
+    // The aborted migration left the flat record and the cursor in place.
+    const before = await new Promise<{ eans: unknown[]; meta: unknown[] }>((resolve, reject) => {
+      const openReq = indexedDB.open(dbName)
+      openReq.onerror = () => reject(openReq.error ?? new Error('open for retry verify failed'))
+      openReq.onsuccess = () => {
+        const db = openReq.result
+        const tx = db.transaction(['eans', 'meta'], 'readonly')
+        const eansReq = tx.objectStore('eans').getAll()
+        const metaReq = tx.objectStore('meta').getAll()
+        let eansResult: unknown[] = []
+        let metaResult: unknown[] = []
+        eansReq.onsuccess = () => {
+          eansResult = eansReq.result as unknown[]
+        }
+        metaReq.onsuccess = () => {
+          metaResult = metaReq.result as unknown[]
+        }
+        tx.oncomplete = () => {
+          db.close()
+          resolve({ eans: eansResult, meta: metaResult })
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('retry verify transaction failed'))
+      }
+    })
+    expect(before.eans).toHaveLength(1)
+    expect((before.eans[0] as { targets?: unknown }).targets).toBeUndefined()
+    expect(
+      (before.meta.find((m) => (m as { key?: string }).key === 'sync') as { cursor?: unknown })
+        ?.cursor,
+    ).toBe(77)
+    expect(before.meta.some((m) => (m as { key?: string }).key === 'eansMigrated')).toBe(false)
+
+    // Reopen: the database is already version 2, but the legacy flat record
+    // (and missing marker) must trigger the migration again.
+    const migrated = await openCatalogueStore({ name: dbName })
+    expect(migrated.memoryOnly).toBe(false)
+
+    const meta = await migrated.getMeta()
+    expect(meta.cursor).toBeNull()
+    expect(meta.userId).toBe('u1')
+
+    // The migrated group is usable through lookupEan.
+    const lookup = await migrated.lookupEan('1234567890123')
+    expect(lookup).not.toBeNull()
+    expect(lookup?.editionId).toBe('e1')
+    expect(lookup?.edition?.name).toBe('Retry Edition')
+
+    // The marker was written by the successful retry.
+    const after = await new Promise<{ eans: unknown[]; meta: unknown[] }>((resolve, reject) => {
+      const openReq = indexedDB.open(dbName)
+      openReq.onerror = () => reject(openReq.error ?? new Error('open for retry verify failed'))
+      openReq.onsuccess = () => {
+        const db = openReq.result
+        const tx = db.transaction(['eans', 'meta'], 'readonly')
+        const eansReq = tx.objectStore('eans').getAll()
+        const metaReq = tx.objectStore('meta').getAll()
+        let eansResult: unknown[] = []
+        let metaResult: unknown[] = []
+        eansReq.onsuccess = () => {
+          eansResult = eansReq.result as unknown[]
+        }
+        metaReq.onsuccess = () => {
+          metaResult = metaReq.result as unknown[]
+        }
+        tx.oncomplete = () => {
+          db.close()
+          resolve({ eans: eansResult, meta: metaResult })
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('retry verify transaction failed'))
+      }
+    })
+    expect(after.eans).toHaveLength(1)
+    expect(after.eans[0]).toEqual({
+      code: '1234567890123',
+      targets: [
+        {
+          code: '1234567890123',
+          flavourId: null,
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: 'u1',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    })
+    expect(after.meta.some((m) => (m as { key?: string }).key === 'eansMigrated')).toBe(true)
 
     migrated.close()
     await deleteDatabase(dbName)

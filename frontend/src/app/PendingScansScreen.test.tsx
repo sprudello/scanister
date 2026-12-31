@@ -150,6 +150,190 @@ function localFlavourResolution(): PendingResolution {
   }
 }
 
+function localMultipleTargetsResolution(): PendingResolution {
+  return {
+    status: 'local',
+    ean: {
+      code: '4006381333931',
+      targets: [
+        {
+          flavourId: 'f1',
+          editionId: null,
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: {
+            id: 'f1',
+            brandId: 'b1',
+            brandName: 'Red Bull',
+            name: 'Original',
+            normalizedName: 'original',
+          },
+          edition: null,
+        },
+        {
+          flavourId: 'f1',
+          editionId: 'e1',
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: null,
+          edition: {
+            id: 'e1',
+            flavourId: 'f1',
+            brandId: 'b1',
+            brandName: 'Red Bull',
+            flavourName: 'Original',
+            name: 'Summer Edition 330ml',
+            normalizedName: 'summer edition 330ml',
+          },
+        },
+      ],
+      flavourId: 'f1',
+      editionId: null,
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '2026-12-30T12:00:00Z',
+      existing: true,
+      flavour: {
+        id: 'f1',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+        name: 'Original',
+        normalizedName: 'original',
+      },
+      edition: null,
+    },
+  }
+}
+
+function localTargetsOnlyResolution(): PendingResolution {
+  return {
+    status: 'local',
+    ean: {
+      code: '4006381333931',
+      targets: [
+        {
+          flavourId: 'f2',
+          editionId: null,
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: {
+            id: 'f2',
+            brandId: 'b2',
+            brandName: 'Fanta',
+            name: 'Tropical',
+            normalizedName: 'tropical',
+          },
+          edition: null,
+        },
+        {
+          flavourId: 'f2',
+          editionId: 'e2',
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: null,
+          edition: {
+            id: 'e2',
+            flavourId: 'f2',
+            brandId: 'b2',
+            brandName: 'Fanta',
+            flavourName: 'Tropical',
+            name: 'Limited Tropical 330ml',
+            normalizedName: 'limited tropical 330ml',
+          },
+        },
+      ],
+      flavourId: null,
+      editionId: null,
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '2026-12-30T12:00:00Z',
+      existing: true,
+      flavour: null,
+      edition: null,
+    },
+  }
+}
+
+function localDirectEditionTargetResolution(): PendingResolution {
+  return {
+    status: 'local',
+    ean: {
+      code: '4006381333931',
+      targets: [
+        {
+          flavourId: null,
+          editionId: 'e-direct',
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: null,
+          edition: {
+            id: 'e-direct',
+            flavourId: 'f-direct',
+            brandId: 'b-direct',
+            brandName: 'Pepsi',
+            flavourName: 'Cola',
+            name: 'Direct Edition 330ml',
+            normalizedName: 'direct edition 330ml',
+          },
+        },
+      ],
+      flavourId: null,
+      editionId: null,
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '2026-12-30T12:00:00Z',
+      existing: true,
+      flavour: null,
+      edition: null,
+    },
+  }
+}
+
+function localEditionIdOnlyTargetResolution(): PendingResolution {
+  return {
+    status: 'local',
+    ean: {
+      code: '4006381333931',
+      targets: [
+        {
+          flavourId: null,
+          editionId: 'e-id-only',
+          source: 'OURS',
+          createdBy: '',
+          createdAt: '2026-12-30T12:00:00Z',
+          flavour: null,
+          edition: null,
+        },
+      ],
+      flavourId: null,
+      editionId: null,
+      source: 'OURS',
+      createdBy: '',
+      createdAt: '2026-12-30T12:00:00Z',
+      existing: true,
+      flavour: null,
+      edition: null,
+    },
+  }
+}
+
+function localLegacyEditionResolution(): PendingResolution {
+  const resolution = localEditionResolution()
+  if (resolution.status !== 'local') throw new Error('expected local resolution')
+  return { ...resolution, ean: { ...resolution.ean, targets: [] } }
+}
+
+function localLegacyFlavourResolution(): PendingResolution {
+  const resolution = localFlavourResolution()
+  if (resolution.status !== 'local') throw new Error('expected local resolution')
+  return { ...resolution, ean: { ...resolution.ean, targets: [] } }
+}
+
 function offResolution(cached = false): PendingResolution {
   return {
     status: 'off',
@@ -788,6 +972,190 @@ describe('PendingScansScreen', () => {
       // Create edition should NOT delete the pending scan before navigation
       expect(PendingScans.deletePendingScan).not.toHaveBeenCalled()
       expect(navigate).toHaveBeenCalledWith('/create?ean=4006381333931')
+    })
+  })
+
+  it('renders all local targets and opens each one on tap', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(localMultipleTargetsResolution())
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    // Both targets are shown, in array order, without auto-navigating.
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+      expect(screen.getByText('Summer Edition 330ml')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Open flavour' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open edition' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create edition' })).toBeInTheDocument()
+    expect(navigate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open edition' }))
+
+    await waitFor(() => {
+      expect(PendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      expect(navigate).toHaveBeenCalledWith('/editions/e1?addFind=1')
+    })
+
+    // Re-resolve to exercise the flavour target of the same lookup.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Open flavour' }))
+
+    await waitFor(() => {
+      expect(PendingScans.deletePendingScan).toHaveBeenCalledTimes(2)
+      expect(navigate).toHaveBeenLastCalledWith('/catalog/flavours/f1')
+    })
+  })
+
+  it('renders local targets when only targets is populated and legacy fields are null', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(localTargetsOnlyResolution())
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Tropical')).toBeInTheDocument()
+      expect(screen.getByText('Limited Tropical 330ml')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Fanta · Tropical')).toBeInTheDocument()
+    expect(navigate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open edition' }))
+
+    await waitFor(() => {
+      expect(PendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      expect(navigate).toHaveBeenCalledWith('/editions/e2?addFind=1')
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Tropical')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Open flavour' }))
+
+    await waitFor(() => {
+      expect(navigate).toHaveBeenLastCalledWith('/catalog/flavours/f2')
+    })
+  })
+
+  it('renders a direct edition target with no legacy top-level fields', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(
+      localDirectEditionTargetResolution(),
+    )
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Direct Edition 330ml')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Pepsi · Cola')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open flavour' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open edition' }))
+
+    await waitFor(() => {
+      expect(PendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      expect(navigate).toHaveBeenCalledWith('/editions/e-direct?addFind=1')
+    })
+  })
+
+  it('falls back to the edition id when an edition target has no summary', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(
+      localEditionIdOnlyTargetResolution(),
+    )
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('e-id-only')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open edition' }))
+
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith('/editions/e-id-only?addFind=1')
+    })
+  })
+
+  it('renders a legacy edition from top-level fields when targets is empty', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(localLegacyEditionResolution())
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Summer Edition 330ml')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Red Bull · Original')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open edition' }))
+
+    await waitFor(() => {
+      expect(PendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      expect(navigate).toHaveBeenCalledWith('/editions/e1?addFind=1')
+    })
+  })
+
+  it('renders a legacy flavour from top-level fields when targets is empty', async () => {
+    vi.mocked(PendingScans.listPendingScans).mockResolvedValue([makeScan()])
+    vi.mocked(PendingScans.resolvePendingScan).mockResolvedValue(localLegacyFlavourResolution())
+
+    render(<PendingScansScreen />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Resolve' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Original')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Red Bull')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open flavour' }))
+
+    await waitFor(() => {
+      expect(PendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      expect(navigate).toHaveBeenCalledWith('/catalog/flavours/f1')
     })
   })
 

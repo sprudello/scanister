@@ -30,6 +30,7 @@ import ScanScreen from './scanner/ScanScreen'
 import SearchScreen from './search/SearchScreen'
 import EditionPage from './collection/EditionPage'
 import MyCollection from './collection/MyCollection'
+import MemberCollection from './collection/MemberCollection'
 import WishList from './collection/WishList'
 import PointsBreakdown from './points/PointsBreakdown'
 import Leaderboard from './points/Leaderboard'
@@ -37,6 +38,7 @@ import BrandList from './catalog/BrandList'
 import FlavourList from './catalog/FlavourList'
 import FlavourPage from './catalog/FlavourPage'
 import CreateEditionFlow from './catalog/CreateEditionFlow'
+import { parseCreateNewEditionParams } from './catalog/createEditionLinks'
 import PasskeyList from './components/settings/PasskeyList'
 import Button from './components/ui/Button'
 import Card from './components/ui/Card'
@@ -560,7 +562,8 @@ export default function App() {
     )
   }
 
-  // Create-edition route: /create with optional scan context query params (E1-S6).
+  // Create-edition route: /create with optional scan context query params (E1-S6)
+  // and direct targeted new-edition params (E11-S5).
   if (path === '/create') {
     const params = new URLSearchParams(window.location.search)
     const ean = params.get('ean') ?? undefined
@@ -570,6 +573,9 @@ export default function App() {
     const sourceParam = params.get('source')
     const source =
       sourceParam === 'OPEN_FOOD_FACTS' || sourceParam === 'OURS' ? sourceParam : undefined
+    // Direct targeted mode (E11-S5): flavourId/brandName/flavourName/openNew/
+    // returnTo. Unsafe returnTo values are dropped by the parser.
+    const createParams = parseCreateNewEditionParams(window.location.search)
     return (
       <div className="min-h-dvh bg-canvas text-text">
         {updateAvailable && <UpdateBanner />}
@@ -581,6 +587,11 @@ export default function App() {
             prefilledName={name}
             prefilledBrand={prefilledBrand}
             source={source}
+            prefilledFlavourId={createParams.prefilledFlavourId}
+            prefilledBrandName={createParams.prefilledBrandName}
+            prefilledFlavourName={createParams.prefilledFlavourName}
+            openNewEdition={createParams.openNew}
+            returnTo={createParams.returnTo}
           />
         </main>
       </div>
@@ -714,6 +725,35 @@ export default function App() {
         </main>
       </div>
     )
+  }
+
+  // Member collection route: /members/{userId} (E5-S4), reachable from the
+  // leaderboard. Authenticated member route like /leaderboard.
+  if (path.startsWith('/members/')) {
+    const raw = path.slice('/members/'.length).split('/')[0]
+    const memberId = safeDecode(raw)
+    if (memberId) {
+      return (
+        <div className="min-h-dvh bg-canvas text-text">
+          {updateAvailable && <UpdateBanner />}
+          <OfflineBanner forcedOffline={offline} />
+          <PendingBanner active={Boolean(user)} />
+          <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+            <header>
+              <Button
+                variant="ghost"
+                onClick={() => navigate('/leaderboard')}
+                aria-label={en.memberCollection.back}
+              >
+                ← {en.memberCollection.back}
+              </Button>
+            </header>
+            <MemberCollection key={memberId} userId={memberId} currentUserId={user.id} />
+          </main>
+        </div>
+      )
+    }
+    // Blank segment: fall through to the home shell below.
   }
 
   // Search route: /search (E5-S2), reachable from the catalogue tab and scan fallback.

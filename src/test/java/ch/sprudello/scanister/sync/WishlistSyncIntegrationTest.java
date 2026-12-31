@@ -164,12 +164,16 @@ class WishlistSyncIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
+        mutationBody(
+            UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
         "applied");
 
     // Remove the wish.
     String removeBody =
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}");
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_REMOVE",
+            "{\"editionId\":\"" + editionId + "\"}");
     String removeResult = postMutation(aliceCookie, removeBody, "applied");
     assertThat((Boolean) JsonPath.read(removeResult, "$.result.removed")).isEqualTo(true);
 
@@ -179,7 +183,10 @@ class WishlistSyncIntegrationTest {
 
     // Remove again: 200 with removed false, no error.
     String removeAgainBody =
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_REMOVE", "{\"editionId\":\"" + editionId + "\"}");
+        mutationBody(
+            UUID.randomUUID().toString(),
+            "WISHLIST_REMOVE",
+            "{\"editionId\":\"" + editionId + "\"}");
     String removeAgainResult = postMutation(aliceCookie, removeAgainBody, "applied");
     assertThat((Boolean) JsonPath.read(removeAgainResult, "$.result.removed")).isEqualTo(false);
 
@@ -194,11 +201,13 @@ class WishlistSyncIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
+        mutationBody(
+            UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
         "applied");
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
+        mutationBody(
+            UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
         "applied");
 
     // Still exactly one row.
@@ -213,7 +222,8 @@ class WishlistSyncIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
+        mutationBody(
+            UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
         "applied");
 
     // Bob's sync: empty wishlist.
@@ -239,7 +249,8 @@ class WishlistSyncIntegrationTest {
     // Alice wishes the source edition.
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + sourceId + "\"}"),
+        mutationBody(
+            UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + sourceId + "\"}"),
         "applied");
 
     // Merge source -> target.
@@ -266,7 +277,8 @@ class WishlistSyncIntegrationTest {
 
     postMutation(
         aliceCookie,
-        mutationBody(UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
+        mutationBody(
+            UUID.randomUUID().toString(), "WISHLIST_ADD", "{\"editionId\":\"" + editionId + "\"}"),
         "applied");
 
     // Catch-up cursor: no changes, but the wishlist is still present.
@@ -359,7 +371,8 @@ class WishlistSyncIntegrationTest {
   }
 
   private int countWishRows() {
-    Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wishlist_items", Integer.class);
+    Integer count =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wishlist_items", Integer.class);
     return count != null ? count : 0;
   }
 
@@ -403,7 +416,8 @@ class WishlistSyncIntegrationTest {
     return createEditionViaHttp(cookie, flavourId, "WL Edition" + suffix);
   }
 
-  private String createEditionViaHttp(Cookie cookie, String flavourId, String name) throws Exception {
+  private String createEditionViaHttp(Cookie cookie, String flavourId, String name)
+      throws Exception {
     String body =
         mockMvc
             .perform(

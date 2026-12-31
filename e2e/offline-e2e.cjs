@@ -2,7 +2,7 @@
 'use strict'
 
 /**
- * Offline E2E test for stories E2-S7, E11-S2 and E11-S3.
+ * Offline E2E test for stories E2-S7, E11-S2, E11-S3 and E11-S5.
  * Tests the full offline flow: sign in, create edition/find, go offline, close/reopen app,
  * catalogue/collection visible, scan known/unknown cans with photos, back online,
  * items on server exactly once. Also covers creating an edition with a photo while
@@ -12,6 +12,10 @@
  * Also covers E11-S3: Standard editions created via the real UI with their discreet
  * display, the barcode question card (link online/offline, create special edition
  * offline with photo), and ATTACH_EAN outbox reconciliation of local edition IDs.
+ * Also covers E11-S5: multi-edition known-barcode flow where scanning a known barcode
+ * shows a choice screen ("Which one do you have?"), users can add different editions
+ * to the same barcode, and both online and offline scenarios verify that all editions
+ * are shown with correct ownership/pending badges and sync exactly once.
  *
  * Requires a fresh runtime-build server with an empty data dir on port 24752.
  */
@@ -255,7 +259,8 @@ async function runTests() {
     await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
     await page.getByRole('button', { name: 'Confirm', exact: true }).click()
     await page.getByLabel('Place (optional)').fill('Basel')
-    await page.getByLabel('Country (optional)').selectOption('CH')
+    await page.getByLabel('Country (optional)').fill('Switzerland')
+    await page.getByRole('button', { name: 'Switzerland (CH)' }).click()
 
     await context.setOffline(true)
     await page.getByRole('button', { name: 'Create and add to my collection' }).click()
@@ -361,7 +366,8 @@ async function runTests() {
     await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
     await page.getByRole('button', { name: 'Confirm', exact: true }).click()
     await page.getByLabel('Place (optional)').fill('Lugano')
-    await page.getByLabel('Country (optional)').selectOption('CH')
+    await page.getByLabel('Country (optional)').fill('Switzerland')
+    await page.getByRole('button', { name: 'Switzerland (CH)' }).click()
 
     await page.getByRole('button', { name: 'Create and add to my collection' }).click()
     await page.getByText('Saved offline').waitFor({ timeout: 10000 })
@@ -524,15 +530,17 @@ async function runTests() {
     console.log('OK offline edition page visible with network-only edit notice')
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'offline-edition.png') })
 
-    // Scan known can offline: manual entry -> local lookup -> open edition -> add find with photo offline.
+    // Scan known can offline (E11-S5): manual entry -> local lookup -> choice screen -> inline FindForm.
     await page.goto(BASE_URL + '/scan', { waitUntil: 'domcontentloaded' })
     await page.getByRole('tab', { name: 'Manual entry' }).click()
     await page.getByLabel('EAN code').fill('5449000000996')
     await page.getByRole('button', { name: 'Look up' }).click()
-    await page.getByRole('button', { name: 'Open edition' }).waitFor({ timeout: 10000 })
-    await page.getByRole('button', { name: 'Open edition' }).click()
-    await page.getByRole('button', { name: 'Add to my collection' }).waitFor({ timeout: 15000 })
-    await page.getByRole('button', { name: 'Add to my collection' }).click()
+    
+    // E11-S5: known barcode shows choice screen, not direct navigation.
+    await page.getByText('Which one do you have?').waitFor({ timeout: 10000 })
+    await page.getByRole('button', { name: /Classic 330ml/ }).first().click()
+    
+    // Inline FindForm opens; add photo and save offline.
     await page.locator('input[type="file"]').waitFor()
     await page.locator('input[type="file"]').setInputFiles({
       name: 'can2.jpg',
@@ -551,10 +559,11 @@ async function runTests() {
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'offline-find-fail.png') })
       throw e
     }
-    console.log('OK offline known can find queued with photo')
+    console.log('OK offline known can find queued with photo via choice screen')
 
-    await page.getByText('waiting for network').first().waitFor({ timeout: 10000 })
-    console.log('OK pending count visible')
+    // KnownBarcodeScreen refreshes after queueing: the tile is now marked owned from the pending find overlay.
+    await page.getByRole('button', { name: /Classic 330ml.*in my collection/ }).waitFor({ timeout: 10000 })
+    console.log('OK queued find marked owned via choice screen')
 
     // Scan unknown can offline: saved as pending scan.
     await page.goto(BASE_URL + '/scan', { waitUntil: 'domcontentloaded' })
@@ -739,9 +748,11 @@ async function runTests() {
       if (!r.ok) throw new Error('GET /api/eans/4006381333932 ' + r.status)
       return r.json()
     })
-    if (linkCheck.editionId !== standardId) {
+    // E11-S5: a barcode can have multiple targets; assert the Standard edition is among them.
+    const linkTargetIds = (linkCheck.targets || []).map((t) => t.editionId).filter(Boolean)
+    if (!linkTargetIds.includes(standardId)) {
       throw new Error(
-        'linked EAN does not map to the Standard edition: ' + JSON.stringify(linkCheck.editionId)
+        'linked EAN does not include the Standard edition in its targets: ' + JSON.stringify(linkCheck.targets)
       )
     }
     console.log('OK online barcode linked to Standard edition')
@@ -750,6 +761,7 @@ async function runTests() {
     // to /create?ean=... so the shell is served by the service worker and the catalogue
     // comes from local IndexedDB. The barcode question still appears (local fallback),
     // linking queues ATTACH_EAN, and it syncs and maps on return.
+    // E11-S5: barcodes can have multiple targets; this adds another target to the code.
     await context.setOffline(true)
     await page.goto(BASE_URL + '/create?ean=4006381333933', { waitUntil: 'domcontentloaded' })
     const e11BrandButton3 = page.getByRole('button', { name: /Red Bull/ }).first()
@@ -815,16 +827,16 @@ async function runTests() {
       const r = await fetch('/api/eans/4006381333933', { credentials: 'include' })
       if (!r.ok) throw new Error('GET /api/eans/4006381333933 ' + r.status)
       const ean = await r.json()
-      // Uniqueness: the EAN code is a single server-side mapping (unique per code),
-      // so a correct resolution to exactly this edition proves there is no duplicate.
-      return { editionId: ean.editionId, matchesStandard: ean.editionId === id }
+      // E11-S5: a barcode can have multiple targets. Check that the Standard edition is among them.
+      const targetIds = (ean.targets || []).map((t) => t.editionId).filter(Boolean)
+      return { editionId: ean.editionId, matchesStandard: targetIds.includes(id) }
     }, standardId)
     if (!offlineLinkCheck.matchesStandard) {
       throw new Error(
-        'offline-linked EAN does not map to the Standard edition: ' + JSON.stringify(offlineLinkCheck)
+        'offline-linked EAN does not include the Standard edition in its targets: ' + JSON.stringify(offlineLinkCheck)
       )
     }
-    console.log('OK offline barcode link synced and mapped to Standard edition')
+    console.log('OK offline barcode link synced and includes Standard edition')
 
     // (d) Offline Special edition with photo created from the barcode question.
     await page.goto(BASE_URL + '/create?ean=4006381333934', { waitUntil: 'networkidle' })
@@ -955,6 +967,364 @@ async function runTests() {
       throw new Error('offline barcode special edition not synced/reconciled correctly: ' + JSON.stringify(specialCheck))
     }
     console.log('OK offline barcode special edition synced; EAN reconciled to server id', JSON.stringify(specialCheck))
+
+    // -------------------------------------------------------------------------
+    // E11-S5: Multi-edition known-barcode flow (online and offline).
+    // -------------------------------------------------------------------------
+
+    // (e) ONLINE: new can barcode -> create NEW flavour -> Standard with photo -> scan again -> choice screen.
+    await page.goto(BASE_URL + '/create?ean=4006381333935', { waitUntil: 'networkidle' })
+    const e11s5BrandButton = page.getByRole('button', { name: /Red Bull/ }).first()
+    await e11s5BrandButton.waitFor({ timeout: 20000 })
+    await e11s5BrandButton.click()
+    
+    // Create a new flavour (Original already has Standard from E11-S3).
+    await page.getByLabel('Flavour name').fill('E11-S5 Online Flavour')
+    await page.getByRole('button', { name: 'Create flavour' }).click()
+    
+    // First edition of this new flavour is Standard (preselected). Add photo and create.
+    const standardRadioE11S5 = page.getByRole('radio', { name: 'Standard' })
+    await standardRadioE11S5.waitFor({ timeout: 20000 })
+    if (!(await standardRadioE11S5.isChecked())) {
+      throw new Error('Standard edition type is not preselected for E11-S5')
+    }
+    await page.locator('input[type="file"]').waitFor()
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'e11s5-standard.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByLabel('Place (optional)').fill('Geneva')
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.waitForFunction(() => window.location.pathname.startsWith('/editions/'), undefined, { timeout: 20000 })
+    const e11s5StandardId = decodeURIComponent(page.url().split('/editions/')[1].split('?')[0])
+    console.log('OK E11-S5 online created Standard edition with photo', e11s5StandardId)
+
+    // Wait for the fire-and-forget attachEan(flavour) from the create-flavour step to land.
+    await page.waitForFunction(
+      async () => {
+        const r = await fetch('/api/eans/4006381333935', { credentials: 'include' })
+        return r.ok
+      },
+      undefined,
+      { timeout: 10000 }
+    )
+
+    // Scan the same barcode again -> choice screen shows Standard marked "In my collection".
+    await page.goto(BASE_URL + '/scan', { waitUntil: 'networkidle' })
+    await page.getByRole('tab', { name: 'Manual entry' }).click()
+    await page.getByLabel('EAN code').fill('4006381333935')
+    await page.getByRole('button', { name: 'Look up' }).click()
+    await page.getByText('Which one do you have?').waitFor({ timeout: 15000 })
+    await page.getByText('In my collection').first().waitFor({ timeout: 10000 })
+    console.log('OK E11-S5 online choice screen shows Standard owned')
+
+    // Tap "It's a different edition" -> prefilled special edition form.
+    await page.getByRole('button', { name: 'It\'s a different edition' }).click()
+    await page.waitForFunction(
+      () => window.location.pathname === '/create' && new URLSearchParams(window.location.search).has('flavourId'),
+      undefined,
+      { timeout: 15000 }
+    )
+    // Direct mode: brand/flavour prefilled, auto-open new edition form.
+    // Standard already exists: the type selector is hidden and the Special name form opens directly.
+    await page.getByText('This flavour already has a Standard edition. Create a special edition with its own name.').waitFor({ timeout: 20000 })
+    await page.getByLabel('Edition name').waitFor({ timeout: 20000 })
+    await page.getByLabel('Edition name').fill('E11-S5 Special Online')
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'e11s5-special.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByLabel('Place (optional)').fill('Lausanne')
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.waitForFunction(() => window.location.pathname.startsWith('/editions/'), undefined, { timeout: 20000 })
+    const e11s5SpecialId = decodeURIComponent(page.url().split('/editions/')[1].split('?')[0])
+    console.log('OK E11-S5 online created Special edition with photo', e11s5SpecialId)
+
+    // Scan the same barcode third time -> choice screen shows BOTH editions, both owned.
+    await page.goto(BASE_URL + '/scan', { waitUntil: 'networkidle' })
+    await page.getByRole('tab', { name: 'Manual entry' }).click()
+    await page.getByLabel('EAN code').fill('4006381333935')
+    await page.getByRole('button', { name: 'Look up' }).click()
+    await page.getByText('Which one do you have?').waitFor({ timeout: 15000 })
+    
+    // Both editions should be shown, both marked owned. Order: unowned first, then owned (both are owned here).
+    await page.getByText('In my collection').nth(1).waitFor({ timeout: 15000 })
+    const ownedBadges = await page.getByText('In my collection').all()
+    if (ownedBadges.length < 2) {
+      throw new Error('Expected at least 2 editions marked "In my collection", found ' + ownedBadges.length)
+    }
+    console.log('OK E11-S5 online choice screen shows both editions owned')
+
+    // Verify server: /api/eans/{code} has 2 targets, collection has both finds, points count both.
+    const e11s5ServerCheck = await page.evaluate(async (stdId) => {
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: 'include' })
+        if (!r.ok) throw new Error(url + ' ' + r.status)
+        return r.json()
+      }
+      const ean = await get('/api/eans/4006381333935')
+      const coll = await get('/api/collections/me')
+      const points = await get('/api/points/me')
+      
+      // Find the flavour and its editions.
+      const brands = await get('/api/catalog/brands')
+      const brandMatches = brands.filter((b) => b.name === 'Red Bull')
+      let standardEdition = null
+      let specialEdition = null
+      let flavourId = null
+      for (const b of brandMatches) {
+        const bd = await get('/api/catalog/brands/' + b.id)
+        for (const f of bd.flavours.filter((x) => x.name === 'E11-S5 Online Flavour')) {
+          flavourId = f.id
+          const fd = await get('/api/catalog/flavours/' + f.id)
+          standardEdition = fd.editions.find((e) => e.editionType === 'STANDARD')
+          specialEdition = fd.editions.find((e) => e.name === 'E11-S5 Special Online')
+        }
+      }
+      
+      // EAN check: 2 targets, one flavour target and one edition target (Special).
+      const targets = ean.targets || []
+      const flavourTarget = targets.find((t) => t.flavourId === flavourId && !t.editionId)
+      const specialEditionTarget = targets.find((t) => t.editionId === (specialEdition ? specialEdition.id : null) && !t.flavourId)
+      
+      // Count finds for both editions.
+      const standardFinds = coll.filter((c) => c.editionId === stdId)
+      const specialFinds = coll.filter((c) => c.editionId === (specialEdition ? specialEdition.id : null))
+      
+      // Points breakdown should include both editions.
+      const standardPoints = points.breakdown.find((b) => b.editionId === stdId)
+      const specialPoints = points.breakdown.find((b) => b.editionId === (specialEdition ? specialEdition.id : null))
+      
+      return {
+        targetCount: targets.length,
+        hasFlavourTarget: Boolean(flavourTarget),
+        hasSpecialEditionTarget: Boolean(specialEditionTarget),
+        standardExists: Boolean(standardEdition),
+        specialExists: Boolean(specialEdition),
+        standardFindCount: standardFinds.length,
+        specialFindCount: specialFinds.length,
+        hasStandardPoints: Boolean(standardPoints),
+        hasSpecialPoints: Boolean(specialPoints)
+      }
+    }, e11s5StandardId)
+
+    if (
+      e11s5ServerCheck.targetCount !== 2 ||
+      !e11s5ServerCheck.hasFlavourTarget ||
+      !e11s5ServerCheck.hasSpecialEditionTarget ||
+      !e11s5ServerCheck.standardExists ||
+      !e11s5ServerCheck.specialExists ||
+      e11s5ServerCheck.standardFindCount !== 1 ||
+      e11s5ServerCheck.specialFindCount !== 1 ||
+      !e11s5ServerCheck.hasStandardPoints ||
+      !e11s5ServerCheck.hasSpecialPoints
+    ) {
+      throw new Error('E11-S5 online server check failed: ' + JSON.stringify(e11s5ServerCheck))
+    }
+    console.log('OK E11-S5 online server verified', JSON.stringify(e11s5ServerCheck))
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'e11s5-online-choice-both-owned.png') })
+
+    // (f) OFFLINE: new can barcode -> create NEW flavour offline -> Standard with photo -> scan again -> choice screen.
+    await context.setOffline(true)
+    await page.goto(BASE_URL + '/create?ean=4006381333936', { waitUntil: 'domcontentloaded' })
+    const e11s5OfflineBrandButton = page.getByRole('button', { name: /Red Bull/ }).first()
+    await e11s5OfflineBrandButton.waitFor({ timeout: 20000 })
+    await e11s5OfflineBrandButton.click()
+    
+    // Create a new flavour offline (Original already has Standard from E11-S3).
+    await page.getByLabel('Flavour name').fill('E11-S5 Offline Flavour')
+    await page.getByRole('button', { name: 'Create flavour' }).click()
+    
+    // First edition of this new flavour is Standard (preselected). Add photo and create offline.
+    const standardRadioE11S5Offline = page.getByRole('radio', { name: 'Standard' })
+    await standardRadioE11S5Offline.waitFor({ timeout: 20000 })
+    if (!(await standardRadioE11S5Offline.isChecked())) {
+      throw new Error('Standard edition type is not preselected for E11-S5 offline')
+    }
+    await page.locator('input[type="file"]').waitFor()
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'e11s5-offline-standard.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByLabel('Place (optional)').fill('Zurich')
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.getByText('Saved offline').waitFor({ timeout: 10000 })
+    console.log('OK E11-S5 offline created Standard edition with photo (queued)')
+
+    // Wait for the outbox to have the CREATE_EDITION_FIND mutation.
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.some(
+          (item) => item.type === 'CREATE_EDITION_FIND' && item.payload && item.payload.editionType === 'STANDARD'
+        )
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+
+    // Scan the same barcode offline -> choice screen shows pending Standard edition.
+    await page.goto(BASE_URL + '/scan', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('tab', { name: 'Manual entry' }).click()
+    await page.getByLabel('EAN code').fill('4006381333936')
+    await page.getByRole('button', { name: 'Look up' }).click()
+    await page.getByText('Which one do you have?').waitFor({ timeout: 15000 })
+    await page.getByText('Waiting to sync').first().waitFor({ timeout: 10000 })
+    console.log('OK E11-S5 offline choice screen shows pending Standard edition')
+
+    // Tap "It's a different edition" -> prefilled special edition form (offline, local flavour).
+    await page.getByRole('button', { name: 'It\'s a different edition' }).click()
+    await page.waitForFunction(
+      () => window.location.pathname === '/create' && new URLSearchParams(window.location.search).has('flavourId'),
+      undefined,
+      { timeout: 15000 }
+    )
+    // Direct mode with local flavour id.
+    // Standard already exists: the type selector is hidden and the Special name form opens directly.
+    await page.getByText('This flavour already has a Standard edition. Create a special edition with its own name.').waitFor({ timeout: 20000 })
+    await page.getByLabel('Edition name').waitFor({ timeout: 20000 })
+    await page.getByLabel('Edition name').fill('E11-S5 Special Offline')
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'e11s5-offline-special.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(await jpeg(page), 'base64')
+    })
+    await page.getByAltText('Photo preview').waitFor({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByLabel('Place (optional)').fill('Bern')
+    await page.getByRole('button', { name: 'Create and add to my collection' }).click()
+    await page.getByText('Saved offline').waitFor({ timeout: 10000 })
+    console.log('OK E11-S5 offline created Special edition with photo (queued)')
+
+    // Scan the same barcode third time offline -> choice screen shows both editions, both pending.
+    await page.goto(BASE_URL + '/scan', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('tab', { name: 'Manual entry' }).click()
+    await page.getByLabel('EAN code').fill('4006381333936')
+    await page.getByRole('button', { name: 'Look up' }).click()
+    await page.getByText('Which one do you have?').waitFor({ timeout: 15000 })
+    
+    // Both editions should be shown, both marked pending (waiting to sync).
+    await page.getByText('Waiting to sync').nth(1).waitFor({ timeout: 15000 })
+    const pendingBadges = await page.getByText('Waiting to sync').all()
+    if (pendingBadges.length < 2) {
+      throw new Error('Expected at least 2 editions marked "Waiting to sync", found ' + pendingBadges.length)
+    }
+    console.log('OK E11-S5 offline choice screen shows both editions pending')
+
+    // Back online: outbox flushes; verify server has items exactly once.
+    await context.setOffline(false)
+    await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
+    await page.getByText('Catalogue up to date').waitFor({ timeout: 20000 })
+
+    // Wait until outbox store is empty (bounded condition, no fixed sleep).
+    await page.waitForFunction(
+      async () => {
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('scanister-catalogue')
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        const tx = db.transaction('outbox', 'readonly')
+        const all = await new Promise((res, rej) => {
+          const r = tx.objectStore('outbox').getAll()
+          r.onsuccess = () => res(r.result)
+          r.onerror = () => rej(r.error)
+        })
+        db.close()
+        return all.length === 0
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+
+    // Verify server: /api/eans/{code} has 2 targets, collection has both finds, points count both.
+    const e11s5OfflineServerCheck = await page.evaluate(async () => {
+      const get = async (url) => {
+        const r = await fetch(url, { credentials: 'include' })
+        if (!r.ok) throw new Error(url + ' ' + r.status)
+        return r.json()
+      }
+      const ean = await get('/api/eans/4006381333936')
+      const coll = await get('/api/collections/me')
+      const points = await get('/api/points/me')
+      
+      // Find the flavour and its editions.
+      const brands = await get('/api/catalog/brands')
+      const brandMatches = brands.filter((b) => b.name === 'Red Bull')
+      let standardEdition = null
+      let specialEdition = null
+      let flavourId = null
+      for (const b of brandMatches) {
+        const bd = await get('/api/catalog/brands/' + b.id)
+        for (const f of bd.flavours.filter((x) => x.name === 'E11-S5 Offline Flavour')) {
+          flavourId = f.id
+          const fd = await get('/api/catalog/flavours/' + f.id)
+          standardEdition = fd.editions.find((e) => e.editionType === 'STANDARD')
+          specialEdition = fd.editions.find((e) => e.name === 'E11-S5 Special Offline')
+        }
+      }
+      
+      // EAN check: 2 targets, one flavour target and one edition target (Special).
+      const targets = ean.targets || []
+      const flavourTarget = targets.find((t) => t.flavourId === flavourId && !t.editionId)
+      const specialEditionTarget = targets.find((t) => t.editionId === (specialEdition ? specialEdition.id : null) && !t.flavourId)
+      
+      // Count finds for both editions.
+      const standardFinds = coll.filter((c) => c.editionId === (standardEdition ? standardEdition.id : null))
+      const specialFinds = coll.filter((c) => c.editionId === (specialEdition ? specialEdition.id : null))
+      
+      // Points breakdown should include both editions.
+      const standardPoints = points.breakdown.find((b) => b.editionId === (standardEdition ? standardEdition.id : null))
+      const specialPoints = points.breakdown.find((b) => b.editionId === (specialEdition ? specialEdition.id : null))
+      
+      return {
+        targetCount: targets.length,
+        hasFlavourTarget: Boolean(flavourTarget),
+        hasSpecialEditionTarget: Boolean(specialEditionTarget),
+        standardExists: Boolean(standardEdition),
+        specialExists: Boolean(specialEdition),
+        standardFindCount: standardFinds.length,
+        specialFindCount: specialFinds.length,
+        hasStandardPoints: Boolean(standardPoints),
+        hasSpecialPoints: Boolean(specialPoints)
+      }
+    })
+
+    if (
+      e11s5OfflineServerCheck.targetCount !== 2 ||
+      !e11s5OfflineServerCheck.hasFlavourTarget ||
+      !e11s5OfflineServerCheck.hasSpecialEditionTarget ||
+      !e11s5OfflineServerCheck.standardExists ||
+      !e11s5OfflineServerCheck.specialExists ||
+      e11s5OfflineServerCheck.standardFindCount !== 1 ||
+      e11s5OfflineServerCheck.specialFindCount !== 1 ||
+      !e11s5OfflineServerCheck.hasStandardPoints ||
+      !e11s5OfflineServerCheck.hasSpecialPoints
+    ) {
+      throw new Error('E11-S5 offline server check failed: ' + JSON.stringify(e11s5OfflineServerCheck))
+    }
+    console.log('OK E11-S5 offline server verified', JSON.stringify(e11s5OfflineServerCheck))
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'e11s5-offline-choice-both-synced.png') })
 
     console.log('\n✓ All offline E2E tests passed!')
   } finally {

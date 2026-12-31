@@ -6,7 +6,12 @@ import Card from '../components/ui/Card'
 import ErrorState from '../components/ui/ErrorState'
 import LoadingState from '../components/ui/LoadingState'
 import { submitSyncMutation } from '../api/sync'
-import { blobToBase64, enqueueOutboxMutation, createClientMutationId } from '../offline/Outbox'
+import {
+  blobToBase64,
+  enqueueOutboxMutation,
+  createClientMutationId,
+  resolveLocalId,
+} from '../offline/Outbox'
 import { notifyCatalogueMutation } from '../offline/SyncManager'
 import useOnlineStatus from '../lib/useOnlineStatus'
 import { isNetworkError } from '../lib/errors'
@@ -60,16 +65,25 @@ export default function ExtraPhotoForm({ editionId, editionName, onAdded, onCanc
       setClientMutationId(mutationId)
     }
 
+    // Resolve a pending `local-…` edition id to its server id when the outbox
+    // has already reconciled it. An id that is still `local-…` has no server
+    // record yet, so submitting it online would 404 (EDITION_NOT_FOUND) and
+    // retry forever; queue it instead so the flush reconciles it first.
+    let targetEditionId = editionId
     try {
-      if (online) {
-        // Online: convert blobs to base64 and submit directly.
+      targetEditionId = await resolveLocalId(editionId)
+
+      if (!lifetime.active) return
+
+      if (online && !targetEditionId.startsWith('local-')) {
+        // Online with a server id: convert blobs to base64 and submit directly.
         const fullBase64 = await blobToBase64(compressedPhoto.full)
         const previewBase64 = await blobToBase64(compressedPhoto.preview)
 
         await submitSyncMutation({
           clientMutationId: mutationId,
           type: 'ADD_EDITION_PHOTO',
-          payload: { editionId },
+          payload: { editionId: targetEditionId },
           photo: { fullBase64, previewBase64 },
         })
 
@@ -78,11 +92,12 @@ export default function ExtraPhotoForm({ editionId, editionName, onAdded, onCanc
         notifyCatalogueMutation()
         setStatus('success')
       } else {
-        // Offline: queue in outbox.
+        // Offline, or the edition is still pending as a `local-…` id: queue
+        // in outbox so it syncs once the edition itself is reconciled.
         await enqueueOutboxMutation({
           clientMutationId: mutationId,
           type: 'ADD_EDITION_PHOTO',
-          payload: { editionId },
+          payload: { editionId: targetEditionId },
           name: editionName,
           fullBlob: compressedPhoto.full,
           previewBlob: compressedPhoto.preview,
@@ -102,7 +117,7 @@ export default function ExtraPhotoForm({ editionId, editionName, onAdded, onCanc
           await enqueueOutboxMutation({
             clientMutationId: mutationId,
             type: 'ADD_EDITION_PHOTO',
-            payload: { editionId },
+            payload: { editionId: targetEditionId },
             name: editionName,
             fullBlob: compressedPhoto.full,
             previewBlob: compressedPhoto.preview,

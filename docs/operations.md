@@ -15,6 +15,7 @@ This runbook covers deploying Scanister on a clean host, backing up and restorin
 - [Restore](#restore)
 - [Upgrade](#upgrade)
   - [Standard edition migration (V13)](#standard-edition-migration-v13)
+  - [Multiple EAN targets migration (V15)](#multiple-ean-targets-migration-v15)
 
 ## Storage and volumes
 
@@ -419,3 +420,7 @@ GROUP BY flavour_id HAVING COUNT(*)>1;
 ```
 
 After the upgrade, `SELECT * FROM edition_standard_migration_report;` lists every flavour with more than one matching edition. The report's `edition_ids` and `edition_names` are comma-separated lists with unspecified order; `active_count` counts non-deleted matching rows including merged aliases (`merged_into_id` not excluded). Nothing is auto-merged — all rows are kept (original names preserved) — and the report rows are preserved for manual follow-up.
+
+### Multiple EAN targets migration (V15)
+
+Upgrades that include E11-S5 apply migration V15 automatically: the `eans` table is rebuilt with an internal surrogate primary key so one EAN code can have several targets (for example a flavour target plus an edition-specific target for a special edition sharing the code). Every existing row is copied losslessly, no data is dropped or merged, and no other table references `eans`, so backups taken before the upgrade restore fine and Flyway applies V15 on next start. After upgrading, a code with more than one row appears in `GET /api/eans/{code}` as multiple entries in `targets`; phones re-sync automatically (the local catalogue store migrates to version 2 and forces a full snapshot).

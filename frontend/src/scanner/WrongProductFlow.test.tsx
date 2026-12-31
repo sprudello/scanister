@@ -4,6 +4,7 @@ import * as catalogApi from '../api/catalog'
 import type {
   BrandDetail,
   BrandWithCounts,
+  EanLookup,
   EanTarget,
   FlavourDetail,
   FlavourWithCounts,
@@ -340,6 +341,27 @@ describe('WrongProductFlow', () => {
       await screen.findByRole('heading', { name: en.wrongProduct.chooseFlavourTitle }),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Original/ })).toBeInTheDocument()
+  })
+
+  it('online: selecting a pending local brand loads its flavours locally without calling getBrand', async () => {
+    vi.mocked(localCatalog.readLocalBrands).mockResolvedValue([
+      makePendingLocalBrand('local-brand-1', 'Pending Brand'),
+    ])
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue({
+      ...makeBrand({ id: 'local-brand-1', name: 'Pending Brand' }),
+      flavours: [makePendingLocalFlavour('local-f1', 'Pending Flavour')],
+    } satisfies LocalBrandDetail)
+
+    await openBrandStep()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Pending Brand/ }))
+
+    expect(
+      await screen.findByRole('heading', { name: en.wrongProduct.chooseFlavourTitle }),
+    ).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /Pending Flavour/ })).toBeInTheDocument()
+    expect(localCatalog.readLocalBrand).toHaveBeenCalledWith('local-brand-1')
+    expect(catalogApi.getBrand).not.toHaveBeenCalled()
   })
 
   it('shows a loading state while brands load', async () => {
@@ -811,6 +833,47 @@ describe('WrongProductFlow', () => {
     expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
   })
 
+  it('online success passes the EanLookup resolved by reassignEan to onDone', async () => {
+    const updated: EanLookup = {
+      code: CODE,
+      targets: [],
+      flavourId: 'f1',
+      editionId: null,
+      source: 'OURS',
+      createdBy: 'u1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      existing: true,
+      flavour: {
+        id: 'f1',
+        brandId: 'b1',
+        brandName: 'Red Bull',
+        name: 'Original',
+        normalizedName: 'original',
+      },
+      edition: null,
+    }
+    vi.mocked(catalogApi.reassignEan).mockResolvedValue(updated)
+
+    await openTargetStep()
+
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: en.wrongProduct.linkToFlavour.replace('{name}', 'Red Bull · Original'),
+      }),
+    )
+
+    await waitFor(() => {
+      expect(catalogApi.reassignEan).toHaveBeenCalledWith(CODE, { flavourId: 'f1' })
+    })
+    await waitFor(() => {
+      expect(onDone).toHaveBeenCalledTimes(1)
+    })
+    expect(onDone).toHaveBeenCalledWith(updated)
+    expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
+    expect(pendingScans.deletePendingScan).toHaveBeenCalledWith(CODE)
+    expect(outbox.enqueueOutboxMutation).not.toHaveBeenCalled()
+  })
+
   it('online edition target selection calls reassignEan with only the editionId', async () => {
     vi.mocked(catalogApi.getFlavour).mockResolvedValue({
       ...makeFlavour({ id: 'f1', name: 'Original' }),
@@ -995,6 +1058,84 @@ describe('WrongProductFlow', () => {
     expect(onDone).not.toHaveBeenCalled()
     expect(syncManager.notifyCatalogueMutation).not.toHaveBeenCalled()
     expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+  })
+
+  // -------------------------------------------------------------------------
+  // Submit (online, pending local target -> outbox queue)
+  // -------------------------------------------------------------------------
+
+  it('online: selecting a pending local flavour loads editions locally and queues REASSIGN_EAN without calling reassignEan', async () => {
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue({
+      ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+      flavours: [makePendingLocalFlavour('local-f9', 'Pending Flavour')],
+    } satisfies LocalBrandDetail)
+    vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue({
+      ...makeFlavour({ id: 'local-f9', name: 'Pending Flavour' }),
+      brandName: 'Red Bull',
+      editions: [makePendingLocalEdition('local-e1', 'local-f9', 'Pending Edition')],
+    } satisfies LocalFlavourDetail)
+
+    await openFlavourStep()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Pending Flavour/ }))
+
+    expect(
+      await screen.findByRole('heading', { name: en.wrongProduct.chooseTargetTitle }),
+    ).toBeInTheDocument()
+    expect(localCatalog.readLocalFlavour).toHaveBeenCalledWith('local-f9')
+    expect(catalogApi.getFlavour).not.toHaveBeenCalled()
+
+    const label = en.wrongProduct.linkToFlavour.replace('{name}', 'Red Bull · Pending Flavour')
+    fireEvent.click(await screen.findByRole('button', { name: label }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+        type: 'REASSIGN_EAN',
+        payload: { code: CODE, flavourId: 'local-f9' },
+        name: label,
+      })
+    })
+    expect(catalogApi.reassignEan).not.toHaveBeenCalled()
+    await waitFor(() => {
+      expect(syncManager.notifyCatalogueMutation).toHaveBeenCalledTimes(1)
+      expect(pendingScans.deletePendingScan).toHaveBeenCalledWith(CODE)
+      expect(onDone).toHaveBeenCalledTimes(1)
+    })
+    // Queued completions call onDone with no argument.
+    expect(onDone).toHaveBeenCalledWith()
+  })
+
+  it('online: selecting a pending local edition queues REASSIGN_EAN without calling reassignEan', async () => {
+    vi.mocked(localCatalog.readLocalBrand).mockResolvedValue({
+      ...makeBrand({ id: 'b1', name: 'Red Bull' }),
+      flavours: [makePendingLocalFlavour('local-f9', 'Pending Flavour')],
+    } satisfies LocalBrandDetail)
+    vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue({
+      ...makeFlavour({ id: 'local-f9', name: 'Pending Flavour' }),
+      brandName: 'Red Bull',
+      editions: [makePendingLocalEdition('local-e1', 'local-f9', 'Pending Edition')],
+    } satisfies LocalFlavourDetail)
+
+    await openFlavourStep()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Pending Flavour/ }))
+
+    const label = en.wrongProduct.linkToEdition.replace('{name}', 'Pending Edition')
+    fireEvent.click(await screen.findByRole('button', { name: label }))
+
+    await waitFor(() => {
+      expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith({
+        type: 'REASSIGN_EAN',
+        payload: { code: CODE, editionId: 'local-e1' },
+        name: label,
+      })
+    })
+    expect(catalogApi.reassignEan).not.toHaveBeenCalled()
+    expect(catalogApi.getFlavour).not.toHaveBeenCalled()
+    await waitFor(() => {
+      expect(onDone).toHaveBeenCalledTimes(1)
+    })
+    expect(onDone).toHaveBeenCalledWith()
   })
 
   // -------------------------------------------------------------------------

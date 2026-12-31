@@ -24,6 +24,7 @@ import { editionDisplayName } from '../catalog/editionDisplay'
 import CountryPicker from '../components/CountryPicker'
 import { getLastUsedCountry } from '../lib/countries'
 import { en } from '../i18n/en'
+import type { EanLookup, EanTarget } from '../api/catalog'
 
 type Props = {
   onBack?: () => void
@@ -182,6 +183,79 @@ function DraftForm({
   )
 }
 
+/**
+ * Synthesize candidate targets from the legacy single-target fields of an
+ * {@link EanLookup} (used only when `targets` is missing or empty, e.g. old
+ * fixtures / legacy responses). A present edition summary and a present
+ * flavour summary each become a target; an id-only legacy field becomes a
+ * target only when no summary of that kind is present, preserving the old
+ * edition-over-flavour precedence for id-only responses.
+ */
+function legacyTargets(ean: EanLookup): EanTarget[] {
+  const targets: EanTarget[] = []
+  if (ean.edition) {
+    targets.push({
+      flavourId: ean.edition.flavourId ?? ean.flavourId ?? null,
+      editionId: ean.edition.id ?? ean.editionId ?? null,
+      source: ean.source,
+      createdBy: ean.createdBy,
+      createdAt: ean.createdAt,
+      flavour: null,
+      edition: ean.edition,
+    })
+  } else if (ean.editionId) {
+    targets.push({
+      flavourId: ean.flavourId ?? null,
+      editionId: ean.editionId,
+      source: ean.source,
+      createdBy: ean.createdBy,
+      createdAt: ean.createdAt,
+      flavour: null,
+      edition: null,
+    })
+  }
+  if (ean.flavour) {
+    targets.push({
+      flavourId: ean.flavour.id ?? ean.flavourId ?? null,
+      editionId: null,
+      source: ean.source,
+      createdBy: ean.createdBy,
+      createdAt: ean.createdAt,
+      flavour: ean.flavour,
+      edition: null,
+    })
+  } else if (ean.flavourId && !ean.edition && !ean.editionId) {
+    targets.push({
+      flavourId: ean.flavourId,
+      editionId: null,
+      source: ean.source,
+      createdBy: ean.createdBy,
+      createdAt: ean.createdAt,
+      flavour: null,
+      edition: null,
+    })
+  }
+  return targets
+}
+
+/** Drop only exact duplicate targets, keeping the first occurrence and order. */
+function dedupeTargets(targets: EanTarget[]): EanTarget[] {
+  const seen = new Set<string>()
+  return targets.filter((target) => {
+    const key = JSON.stringify([
+      target.editionId,
+      target.flavourId,
+      target.edition?.id ?? null,
+      target.edition?.name ?? null,
+      target.flavour?.id ?? null,
+      target.flavour?.name ?? null,
+    ])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** Candidate panel for one resolved scan (shown below the list, one at a time). */
 function ResolvedPanel({
   resolved,
@@ -205,44 +279,76 @@ function ResolvedPanel({
 }) {
   const { scan, resolution } = resolved
 
+  const localTargets =
+    resolution.status === 'local'
+      ? dedupeTargets(
+          Array.isArray(resolution.ean.targets) && resolution.ean.targets.length > 0
+            ? resolution.ean.targets
+            : legacyTargets(resolution.ean),
+        )
+      : []
+
   return (
     <Card className="flex flex-col gap-2" aria-label={en.pendingScans.candidateHeading}>
       <p className="font-bold">{en.pendingScans.candidateHeading}</p>
 
-      {resolution.status === 'local' && resolution.ean.edition && (
-        <>
-          <p>{editionDisplayName(resolution.ean.edition, resolution.ean.edition.flavourName)}</p>
-          <p className="text-sm text-text-muted">
-            {resolution.ean.edition.brandName} · {resolution.ean.edition.flavourName}
-          </p>
-          <Button
-            variant="primary"
-            onClick={() => onOpenEdition(scan, resolution.ean.edition!.id)}
-            disabled={busy}
-          >
-            {en.pendingScans.openEdition}
-          </Button>
-        </>
-      )}
+      {resolution.status === 'local' &&
+        localTargets.map((target, index) => {
+          const editionId = target.editionId ?? target.edition?.id ?? null
+          const flavourId = target.flavourId ?? target.flavour?.id ?? null
+          // An edition target wins over a flavour target when both are set
+          // (an edition target also carries its parent flavourId).
+          const isEdition = Boolean(editionId || target.edition)
 
-      {resolution.status === 'local' && !resolution.ean.edition && resolution.ean.flavour && (
-        <>
-          <p>{resolution.ean.flavour.name}</p>
-          <p className="text-sm text-text-muted">{resolution.ean.flavour.brandName}</p>
-          <div className="flex flex-col gap-2">
-            <Button
-              variant="primary"
-              onClick={() => onOpenFlavour(scan, resolution.ean.flavour!.id)}
-              disabled={busy}
-            >
-              {en.pendingScans.openFlavour}
-            </Button>
-            <Button variant="secondary" onClick={() => onCreateEdition(scan)} disabled={busy}>
-              {en.pendingScans.createEdition}
-            </Button>
-          </div>
-        </>
-      )}
+          if (isEdition) {
+            if (!editionId) return null
+            return (
+              <div key={`edition-${editionId}-${index}`} className="flex flex-col gap-2">
+                <p>
+                  {target.edition
+                    ? editionDisplayName(target.edition, target.edition.flavourName)
+                    : editionId}
+                </p>
+                {target.edition && (target.edition.brandName || target.edition.flavourName) && (
+                  <p className="text-sm text-text-muted">
+                    {[target.edition.brandName, target.edition.flavourName]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+                <Button
+                  variant="primary"
+                  onClick={() => onOpenEdition(scan, editionId)}
+                  disabled={busy}
+                >
+                  {en.pendingScans.openEdition}
+                </Button>
+              </div>
+            )
+          }
+
+          if (!flavourId) return null
+          return (
+            <div key={`flavour-${flavourId}-${index}`} className="flex flex-col gap-2">
+              <p>{target.flavour ? target.flavour.name : flavourId}</p>
+              {target.flavour?.brandName && (
+                <p className="text-sm text-text-muted">{target.flavour.brandName}</p>
+              )}
+              <div className="flex flex-col gap-2">
+                <Button
+                  variant="primary"
+                  onClick={() => onOpenFlavour(scan, flavourId)}
+                  disabled={busy}
+                >
+                  {en.pendingScans.openFlavour}
+                </Button>
+                <Button variant="secondary" onClick={() => onCreateEdition(scan)} disabled={busy}>
+                  {en.pendingScans.createEdition}
+                </Button>
+              </div>
+            </div>
+          )
+        })}
 
       {resolution.status === 'off' && (
         <>

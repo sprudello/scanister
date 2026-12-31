@@ -3676,7 +3676,9 @@ describe('CreateEditionFlow', () => {
       expect(screen.getByRole('button', { name: 'Add new edition' })).toBeInTheDocument()
     })
 
-    it('online link conflict (existing on another edition) warns, keeps the prompt and the pending scan', async () => {
+    it('online link with a different target in the response succeeds and navigates (multi-target, E11-S5)', async () => {
+      // The server adds this edition as another target of the code: the legacy
+      // single-target fields name a different entry, but that is not a conflict.
       vi.mocked(catalogApi.createEan).mockResolvedValue({
         code: '4006381333931',
         targets: [
@@ -3711,12 +3713,21 @@ describe('CreateEditionFlow', () => {
 
       fireEvent.click(await screen.findByRole('button', { name: 'Link barcode to Original' }))
 
-      expect(await screen.findByText(en.createEdition.barcodeAlreadyLinked)).toBeInTheDocument()
-      // Prompt stays so the user can retry.
-      expect(screen.getByText(en.createEdition.barcodeQuestionTitle)).toBeInTheDocument()
-      // No navigation and no pending-scan clear on a conflict.
-      expect(router.navigate).not.toHaveBeenCalled()
-      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
+      // No conflict warning; the link succeeds and navigates to the edition.
+      expect(screen.queryByText(en.createEdition.barcodeAlreadyLinked)).not.toBeInTheDocument()
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-std',
+          source: 'OURS',
+        })
+      })
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-std')
+      })
     })
 
     it('non-network link error shows barcodeLinkFailed and keeps the prompt', async () => {
@@ -4019,9 +4030,12 @@ describe('CreateEditionFlow', () => {
       expect(router.navigate).not.toHaveBeenCalled()
     })
 
-    it('online special-from-prompt with photo shows barcodeAlreadyLinked when EAN attach conflicts', async () => {
+    it('online special-from-prompt with photo navigates when the EAN attach response names a different target (multi-target, E11-S5)', async () => {
       // Default getFlavour mock already returns a flavour with a Standard edition.
       setupExistingFlavourMocks()
+      // The server adds the new edition as another target of the code: the
+      // legacy single-target fields name a different entry, but that is not a
+      // conflict (E11-S5 multi-target semantics).
       vi.mocked(catalogApi.createEan).mockResolvedValue({
         code: '4006381333931',
         targets: [
@@ -4063,7 +4077,7 @@ describe('CreateEditionFlow', () => {
       await waitFor(() => {
         expect(syncApi.submitSyncMutation).toHaveBeenCalled()
       })
-      // EAN attach attempted with the new edition id (conflict response).
+      // EAN attach attempted with the new edition id.
       await waitFor(() => {
         expect(catalogApi.createEan).toHaveBeenCalledWith({
           code: '4006381333931',
@@ -4071,14 +4085,14 @@ describe('CreateEditionFlow', () => {
           source: 'OURS',
         })
       })
-      // Conflict warning shown; pending scan NOT cleared.
-      expect(await screen.findByText(en.createEdition.barcodeAlreadyLinked)).toBeInTheDocument()
-      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
-      // Navigation does NOT happen; the Continue button stays visible.
-      expect(
-        screen.getByRole('button', { name: en.createEdition.continueToEdition }),
-      ).toBeInTheDocument()
-      expect(router.navigate).not.toHaveBeenCalled()
+      // No conflict warning; the attach is a success and navigation happens.
+      expect(screen.queryByText(en.createEdition.barcodeAlreadyLinked)).not.toBeInTheDocument()
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      })
     })
 
     it('offline special-from-prompt with photo clears pending scan after successful enqueue', async () => {
@@ -4119,7 +4133,7 @@ describe('CreateEditionFlow', () => {
       })
     })
 
-    it('online special-from-prompt without photo warns on EAN attach conflict, keeps the pending scan and offers Continue', async () => {
+    it('online special-from-prompt without photo navigates when the EAN attach response names a different target (multi-target, E11-S5)', async () => {
       vi.mocked(useOnlineStatus).mockReturnValue(true)
       vi.mocked(catalogApi.getFlavour).mockResolvedValue({
         ...makeFlavour({ id: 'f1', name: 'Original' }),
@@ -4136,8 +4150,9 @@ describe('CreateEditionFlow', () => {
           editionType: 'SPECIAL',
         }),
       )
-      // The EAN attach conflicts: the server reports an existing mapping on a
-      // different edition.
+      // The server adds the new edition as another target of the code: the
+      // legacy single-target fields name a different entry, but that is not a
+      // conflict (E11-S5 multi-target semantics).
       vi.mocked(catalogApi.createEan).mockResolvedValue({
         code: '4006381333931',
         targets: [
@@ -4184,7 +4199,7 @@ describe('CreateEditionFlow', () => {
           source: 'OURS',
         })
       })
-      // EAN attach attempted with the new edition id (conflict response).
+      // EAN attach attempted with the new edition id.
       await waitFor(() => {
         expect(catalogApi.createEan).toHaveBeenCalledWith({
           code: '4006381333931',
@@ -4192,14 +4207,310 @@ describe('CreateEditionFlow', () => {
           source: 'OURS',
         })
       })
-      // Conflict warning shown; pending scan NOT cleared.
-      expect(await screen.findByText(en.createEdition.barcodeAlreadyLinked)).toBeInTheDocument()
-      expect(pendingScans.deletePendingScan).not.toHaveBeenCalled()
-      // Navigation does NOT happen; the Continue button stays visible.
-      expect(router.navigate).not.toHaveBeenCalledWith(expect.stringContaining('/editions/'))
+      // No conflict warning; the attach is a success and navigation happens.
+      expect(screen.queryByText(en.createEdition.barcodeAlreadyLinked)).not.toBeInTheDocument()
+      await waitFor(() => {
+        expect(pendingScans.deletePendingScan).toHaveBeenCalledWith('4006381333931')
+      })
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new-special')
+      })
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Direct targeted mode (E11-S5): prefilledFlavourId skips the wizard steps
+  // -------------------------------------------------------------------------
+
+  describe('direct targeted mode', () => {
+    beforeEach(() => {
+      vi.mocked(outbox.enqueueOutboxMutation).mockResolvedValue({} as never)
+    })
+
+    /** Flavour detail fixture for direct-mode tests (brand b1, flavour f1). */
+    function makeDirectFlavourDetail(editions: EditionSummary[]): FlavourDetail {
+      return {
+        ...makeFlavour({ id: 'f1', name: 'Original' }),
+        brandName: 'Red Bull',
+        editions,
+      }
+    }
+
+    it('skips the brand and flavour steps and loads the prefilled flavour online', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(
+        <CreateEditionFlow
+          prefilledFlavourId="f1"
+          prefilledBrandName="Red Bull"
+          prefilledFlavourName="Original"
+        />,
+      )
+
+      // Edition step directly; no brand/flavour wizard headings.
       expect(
-        screen.getByRole('button', { name: en.createEdition.continueToEdition }),
+        await screen.findByRole('heading', { name: en.createEdition.editionsStepTitle }),
       ).toBeInTheDocument()
+      expect(
+        screen.queryByRole('heading', { name: en.createEdition.brandStepTitle }),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('heading', { name: en.createEdition.flavourStepTitle }),
+      ).not.toBeInTheDocument()
+      // listBrands/getBrand are never called in direct mode.
+      expect(catalogApi.listBrands).not.toHaveBeenCalled()
+      expect(catalogApi.getBrand).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(catalogApi.getFlavour).toHaveBeenCalledWith('f1')
+      })
+    })
+
+    it('shows the read-only brand · flavour context and the scanned EAN', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(
+        <CreateEditionFlow
+          ean="4006381333931"
+          prefilledFlavourId="f1"
+          prefilledBrandName="Red Bull"
+          prefilledFlavourName="Original"
+        />,
+      )
+
+      // Read-only header context line and EAN context.
+      expect(await screen.findByText('Red Bull · Original')).toBeInTheDocument()
+      expect(
+        screen.getByText(en.createEdition.eanContext.replace('{ean}', '4006381333931')),
+      ).toBeInTheDocument()
+    })
+
+    it('never shows the barcode question in direct mode even with a Standard edition', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow ean="4006381333931" prefilledFlavourId="f1" openNewEdition />)
+
+      // The E11-S3 barcode question must not run in direct mode.
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.newEditionHeading }),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(en.createEdition.barcodeQuestionTitle)).not.toBeInTheDocument()
+      expect(catalogApi.createEan).not.toHaveBeenCalled()
+    })
+
+    it('auto-opens the Special-only form when openNewEdition and a Standard exists', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" openNewEdition />)
+
+      // Form auto-opened; Standard exists so the form is Special-only.
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.newEditionHeading }),
+      ).toBeInTheDocument()
+      expect(screen.getByText(en.createEdition.standardAlreadyExists)).toBeInTheDocument()
+      const nameInput = await screen.findByLabelText(en.createEdition.editionNameLabel)
+      expect(nameInput).toBeRequired()
+      // No type selector (Special-only).
+      expect(
+        screen.queryByRole('radio', { name: en.createEdition.standardOption }),
+      ).not.toBeInTheDocument()
+    })
+
+    it('auto-opens the form with Standard preselected when no Standard exists', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(makeDirectFlavourDetail([]))
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" openNewEdition />)
+
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.newEditionHeading }),
+      ).toBeInTheDocument()
+      // No Standard exists: the type selector is shown with Standard preselected.
+      const standardRadio = await screen.findByRole('radio', {
+        name: en.createEdition.standardOption,
+      })
+      expect(standardRadio).toBeChecked()
+      expect(screen.getByRole('radio', { name: en.createEdition.specialOption })).not.toBeChecked()
+      // Standard editions have no typed name.
+      expect(screen.queryByLabelText(en.createEdition.editionNameLabel)).not.toBeInTheDocument()
+    })
+
+    it('does not auto-open the form without openNewEdition', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" />)
+
+      // Editions list shown, form closed.
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.editionsStepTitle }),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole('heading', { name: en.createEdition.newEditionHeading }),
+      ).not.toBeInTheDocument()
+      expect(
+        await screen.findByRole('button', { name: en.createEdition.addNewButton }),
+      ).toBeInTheDocument()
+    })
+
+    it('shows loading then error with retry when the flavour fails to load', async () => {
+      vi.mocked(catalogApi.getFlavour).mockRejectedValue(new Error('boom'))
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" />)
+
+      // Loading state first.
+      expect(screen.getByText(en.createEdition.editionsLoading)).toBeInTheDocument()
+      // Then the error with a retry button.
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        en.createEdition.editionsLoadFailed,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => {
+        expect(catalogApi.getFlavour).toHaveBeenCalledTimes(2)
+      })
+    })
+
+    it('reads only the local catalogue for a local- id and never calls getFlavour', async () => {
+      vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow prefilledFlavourId="local-abc123" openNewEdition />)
+
+      // Local detail loaded; no API call for the local id.
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.newEditionHeading }),
+      ).toBeInTheDocument()
+      expect(catalogApi.getFlavour).not.toHaveBeenCalled()
+      expect(localCatalog.readLocalFlavour).toHaveBeenCalledWith('local-abc123')
+    })
+
+    it('reads only the local catalogue when offline and never calls getFlavour', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" openNewEdition />)
+
+      expect(
+        await screen.findByRole('heading', { name: en.createEdition.newEditionHeading }),
+      ).toBeInTheDocument()
+      expect(catalogApi.getFlavour).not.toHaveBeenCalled()
+      expect(localCatalog.readLocalFlavour).toHaveBeenCalledWith('f1')
+    })
+
+    it('creates the edition and attaches the EAN online in direct mode', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow ean="4006381333931" prefilledFlavourId="f1" openNewEdition />)
+
+      // Form auto-opened (Special-only because a Standard exists).
+      const nameInput = await screen.findByLabelText(en.createEdition.editionNameLabel)
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByRole('button', { name: en.createEdition.createOnlyButton }))
+
+      // Edition created against the prefilled flavour.
+      await waitFor(() => {
+        expect(catalogApi.createEdition).toHaveBeenCalledWith({
+          flavourId: 'f1',
+          editionType: 'SPECIAL',
+          name: 'My Special',
+          source: 'OURS',
+        })
+      })
+      // EAN attached to the created edition.
+      await waitFor(() => {
+        expect(catalogApi.createEan).toHaveBeenCalledWith({
+          code: '4006381333931',
+          editionId: 'e-new',
+          source: 'OURS',
+        })
+      })
+      // Navigates to the created edition.
+      await waitFor(() => {
+        expect(router.navigate).toHaveBeenCalledWith('/editions/e-new')
+      })
+    })
+
+    it('queues CREATE_EDITION and ATTACH_EAN offline in direct mode', async () => {
+      vi.mocked(useOnlineStatus).mockReturnValue(false)
+      // Simulate the network being unreachable so the flow falls back to the
+      // outbox queue instead of creating online.
+      vi.mocked(catalogApi.createEdition).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(catalogApi.createEan).mockRejectedValue(new NetworkError('offline'))
+      vi.mocked(localCatalog.readLocalFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow ean="4006381333931" prefilledFlavourId="f1" openNewEdition />)
+
+      const nameInput = await screen.findByLabelText(en.createEdition.editionNameLabel)
+      fireEvent.change(nameInput, { target: { value: 'My Special' } })
+      fireEvent.click(screen.getByRole('button', { name: en.createEdition.createOnlyButton }))
+
+      // Offline: CREATE_EDITION queued with the prefilled flavour id.
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'CREATE_EDITION',
+            payload: expect.objectContaining({ flavourId: 'f1', editionType: 'SPECIAL' }),
+          }),
+        )
+      })
+      // ATTACH_EAN queued with the same local edition id.
+      await waitFor(() => {
+        expect(outbox.enqueueOutboxMutation).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'ATTACH_EAN' }),
+        )
+      })
+      const attachCall = vi
+        .mocked(outbox.enqueueOutboxMutation)
+        .mock.calls.map((c) => c[0])
+        .find((c) => c.type === 'ATTACH_EAN')
+      expect(attachCall?.payload).toEqual({
+        code: '4006381333931',
+        editionId: (
+          vi
+            .mocked(outbox.enqueueOutboxMutation)
+            .mock.calls.map((c) => c[0])
+            .find((c) => c.type === 'CREATE_EDITION')?.payload as { localId: string }
+        ).localId,
+        source: 'OURS',
+      })
+    })
+
+    it('Back navigates to the safe returnTo', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" returnTo="/collection" />)
+
+      await screen.findByRole('heading', { name: en.createEdition.editionsStepTitle })
+      fireEvent.click(screen.getByRole('button', { name: en.createEdition.back }))
+      expect(router.navigate).toHaveBeenCalledWith('/collection')
+    })
+
+    it('Back falls back to /scan when returnTo is unsafe', async () => {
+      vi.mocked(catalogApi.getFlavour).mockResolvedValue(
+        makeDirectFlavourDetail([makeStandardEdition({ id: 'e-std', flavourId: 'f1' })]),
+      )
+
+      render(<CreateEditionFlow prefilledFlavourId="f1" returnTo="//evil.example.com" />)
+
+      await screen.findByRole('heading', { name: en.createEdition.editionsStepTitle })
+      fireEvent.click(screen.getByRole('button', { name: en.createEdition.back }))
+      expect(router.navigate).toHaveBeenCalledWith('/scan')
     })
   })
 })

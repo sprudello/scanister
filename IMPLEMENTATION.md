@@ -4,7 +4,7 @@
 
 ## Status overview
 
-Epic 0, Epic 1, Epic 3, Epic 4 and Epic 11 are complete (Epic 0, Epic 1, Epic 3 and Epic 4 archived; Epic 11 feedback stories done before Epic 6); **Epic 2 is reopened** after the first real-iPhone offline test failed (offline screens still relied on API calls); Epic 5 is active; later stories below are `[ ]` todo unless marked otherwise.
+Epic 0, Epic 1, Epic 3, Epic 4, Epic 5 and Epic 11 are complete (all archived; Epic 11 feedback stories done before Epic 6); **Epic 2 is reopened** after the first real-iPhone offline test failed (offline screens still relied on API calls, see E2-S7 done); later stories below are `[ ]` todo unless marked otherwise.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -51,12 +51,12 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 | E5-S1 | On-device typo-tolerant search engine | `[x]` done |
 | E5-S2 | Search screen with filters and sort | `[x]` done |
 | E5-S3 | Wish list | `[x]` done |
-| E5-S4 | Member collections and comparison | `[ ]` todo |
+| E5-S4 | Member collections and comparison | `[x]` done |
 | E11-S1 | Robust multi-frame barcode scanner and scan confirmation | `[x]` done (before Epic 6) |
 | E11-S2 | Create edition with photo saves find atomically | `[x]` done (before Epic 6) |
 | E11-S3 | Standard edition type, flavour-scoped duplicates and migration | `[x]` done (before Epic 6) |
 | E11-S4 | Searchable one-hand country picker | `[x]` done (before Epic 6) |
-| E11-S5 | Known barcode edition choice, multiple editions per EAN and Add edition entry points | `[~]` in progress (before Epic 6) |
+| E11-S5 | Known barcode edition choice, multiple editions per EAN and Add edition entry points | `[x]` done (before Epic 6) |
 | E6-S1 | Achievement store, rule engine and evaluation | `[ ]` todo |
 | E6-S2 | Achievements screen and badge UI | `[ ]` todo |
 | E6-S3 | Achievement persistence across merges, undo, deletes and account deletion | `[ ]` todo |
@@ -453,132 +453,7 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 ### Epic 5 — Search, wish list and compare (Milestone M5)
 
-**Goal:** One on-device typo-tolerant search with filters and sorting, private wish list, member collections and compare, all working offline for search.
-
-#### E5-S1 — On-device typo-tolerant search engine — `[x]` done
-
-**Priority:** Must  
-**Size:** L  
-**Dependencies:** E2-S2  
-
-**Goal:** Implement a pure TypeScript module over local catalogue snapshot with typo-tolerant search across brand, flavour, edition, EAN, places/country fields, normalization, scoring (exact > prefix > token > trigram/edit-distance), stable ranking, filters, and sorts, working fully offline.
-
-**Design:**
-- Pure TS module over local catalogue snapshot: fields brand, flavour, edition, EAN, places/country.
-- Normalization fold case/diacritics/whitespace/punctuation.
-- Scoring: exact > prefix > token > trigram/edit-distance typo (define thresholds/min query length, e.g. edit distance ≤1 for 4–6 chars, ≤2 for ≥7; trigram similarity).
-- Ranking stable.
-- Filters: I have it (my find), I miss it (known edition not mine), nobody has it yet (owner_count=0), rare (rarity >=4 computed locally from owner_count/active members), discovered by me (discoverer_id == me).
-- Sorts: newest (discovery/created date? define newest edition created_at or earliest find? use edition created_at/latest find? define newest = newest discovered/first find date then created_at), rarest (rarity/ownerCount), name.
-- Works fully offline.
-
-**Areas and files:** `frontend/src/search/SearchEngine.ts`, `frontend/src/search/normalization.ts`, `frontend/src/search/scoring.ts`, focused tests, docs.
-
-**Shared contracts:** Search engine API (query, filters, sort); normalization function; scoring function; filter/sort definitions.
-
-**Acceptance criteria:** Pure TS module implemented over local catalogue snapshot with fields brand/flavour/edition/EAN/places/country; normalization folds case/diacritics/whitespace/punctuation; scoring exact > prefix > token > trigram/edit-distance typo with thresholds (edit distance ≤1 for 4–6 chars, ≤2 for ≥7; trigram similarity); ranking stable; filters implemented: I have it (my find), I miss it (known edition not mine), nobody has it yet (owner_count=0), rare (rarity >=4 computed locally from owner_count/active members), discovered by me (discoverer_id == me); sorts implemented: newest (newest discovered/first find date then created_at), rarest (rarity/ownerCount), name; works fully offline; pure unit tests for typos, EAN digits, place, accents, ranking, filters/sort, empty query, no results, performance with moderate catalogue (hundreds/thousands) without slow loops.
-
-**Edge cases:** Empty query (return all or none? define: return all sorted by newest); query with only punctuation (normalize to empty); very long query (bounded); typo in EAN (edit distance applied); accent in search term (normalized); place search (country code or free text).
-
-**Tests:** Pure unit tests for normalization (case/diacritics/whitespace/punctuation); test scoring with exact/prefix/token/trigram/edit-distance; test ranking stability; test all filters; test all sorts; test empty query; test no results; test performance with hundreds/thousands of editions.
-
-**Docs:** docs/features.md search section, docs/architecture.md API section (note: no server search).
-
-**Parallel notes:** Depends on E2-S2 catalogue store; first Epic 5 story.
-
-**Done notes:** Implemented pure offline TypeScript search modules with no fetch/DOM/IndexedDB imports. `frontend/src/search/normalization.ts`: `MAX_QUERY_LENGTH = 200`; `normalizeSearchText` (NFD, strip combining marks, lowercase, non-letter/digit -> space, collapse/trim; digits/EANs preserved) and `normalizeSearchQuery` (caps to 200 Unicode code points via `Array.from`, then normalizes; non-string -> ''). `frontend/src/search/scoring.ts`: `levenshteinDistance`, `trigramSimilarity` (Dice over character trigrams, <3 whole string, empty 0, equal 1), `editDistanceThreshold` (0 for <=3, 1 for 4-6, 2 for >=7), `scoreField` strict bands exact 1000 > prefix 800..850 > token 600..<700 > fuzzy (<600) with formula-based trigram `300 + 150*similarity` (>=0.3) and edit distance `250 + 100*(1 - distance/maxLen)` (query length >=4 within threshold; Levenshtein skipped when length difference exceeds threshold); token band requires each query token to match a distinct value token (exact or prefix); fuzzy has whole-field plus token-level fallback (each query token fuzzy-matches a distinct value token, average, still <600); `scoreFields` max over normalized raw fields. `frontend/src/search/SearchEngine.ts`: types `SearchPlace`, `SearchEdition`, `SearchFilters` (`have`, `miss`, `nobody`, `rare`, `discoveredByMe`), `SearchSort` (`relevance`, `newest`, `rarest`, `name`), `SearchOptions` (`query`, filters/sort/currentUserId/activeMembers), `SearchResult` (`edition`, `score`, `rarity`, `owned`, `discoveredByMe`); `localRarity` mirrors backend `RarityCalculator` exactly (0 if k=0/M=0; 5 iff M=1,k=1; 1 if M=1,k>1; else clamp 1..5 of 1+floor(4*(M-k)/(M-1)); negative clamped); `editionRarity` fallback k `points.ownerCount -> ownerCount -> 0`, M `points.activeMembers -> activeMembers -> fallbackActiveMembers -> 0`, always recomputed locally; `searchEditions` (alias `searchCatalogue`) searches brand/flavour/edition names, EANs and place text/country, non-empty query excludes score 0, filters multi-select AND (missing `owned` false; missing/negative ownerCount 0 for `nobody`; `discoveredByMe` requires matching currentUserId; `rare` uses local rarity >=4), default sort relevance for non-empty query else newest, deterministic code-unit tie-breaks (no localeCompare): relevance score desc/name/id; newest discoveredAt||createdAt desc with missing dates last/name/id; rarest rarity desc/ownerCount asc/name/id; name brand/flavour/edition/id; empty or punctuation-only query returns all filtered sorted newest unless explicit sort; very long query bounded; no results `[]`. Always-pure in-memory caller contract documented (E5-S2 adapter will map StoredEdition + myFinds/places + active users to SearchEdition; no engine IndexedDB access). Docs updated: `docs/features.md` Search section (fields, normalization, formula scoring bands/token fuzzy, filters, local rarity, sorts, caller contract) and `docs/architecture.md` Search/offline notes + contracts (no server endpoint). Verified: frontend `npm run format:check`, lint 0 errors/3 pre-existing Scanner warnings, tests 76 files / 1600 tests, build (new normalization/scoring/SearchEngine suites incl accents/diacritics/code-point cap, edit distance accept/reject boundaries, trigram-only/edit-only, token-level typo in multi-word field, distinct tokens, EAN exact/typo, ranking hierarchy/stability and permutation determinism, all filters incl rare boundary/fallbacks/negative nobody/discoveredByMe, all sorts/defaults/missing dates, empty/punctuation/long query, rarity tables, 1500-edition 200-char fuzzy performance, no-network spy); docs check passed; backend unchanged. Two reviews (correctness/tests/docs + security/data): both clean after fixes; applied major/minor fixes (token-level fuzzy typo tolerance, deterministic code-unit comparators, distinct value tokens, Levenshtein length-diff guard, negative ownerCount handling, E5-S2 caller-contract docs, reachable fuzzy range wording, extra boundary/performance/determinism/fallback tests); re-reviews CLEAN. Residual: search UI adapter/mapping is E5-S2; greedy token fuzzy pairing deterministic but not maximum-weight; trigram/Levenshtein operate on UTF-16 code units (query cap counts code points) which is fine for Latin/EAN catalogue data.
-
-#### E5-S2 — Search screen with filters and sort — `[x]` done
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E5-S1, E0-S7, E2-S2  
-
-**Goal:** Build the search screen UI with one prominent search field on mobile, debounce/instant local results, result rows showing preview or grey placeholder, brand/flavour/edition, rarity/points hint, owned badge, filter chips, sort control, offline indicator, and tap to open edition page.
-
-**Design:**
-- One prominent search field on mobile with debounce/instant local results.
-- Result rows show preview or grey placeholder, brand/flavour/edition, rarity/points hint, owned badge.
-- Filter chips: I have it / I miss it / nobody has it yet / rare / discovered by me (multi-select or single? define multi-select compatible).
-- Sort control: newest / rarest / name.
-- Offline indicator; tap opens edition page.
-- Accessible labels; empty/no results/loading(? local immediate)/error.
-- Search also reachable from scan fallback for damaged barcode.
-
-**Areas and files:** `frontend/src/search/SearchScreen.tsx`, `frontend/src/search/FilterChips.tsx`, `frontend/src/search/SortControl.tsx`, focused tests, docs.
-
-**Shared contracts:** Search screen route; filter chip component; sort control component; search engine API integration.
-
-**Acceptance criteria:** One prominent search field on mobile with debounce/instant local results; result rows show preview or grey placeholder, brand/flavour/edition, rarity/points hint, owned badge; filter chips implemented: I have it / I miss it / nobody has it yet / rare / discovered by me (multi-select compatible); sort control implemented: newest / rarest / name; offline indicator shown; tap opens edition page; accessible labels; empty/no results/loading(? local immediate)/error states handled; search also reachable from scan fallback for damaged barcode; tests verify filters/sort/typos/offline/empty/result navigation.
-
-**Edge cases:** User types very quickly (debounce prevents excessive searches); filter + sort combined (both applied); no results (show empty state with suggestion to try different query); offline (search works against local catalogue); scan fallback route (damaged barcode leads to search).
-
-**Tests:** Mock search engine; test debounce behavior; test filter chips toggle and combine; test sort control changes order; test offline indicator; test result navigation to edition page; test empty/no results states.
-
-**Docs:** docs/features.md search section, docs/design.md mobile-first rules.
-
-**Parallel notes:** Depends on E5-S1 search engine, E0-S7 shell, E2-S2 catalogue store; can run after all three complete.
-
-**Done notes:** Implemented search screen UI and integration. New `frontend/src/search/FilterChips.tsx` (role group labelled Filter results; indepedently toggleable chips have/miss/nobody/rare/discoveredByMe with aria-pressed, gold active style, min-h-11, multi-select AND consumed by engine), `SortControl.tsx` (labelled select Sort by; options Best match default -> engine `undefined` sort so relevance for non-empty query/newest for empty, plus Newest/Rarest/Name; `SearchSortChoice`), `SearchScreen.tsx` (heading `<h1>Search</h1>`; visible label "Search catalogue" + input placeholder "Search brand, flavour, edition, EAN or place", maxLength 200, 200ms debounce `SEARCH_DEBOUNCE_MS`; loads local `CatalogueStore` listEditions/listCollection/listUsers/getMeta mapping StoredEdition to SearchEdition: owned from collection finds, discoveredAt ISO-min of owned find effectiveFoundAt and earliest place foundAt (fallback null -> createdAt), activeMembers=count active sync users passed via options, currentUserId=meta.userId, ownerCount, eans, places, titlePhotoId, denormalized names; calls E5-S1 `searchEditions`; listens for `CATALOGUE_UPDATED_EVENT` and silently reloads so results refresh after sync without spinner; loading/error+retry via ErrorState retry handler/empty catalogue/no-results/offline indicator when prop or browser offline; result list aria-label Search results with full-row buttons min-h-11 tapping navigates `/editions/{encoded id}`, preview `photoUrl(titlePhotoId,true)` with error fallback to grey can-outline placeholder, brand · flavour, edition name, gold "★ Rarity N" or muted "No owners yet", gold "In my collection" badge when owned; no overriding aria-label: sr-only "Open edition" prefix + visible content forms accessible name; all strings in en.ts `search` block). `frontend/src/offline/CatalogueStore.ts` added `listUsers()` (memory+IDB readonly users tx copy semantics). `SyncManager.ts` exports `CATALOGUE_UPDATED_EVENT='scanister:catalogue-updated'` and dispatches event on windowTarget after successful synced apply (not error/abort/stale; optional dispatchEvent in type). `App.tsx` catalogue tab adds "Search catalogue" button above BrandList; authenticated member route `/search` with Back to `/catalog`, SearchScreen offline prop; unauth guard like other routes. `ScanScreen` unknown-EAN "Search catalogue" and bottom "Search or browse catalogue" fallback links now navigate `/search`. `PageController` SPA fallback `/search` + test. i18n top-level `search` block. Docs updated: features Search UI (E5-S2) (route/entry, adapter mapping/discoveredAt min/debounce/components/rows/a11y/states/offline/sync refresh/pending offline limitation/no-pagination residual/tests), Scan fallback `/search`; design Search screen mockup/rules; architecture SPA route/UI integration/sync event. Verified: frontend format:check, lint 0 errors/3 pre-existing Scanner warnings, tests 80 files / 1640 tests, build (new FilterChips/SortControl/SearchScreen/SearchScreenStates tests incl load/error retry/empty/no-results/debounce fake timers/typo+accent+EAN+place/best relevance vs newest/earliest find-vs-place date/image fallback/filter AND/sort orders/offline prop+events/accessible names/nav; App route/entry/back/unauth; ScanScreen fallback; CatalogueStore listUsers; SyncManager dispatch after sync + not on error; SpaPageControllerTest `/search`); backend `./mvnw -B spotless:apply test` 423 tests / 0 failures; docs check passed; real-Chromium phone-size (390×844) browser check against production image passed (catalogue seed, Search entry, local list/no-owners/placeholder, Back, UI find with photo+place, deep-link `/search` refresh showing refreshed Rarity 5 + own badge + preview via sync event, typo/EAN/place queries, no results, filter combinations, Name sort, offline indicator while local search/sort still works, result tap to edition, scan fallback to `/search`, deep-link SPA); screenshots `/tmp/opencode/e5-browser-shots/`, script `/tmp/opencode/browser-test/e5-browser.js`. Two reviews (correctness/tests/docs + security/data): applied majors/minors (discoveredAt earliest of find/place, accessible row name without overriding aria-label, h1, visible input label, maxLength 200, stale SearchScreen after sync fixed via CATALOGUE_UPDATED_EVENT listener + setError null, docs updates); re-reviews CLEAN. Residual: all matching rows render in place (no pagination; accepted for moderate friend-group catalogue); offline pending finds count as owned immediately but `Discovered by me` uses synced edition discovererId until sync; photo `photoUrl` preview requires auth online? Photos are authenticated server endpoints so cached browser may not show previews offline unless cached (existing product constraint—served only to authenticated users; photo endpoints not SW-cached).
-
-#### E5-S3 — Wish list — `[x]` done
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S7, E2-S2, E2-S3  
-
-**Goal:** Implement private wish list per user with migration, endpoints (GET/POST/DELETE), offline toggle via outbox mutation support, and wish list screen showing wanted editions with preview, who found it and where.
-
-**Design:**
-- Migration wishlist_items(user_id, edition_id, created_at, PK pair).
-- `GET /api/wishlist`, `PUT /api/wishlist/{editionId}`, `DELETE /api/wishlist/{editionId}`.
-- Private to owner (only own list; edition page button "I want it").
-- Offline toggle via outbox mutation support (add WISHLIST_ADD/REMOVE mutation types and local sync state).
-- Wish list screen shows wanted editions with preview, who found it and where (owners + places from catalogue/local copy), tap to edition.
-- Merge resolves canonical (wish on alias maps canonical), deleted hidden/tombstone, restore.
-
-**Areas and files:** Migration for wishlist_items, `src/main/java/ch/sprudello/scanister/collection/WishlistController.java`, `WishlistService.java`, `frontend/src/collection/WishList.tsx`, update outbox for WISHLIST_ADD/REMOVE, focused tests, docs.
-
-**Shared contracts:** Wishlist endpoints (GET /api/wishlist, PUT /api/wishlist/{editionId}, DELETE /api/wishlist/{editionId}); wishlist_items table schema; offline mutation types WISHLIST_ADD/REMOVE; canonical resolution for merged editions.
-
-**Acceptance criteria:** Migration creates wishlist_items table with PK pair (user_id, edition_id); GET /api/wishlist returns own list; PUT /api/wishlist/{editionId} adds to list; DELETE /api/wishlist/{editionId} removes from list; private to owner (only own list visible); edition page button "I want it" toggles wish; offline toggle via outbox mutation support (WISHLIST_ADD/REMOVE mutation types and local sync state); wish list screen shows wanted editions with preview, who found it and where (owners + places from catalogue/local copy), tap to edition; merge resolves canonical (wish on alias maps canonical), deleted hidden/tombstone, restore; tests verify server toggle/duplicates/auth privacy, offline toggle/sync, display who/where, merge/delete behavior.
-
-**Edge cases:** User tries to add same edition twice (no-op or error? define: no-op); user tries to delete non-wished edition (no-op or 404? define: no-op); offline toggle then sync (eventual consistency); wish on merged alias (resolves to canonical); wish on deleted edition (hidden, restored on restore).
-
-**Tests:** Temp SQLite file per test context; fake-indexeddb for offline; test server toggle add/remove; test duplicates no-op; test auth privacy (only own list); test offline toggle/sync; test display who/where; test merge/delete behavior.
-
-**Docs:** docs/features.md wish list section, docs/architecture.md API section.
-
-**Parallel notes:** Depends on E1-S7 finds, E2-S2 catalogue store, E2-S3 outbox; can run after all three complete.
-
-**Done notes:** Implemented private per-user wish list. Migration `V14__wishlist_items.sql` creates `wishlist_items(user_id, edition_id, created_at)` PK pair with FKs/indexes and `ON DELETE CASCADE`. Backend `WishlistRepository`/`WishlistService`/`WishlistController`: `GET /api/wishlist` returns own canonical full DTOs ordered newest-first (`editionName/editionType/brandId/brandName/flavourId/flavourName/titlePhotoId/ownerCount/discoverer*/owners/places/createdAt`); `PUT /api/wishlist/{editionId}` idempotent cluster-level add (canonical resolution, no duplicate row/alias-wished no-op keeping earliest `createdAt`, `ON CONFLICT(user_id, edition_id) DO NOTHING`, blank 400 `VALIDATION_ERROR`, unknown/soft-deleted/ancestor-deleted 404 `EDITION_NOT_FOUND`); `DELETE /api/wishlist/{editionId}` idempotent `{editionId, removed}` removing raw/canonical/cluster rows; reads resolve merges, hide soft-deleted editions and deleted flavour/brand ancestors, expose active owners discoverer-first and cluster-wide places; successful responses set `Cache-Control: private, no-store`; `listWishlist`/`syncWishlist` read-only transactions; admin delete explicitly deletes wishlist rows (soft delete does not fire FK cascade; E9-S1 self-delete obligation documented). Sync snapshot/delta carry full personal `wishlist` `{editionId, createdAt}` including empty deltas; outbox `WISHLIST_ADD`/`WISHLIST_REMOVE` mutations with `clientMutationId` idempotency/replay (failures not cached, no `sync_changes` rows). Frontend `api/wishlist.ts`; local `readLocalWishlist`/`applyPendingWishlistOverlay`/`editionWishState`/`isEditionWished` combine stored wishlist + pending outbox records in outbox order (alias/canonical, earliest `createdAt`, pending adds/removes marked pending including duplicate adds, hidden deleted); edition page wish toggle derives `{wished, pending}` via `editionWishState`, waits for initial load (`wishLoadedFor` guard), falls back local on network/API GET errors, queues through outbox when offline/pending or on network error so late flush cannot reverse user action, refreshes on catalogue/outbox events; `/wishlist` screen (`WishList.tsx`, authenticated route + Me entry/Back, SPA `/wishlist`) renders photo/placeholder, brand/flavour, display name, discoverer, online owners names line, places, pending badge, offline/unsynced/empty/error/retry states, accessible row name via sr-only prefix + visible content (no overriding aria-label), silent refresh. Docs updated `docs/features.md`, `docs/architecture.md`. Verified: frontend format/lint (0 errors, 4 pre-existing warnings), 92 files / 2263 tests, build; backend `./mvnw test` 556 tests / 0 failures; `python3 scripts/check-docs.py` passed. Three review rounds (correctness/tests/docs + security/data) applied/fixed: pending-overlay race/stale badge and pending remove/duplicate add pending state, cluster-level PUT dedupe after merge, ON CONFLICT/readOnly transaction/admin-delete wishlist cleanup, accessibility block-markup/owners/offline-empty notice, cache wording/docs/ordering, initial-load toggle guard + GET API-error fallback; final security review clean, correctness findings fixed and verified. Residual: wish-list screen shows discoverer + places and online owners names; owner names unavailable offline (same local-catalogue limitation); no real-browser phone-size check for this story (route/entry covered by App tests and shared shell).
-
-#### E5-S4 — Member collections and comparison — `[ ]` todo
-
-**Priority:** Must  
-**Size:** M  
-**Dependencies:** E1-S9, E2-S2  
-
-**Goal:** Implement view of another active member's collection (`GET /api/collections/{userId}`, logged-in group can view; former member shows empty with label; disabled hidden from active member list but collection view maybe 404) and compare with mine: summary counts both/only me/only them plus lists/filter tabs, computed from local catalogue or collection endpoints.
-
-**Design:**
-- View another active member's collection (`GET /api/collections/{userId}`, logged-in group can view; former member shows empty with label; disabled? show or hide? define: disabled hidden from active member list but collection view maybe 404; use ranking active list for navigation).
-- Compare with mine: summary counts both/only me/only them plus lists/filter tabs, computed from local catalogue or collection endpoints.
-- Entry from member profile/leaderboard; mobile.
-
-**Areas and files:** `src/main/java/ch/sprudello/scanister/collection/CollectionController.java` (update for userId param), `frontend/src/collection/MemberCollection.tsx`, `frontend/src/collection/CompareCollections.tsx`, focused tests, docs.
-
-**Shared contracts:** Collection endpoint `GET /api/collections/{userId}`; compare computation logic (client-side or via existing collection endpoints); former member/disabled handling.
-
-**Acceptance criteria:** GET /api/collections/{userId} returns user's collection for logged-in group members; former member shows empty with label; disabled hidden from active member list but collection view maybe 404 (define: use ranking active list for navigation); compare with mine shows summary counts both/only me/only them plus lists/filter tabs, computed from local catalogue or collection endpoints; entry from member profile/leaderboard; mobile design; tests verify API privacy/auth, compare computation, former member, empty, navigation.
-
-**Edge cases:** User views own collection (works, same as /api/collections/me); user views disabled member (404 or hidden? define: 404); user views former member (empty with label); no overlap in collections (compare shows only me/only them); large collections (pagination/infinite scroll).
-
-**Tests:** Temp SQLite file per test context; test API privacy/auth (logged-in group can view); test compare computation with various overlaps; test former member shows empty with label; test disabled member 404; test empty collections; test navigation from profile/leaderboard.
-
-**Docs:** docs/features.md collection section, docs/architecture.md API section.
-
-**Parallel notes:** Depends on E1-S9 my collection and E2-S2 catalogue store; final Epic 5 story. No server compare endpoint required (computed client-side).
+Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-epics).
 
 ### Epic 6 — Achievements (Milestone M6)
 
@@ -1001,122 +876,13 @@ Completed (2026-12-30) — moved unchanged to [`docs/implementation-archive.md`]
 
 ### Epic 11 — Real-device feedback follow-ups (priority before Epic 6)
 
-**Goal:** Fix issues found on the first real iPhone test: unreliable barcode reads, create-with-photo not counting as found, noisy duplicate warnings and country picker usability. These stories must be completed after E2-S7 and before starting Epic 6; existing Epic 5 stories remain in the plan.
-
-#### E11-S1 — Robust multi-frame barcode scanner and scan confirmation — `[x]` done
-
-**Priority:** Must (before Epic 6)  
-**Size:** L  
-**Dependencies:** E0-S10, E1-S4, E1-S5  
-
-**Goal:** Make scanning accept only confirmed, valid barcodes in poor light: multi-frame agreement, check-digit/symbology validation, ROI/higher resolution/continuous autofocus, scanning feedback, and a large post-scan confirmation with one-tap Scan again before anything is saved.
-
-**Acceptance criteria:**
-- Accept a code only after the same value is read in several consecutive frames within a short time window; start with 3 matching EAN-13 reads (tunable by tests); any different value resets the counter.
-- Validate check digit and allow only EAN-13, EAN-8, UPC-A and UPC-E; reject invalid check digits and unsupported symbologies. EAN-8 and UPC-E require clearly more matching reads than EAN-13 (because they misread more easily).
-- Read only the area inside the on-screen scan frame plus a small margin (ROI crop/region hint); request higher camera resolution and continuous autofocus where supported.
-- While reading show "Hold still…"; after a few seconds without a result, suggest torch and manual entry (torch available only when device supports it).
-- After a scan show the code large with "Scan again" next to it; scanning again returns to live scanner without saving anything; saving/lookup proceeds only after confirmation (or clearly defined confirmation flow).
-- Test with fake camera videos: dark, noisy, blurred and tilted; report wrong reads and time-to-detection before and after in story Done notes/report; no wrong code accepted at the cost of slower scan.
-- Scanner logic pure/testable with fake video frames and fake clock/timers (no real sleeps except bounded harness); unit/component tests for frame consensus, reset on different value, check digit/symbology thresholds (EAN-13/EAN-8/UPC-A/UPC-E), ROI, hints, confirmation/Scan again; docs updated; browser real camera fake-device check at phone size.
-
-**Areas and files:** `frontend/src/scanner/` scanner modules/Screen/ManualEntry, `frontend/src/api/catalog.ts` maybe lookup code constants, tests incl fake video assets/scripts, docs/features.md scanning, docs/design.md scanner pattern.
-
-**Done notes:** `eanCode.ts` adds `validateScanCode(rawValue, format)` with `ScanSymbology` EAN_13/EAN_8/UPC_A/UPC_E, strict format/length checks, GS1 mod-10 check digit validation for all four, and UPC-E expansion to canonical 12-digit UPC-A returned as code (prevents EAN-8 collision); legacy `isValidEanCode` manual-entry validation unchanged. `scanConsensus.ts` `createScanConsensus(config?, now?)`: consecutive matching-read consensus with injected clock, default thresholds EAN-13/UPC-A 3, EAN-8 4, UPC-E 5, 1200 ms window, different valid code/symbology/invalid frame resets streak, null frames ignored, reset/accept-once; configurable for tests. `Scanner.tsx`: requests 1280×720 + continuous autofocus advanced constraint, crops centre square ROI (`ROI_SIDE_FRACTION = 0.95` of min video dimension, fresh canvas passed to detector), 200 ms detection loop, consensus gate, "Hold still…" overlay, delayed (3 s) torch/manual hint when supported, resets per camera run, cleanup. `ScanScreen.tsx`: camera detection opens confirmation panel with large code + "Look up" (primary) + "Scan again" (secondary), camera paused until confirm; Scan again returns to live scanner without lookup/save; manual entry still direct lookup. i18n strings added; docs/features/design updated. Tests: `eanCode.test.ts` (EAN-13/EAN-8/UPC-A/UPC-E valid/invalid check digits, UPC-E expansion, unsupported symbology/lengths), `scanConsensus.test.ts` (thresholds/reset/window/null frames/injected clock, deterministic fake-frame dark/noisy/blurred/tilted metrics: old single-frame baseline old_wrong_accepts 47/63/66/39 vs consensus 0 and detection frames 79/49/23/12 across 200-frame sequences), Scanner/ScanScreen component tests (ROI crop, hints, consensus, confirmation/Scan again/manual), 84 files / 1850 tests; backend unchanged (423 tests previously green); docs check passed; fake-camera real Chromium scanner E2E (`e2e` service, generated EAN-13 video) passed all cases after widening ROI to 0.95; two quick knobler reviews (correctness + security/UX): applied UPC-E canonicalisation and ROI sizing; residual: ROI is a centred source fraction (~0.95 of min dimension) rather than exact projected CSS frame rect, torch button accessible label is "Toggle torch" while visible text is Torch on/off, robustness metrics use deterministic synthetic frame sequences rather than real Y4M videos (real fake-camera E2E covers generated EAN-13).
-
-#### E11-S2 — Create edition with photo saves find atomically — `[x]` done
-
-**Priority:** Must (before Epic 6)  
-**Size:** M  
-**Dependencies:** E1-S6, E1-S7, E2-S3, E2-S7  
-
-**Goal:** Creating an edition with a photo also counts as found in one atomic step: edition + photo + find with discoverer/points/date/place/country; without a photo only the edition is created, with clear messaging before saving and button text that states what happens.
-
-**Acceptance criteria:**
-- When a photo is added while creating brand/flavour/edition, save edition and my find together in one step: find appears in My collection, user is discoverer if first, points/date/country/place set; retry never creates a second find (idempotency key / single server transaction or outbox chain with idempotent sync mutation).
-- Without a photo only edition is created, no find; clear message before saving e.g. "Add a photo to put it in your collection".
-- Button text reflects action: "Create and add to my collection" when photo present, "Create only" without.
-- Works the same offline (photo + find queued atomically when online/offline failure, waits in outbox, uploads exactly once when back online) and existing create-without-photo flow stays offline-capable.
-- Tests: component/flow tests online/offline with/without photo, photo upload failure/network mid-flow no duplicates/loss, backend tests for atomic create-with-find idempotency/points/discoverer; docs/features/architecture updated; real-browser offline check.
-
-**Areas and files:** `frontend/src/catalog/CreateEditionFlow.tsx`, `frontend/src/api/catalog.ts`/`collection.ts`, `frontend/src/api/sync.ts`, `frontend/src/offline/Outbox.ts`, backend catalogue/find/sync endpoints + migration if needed, tests, docs.
-
-**Done notes:** New idempotent sync mutation `CREATE_EDITION_FIND` (`POST /api/sync/mutations`) creates edition + photo + find atomically in one `TransactionTemplate` transaction: payload `{localId?, flavourId, name, source?, clientFoundAt?, placeText?, placeCountry?}` plus required photo (same base64/validation/limits as `CREATE_FIND`); `PhotoService.prepareUploadBytesForNewEdition` validates/writes photo files outside the SQLite transaction (no edition pre-check) and `MutationService` creates edition, saves the prepared photo record with the new edition id, creates the find (discoverer/title photo/points/date/place/country), sync changes and the `client_mutations` row together; result is the edition summary plus nested `find` (result.id edition id, find has own id); rollback/replay/concurrent duplicate/error paths clean prepared files via `finally` (`keepPreparedFiles` only after commit); late in-transaction replay discards files; early replay skips payload/photo validation; `CatalogService.createEdition`/`createFlavour` reject soft-deleted flavour/brand, `FindService.createFind` rejects editions under soft-deleted flavour/brand; `PhotoService` cleans partial full/preview files on write failures. Frontend: new-edition form shows "Add a photo to put it in your collection." without a photo, optional Place/Country fields and hint with a photo, button "Create and add to my collection" with photo vs "Create only" without; with photo submits one atomic `CREATE_EDITION_FIND` (no separate `createEdition`/`uploadPhoto`/`createFind`), online via `submitSyncMutation` with generated clientMutationId, network failure/offline queues the same mutation with same id and photo blobs in outbox (no base64 encoding when queueing); local `local-...` flavour ids (brand/flavour created offline) also queue ONE `CREATE_EDITION_FIND` whose local flavourId is rewritten by outbox reconciliation after `CREATE_BRAND`/`CREATE_FLAVOUR` sync, with per-store in-memory `resolveLocalId` aliases and alias rewriting inside the serialized enqueue lock to close flush/enqueue races; `handleCreateFlavour` resolves stale local brand ids too; no-photo flow unchanged except direct local queue for local flavour and clear button/message; duplicate 409 redirects to existing edition; outbox `CREATE_EDITION_FIND` overlays synthetic pending edition + pending find (`find-${localId}`, no fabricated photo id/discoverer/points) in collection/edition reads, `OutboxScreen` shows "New edition and find" and Scanned date; offline hint updated to say photos are saved offline; docs features/architecture/design/development updated. Verified: frontend `npm run format:check`, lint 0 errors/3 pre-existing Scanner warnings, 84 files / 1884 tests, build; backend `./mvnw -B spotless:apply test` 447 tests (24 new `MutationEditionFindIntegrationTest` tests: atomic success/points/discoverer/effective date, replay incl omitted/different photo, concurrent duplicate, rollback/cleanup on invalid place/date/country/photo/metadata/dimension/unknown/deleted flavour/brand, duplicate 409 existingEditionId, type mismatch, failure not cached, cross-user isolation, 401, soft-deleted ancestors on CREATE_FIND); `python3 scripts/check-docs.py`; production runtime build + real service worker offline E2E extended and passed both create-with-photo scenarios (existing flavour offline and new brand+flavour offline, pending overlay visible, online exactly-once server counts edition/photo/find/place/country/discoverer); two knobler review rounds + round-3 fixes applied all blocker/high/medium findings (single composite even for local flavour, alias race and stale brand resolution, outer-catch photo drop, preview partial orphan, deleted ancestors, duplicate clientMutationId overwrite guard, offline hint, docs wording, expanded tests). Residual: on 409 duplicate edition the app redirects to the existing edition and the captured photo is not saved (user can add a find with a photo there); a duplicate edition discovered during outbox flush becomes a failed outbox item (no auto-redirect to `existingEditionId`, delete/retry manually); `resolveLocalId` aliases are in-memory per store (page reload resets the open flow, so no persisted aliases needed); batch enqueue does not reject duplicate explicit ids within the same new batch (no current caller supplies explicit ids in a batch); backend concurrent duplicate test is smoke-level (could hit early replay rather than in-transaction recheck).
-
-#### E11-S3 — Standard edition type, flavour-scoped duplicate warnings and migration — `[x]` done
-
-**Priority:** Must (before Epic 6)  
-**Size:** L  
-**Dependencies:** E1-S1, E1-S6, E3-S1, E2-S7  
-
-**Goal:** Replace free-text "Standard" edition names with a built-in standard edition type, scope duplicate warnings to the same brand/flavour, handle new barcodes for flavours with an existing Standard, preserve data through a migration, and present Standard discreetly in lists.
-
-**Acceptance criteria:**
-- Editions have a type distinction: Standard (built-in, first edition of a flavour preselected) vs Special edition (name required); Standard names are not typed; each flavour has at most one Standard edition.
-- Edition-name duplicate/similarity warnings compare only inside the same brand and flavour, never across brands/flavours (e.g. "Summer Edition" or "Standard" at multiple brands gives no warning); similar-name warnings for brands and flavours remain (flavours compared only within the same brand).
-- Scanning a new barcode for a flavour that already has a Standard edition shows no generic duplicate warning; ask "Same can with another barcode?" and offer to link the barcode to the existing Standard edition or create a special edition (both online and offline flows consistent).
-- Migration converts existing editions named "Standard" (any case) to the Standard type without losing finds/photos/points; if a flavour already has two such editions, keep both and report it (no auto-merge), with tested dry/report behavior.
-- Lists show Standard discreetly (flavour name is enough; only special editions show their name); edition page/search/merge/correction/sync DTOs updated appropriately with backward compatibility.
-- Tests: Standard at two brands no warning; second Standard in same flavour yields barcode question/linking; similar special edition name in same flavour warns; migration preserves data/reports duplicate-standard flavours; offline behavior same; docs/architecture/Flyway migration/ADR updated.
-
-**Areas and files:** new Flyway migration + backend catalogue/edition model/DTOs/sync/similarity/merge logic, frontend create-edition flow, edition lists/detail/search, SimilarityDetector, CreateEditionFlow, tests, docs.
-
-**Done notes:** Migration `V13__edition_type.sql` adds `editions.edition_type TEXT NOT NULL DEFAULT 'SPECIAL' CHECK (edition_type IN ('SPECIAL','STANDARD'))` and non-unique `idx_editions_flavour_type`, creates `edition_standard_migration_report` (one row per flavour with >1 matching edition before conversion: brand/flavour ids+names, comma-separated edition ids/names, count, non-deleted active count including merged aliases, timestamp), converts every row where `normalized_name='standard' OR lower(trim(name))='standard'` (including soft-deleted/merged, changing only `edition_type`, original names/rows/finds/photos/points/EANs/merges preserved), appends one `sync_changes` EDITION row per converted edition, and keeps no dedicated Standard unique index (legacy duplicates survive; the existing partial unique normalized-name index backs canonical Standard uniqueness). Backend: `EditionRepository` type constants/fields/queries; `CatalogService.createEdition` accepts optional `editionType` (explicit STANDARD ignores name and stores canonical "Standard"/"standard"; explicit SPECIAL requires a non-reserved name and rejects names normalizing to "standard" 400 `VALIDATION_ERROR`; omitted type + name normalizing to "standard" maps to canonical STANDARD for legacy clients; punctuation-only names rejected 400; second active Standard per flavour 409 `STANDARD_EDITION_EXISTS` with `existingEditionId` and race requery); rename Standard 409 `STANDARD_EDITION_NOT_RENAMEABLE`; admin restore Standard conflict 409 `STANDARD_EDITION_EXISTS`; `MergeService` rejects merging a STANDARD source into a non-STANDARD target 400 `VALIDATION_ERROR` (Standard→Standard legacy cleanup and Special→Standard allowed) and merge DTOs carry `sourceEditionType`/`targetEditionType`; sync mutations `CREATE_EDITION`/`CREATE_EDITION_FIND` parse/forward `editionType` with replay carrying it; catalogue/EAN-lookup/collection/points/sync/admin DTOs include `editionType`. Frontend: API/offline types and `CatalogueStore` validate/normalize missing `editionType` to SPECIAL, carry it on pending overlays, exclude literal "Standard" from Standard `searchText`, include it in local EAN lookups; `editionDisplay.ts` helpers; `SimilarityDetector` scopes edition/flavour checks to same parent and excludes STANDARD (brands global); `CreateEditionFlow` shows Standard/Special selector (Standard preselected for a flavour's first edition, name hidden; Special-only with info text when Standard exists), sends explicit `editionType` STANDARD/SPECIAL in all create/outbox payloads, redirects on 409 `STANDARD_EDITION_EXISTS`, shows the "Same can with another barcode?" prompt for scanned EANs on flavours with Standard(s) with one link action per Standard, create-special (attaches EAN to created edition) and cancel, online/offline queueing with `ATTACH_EAN` editionId reconciliation after `CREATE_EDITION_FIND`, `barcodeAlreadyLinked` warning when the EAN already maps elsewhere (keeps prompt/pending scan), pending scan cleared only after attach success/queue, failure to attach after creating a special edition keeps the user on the created state with warning/Continue, and cold-offline brand/brand-detail/flavour reads fall back to local catalogue adapters (so the barcode question and EAN link work fully offline); outgoing `CREATE_EDITION_FIND` result id reconciles later queued `ATTACH_EAN` `editionId` + alias; discreet Standard display (flavour name) in EditionList/FlavourPage/EditionPage (with small badge and hidden rename)/MyCollection/Search/MergeDialog (Standard source offers only Standard targets)/MergeHistory/ScanScreen/PointsBreakdown/PendingScansScreen/AdminCatalogControls. Docs: ADR-017 + index row, features, architecture, design, operations (V13 dry/report queries and report semantics). Verified: frontend `npm run format:check`, lint, 85 files / 1988 tests, build; backend `./mvnw spotless:apply` + documented `test` service full suite 493 tests (new `EditionTypeMigrationTest` V12→V13 preservation/report/sync/check/default test, `EditionTypeIntegrationTest` 26 tests, `MutationIntegrationTest`/`MutationEditionFindIntegrationTest`/`SyncIntegrationTest` DTO/legacy/replay cases, `MergeIntegrationTest` type/DTO/rejection cases); `python3 scripts/check-docs.py`; production runtime build + real service worker offline E2E extended and passed (Standard UI create/display, online barcode question+link, cold-offline local-catalogue barcode question+link queue, offline special-with-photo from prompt with composite+ATTACH_EAN reconciliation exactly once). Three review rounds (correctness/tests/docs + security/data): fixed canonical legacy Standard inference, punctuation-only rejection, Standard→Special merge rejection + dialog filter, explicit SPECIAL payloads, cold-offline fallback + stale-request guard, barcode conflict/unmount/pending-scan handling, Standard display call sites, and docs accuracy. Residual: older clients sending omitted type + "Standard" when a Standard already exists receive 409 `STANDARD_EDITION_EXISTS` (may show a generic error until updated); migration report list concatenation order is unspecified and active_count includes non-deleted merged aliases; legacy duplicate Standard rows remain for admins to resolve manually (no auto-merge).
-
-#### E11-S4 — Searchable one-hand country picker — `[x]` done
-
-**Priority:** Must (before Epic 6)  
-**Size:** M  
-**Dependencies:** E1-S7, E5-S1 (normalization/scoring), E2-S7  
-
-**Goal:** Replace the long country list with a search field that finds countries by code or localized names immediately, case-insensitively and typo-tolerantly, shows last used then core countries then alphabetical others, preselects last used and clears in one tap, usable one-handed with keyboard open and offline.
-
-**Acceptance criteria:**
-- Typing code (CH) or name (Switzerland, Schweiz, Suisse) finds the country at once, case-insensitive and typo-tolerant (reuse E5 normalization/scoring).
-- Before typing show last used countries first, then Switzerland, Germany, Austria, France, Italy, then all others alphabetically; deduplicate.
-- Preselect last used country (stored locally, offline) with one-tap clear; works in FindForm/edit flows using country picker; one-hand/keyboard-open layout (search input top, results in thumb reach, ≥44px rows, no obscured active field); all offline.
-- Tests: code/name multilingual/typo search, ordering/recents/defaults/preselection/clear, localStorage persistence/fallback, one-hand accessibility labels; docs/design/features updated; browser check at phone size.
-
-**Areas and files:** `frontend/src/lib/countries.ts`, new `CountryPicker` component + tests, FindForm/CreateEditionFlow/other country inputs, i18n, docs/design.md, docs/features.md.
-
-**Done notes:** `frontend/src/lib/countries.ts` adds `CORE_COUNTRY_CODES` (CH, DE, AT, FR, IT), curated `COUNTRY_ALIASES` (German/French/Italian names for core/common countries, incl. Schweiz/Suisse/Svizzera, Deutschland/Allemagne/Germania, Österreich/Autriche), `countryAliases`, `isKnownCountryCode` (case-insensitive, non-string safe), `listCountriesForPicker` (valid unique recents first, then core, then all others alphabetically, deduplicated), `searchCountries` (reuses E5 `normalizeSearchQuery`/`scoreFields` over code, English name and aliases; empty/punctuation-only query returns the default order; score-sorted with base-order tie-break), and localStorage helpers `getLastUsedCountry`/`getRecentCountries`/`rememberLastUsedCountry` (keys `scanister.countryPicker.lastUsed`/`.recent`, max 5 recents, validated uppercase codes only, malformed/missing data handled, storage errors never throw; in-memory session fallback with a dirty flag when writes fail while reads still work) plus `clearCountryPreferences` (removes both keys and resets memory/dirty). New `frontend/src/components/CountryPicker.tsx` (props `{id, label, value, onChange}`) renders label + search input at top (maxLength 200, placeholder from new `countryPicker` i18n block), selected row showing `Name (CODE)` for known codes (normalizing lowercase) or raw legacy free text without a code suffix, one-tap `Clear country` button (`aria-label`, × aria-hidden, min-h-11/min-w-11), scrollable results list `max-h-[45vh]` with ≥44px (`min-h-11`) full-width buttons and `aria-pressed` normalized uppercase, no-results status message; selecting remembers the country, refreshes recents, calls `onChange` and resets query; Enter in the search prevents implicit form submission and selects the first result only for a non-empty query outside IME composition (during composition Enter is left alone); non-string values are guarded safely. Integrated into `FindForm`, `CreateEditionFlow` photo form (last-used preselected at mount and restored as the default on step transitions instead of blank) and `PendingScansScreen` draft details (last-used preselected only for a genuinely new draft; existing legacy free-text/corrupt values preserved/guarded). `App.tsx` `clearLocalCatalogueData` calls `clearCountryPreferences()` on logout/401/unauthenticated/identity change so a previous user's country is not preselected on a shared device. Removed now-unused `findForm.noCountryOption`; all picker strings live in `i18n/en.ts` `countryPicker`. Docs updated: `docs/features.md` (country picker behavior, ordering/search/preselection/clear, fallback, logout clear, legacy display, accessibility), `docs/design.md` (one-hand pattern and updated form/Add-details wording). Verified: frontend `npm run format:check`, lint 0 errors/4 pre-existing warnings (1 MergeDialog + 3 Scanner), 86 files / 2060 tests, `npm run build`; backend full `./mvnw test` via documented `test` service 493 tests / 0 failures / BUILD SUCCESS (unchanged code); `python3 scripts/check-docs.py`; production runtime build + real-browser phone-size (390×844) check passed (≥240 countries list, core order, 46px rows, alias/typo/offline search, select/clear, recents ordering/dedupe, saved placeCountry CH + place Bern, last-used preselection on next find, Enter in empty search does not submit form, country search/selection offline; screenshots `/tmp/opencode/e11s4-browser-shots/`, pre-existing console 404 resource message observed). Two review rounds (correctness/tests/docs + security/data): fixed legacy free-text display, write-only localStorage fallback, Enter-key implicit submission/empty-query/IME ordering, unused i18n key, stale comment/weak tests, logout/identity-change preference clearing, existing-draft last-used injection and corrupt non-string draft guard; re-reviews clean (remaining test-only lows added). Residual: localized aliases cover core and common countries rather than every country's local names; country preferences are device-wide until logout/identity change; pending-scan draft `placeCountry` remains local-only and is not sent to the server by current flows.
-
-#### E11-S5 — Known barcode edition choice, multiple editions per EAN and Add edition entry points — `[~]` in progress
-
-**Priority:** Must (before Epic 6)  
-**Size:** L  
-**Dependencies:** E1-S5, E1-S6, E11-S3, E2-S3, E2-S7  
-
-**Goal:** Several editions must be able to share one barcode and scanning a known barcode must let the user choose which edition they have or create a special edition on the same screen, never jumping directly into a single known edition.
-
-**Design:**
-- Scanning a known barcode (local, server or OFF) opens one "Which one do you have?" screen: all editions of the flavour as photo tiles, owned editions clearly marked and unowned editions first.
-- Tapping an unowned edition adds it as my find (photo flow if needed); tapping an owned edition says so and offers to add another photo instead.
-- End of list, always visible (also for one edition or when all are owned): big "It's a different edition" button opening the special edition form with brand, flavour and barcode already filled in, so only name and photo remain.
-- Never open the existing edition directly just because only one is known.
-- Add the same "Add edition" button to flavour and edition pages in the catalogue.
-- Database/API must allow one barcode for several editions (migration if needed: eans unique by code currently blocks it); no unique constraint or duplicate check may block multiple editions per code.
-- "Wrong product?" on this screen lets the user correct a barcode linked to the wrong flavour.
-- Works the same offline.
-- Find out why E1-S6 tests did not catch the missing multi-edition flow and fix the tests.
-
-**Areas and files:** Flyway migration for EAN multi-target model, backend catalogue/EAN/sync/DTOs, scanner known-EAN screen, CreateEditionFlow, FlavourPage/EditionPage "Add edition", offline store/outbox/local catalog, i18n, tests, docs/features/architecture/design/ADR if data model decision.
-
-**Acceptance criteria:**
-- One barcode can be linked to several editions of the same or different flavour without 409/unique constraint failures; existing single-target EAN data migrates without loss; sync DTO/local store handle multiple targets.
-- Known barcode screen shows all editions of the flavour with photo tiles, unowned first, owned marked; tapping adds find or offers another photo when owned.
-- Always-visible "It's a different edition" button opens special edition form prefilled with brand, flavour and barcode; works when 1 edition and when all owned.
-- Never auto-opens an existing edition for a single known edition.
-- Flavour and edition pages have "Add edition" entry points.
-- "Wrong product?" corrects a barcode linked to the wrong flavour.
-- Same behaviour offline; real-browser phone-size test: scan new can -> create Standard -> scan same barcode -> create special with photo -> scan third time -> both editions shown and mine, points count both; offline equivalent.
-- Tests cover multi-edition EAN API/DB/sync/offline/UI plus E1-S6 test gap; docs/architecture updated.
+Completed (2026-12-31) — moved unchanged to [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-epics).
 
 ---
 
 ## 7. Milestones
 
-Completed milestones are archived in [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-milestones) (M0 Foundation done 2026-12-30; M1 Core catalogue, scanning and collection done 2026-12-30; M2 Offline-first done 2026-12-30; M3 Editions, duplicates and corrections done 2026-12-30; M4 Points and ranking done 2026-12-30).
+Completed milestones are archived in [`docs/implementation-archive.md`](docs/implementation-archive.md#completed-milestones) (M0 Foundation done 2026-12-30; M1 Core catalogue, scanning and collection done 2026-12-30; M2 Offline-first done 2026-12-30; M3 Editions, duplicates and corrections done 2026-12-30; M4 Points and ranking done 2026-12-30; M5 Search, wish list and compare done 2026-12-31).
 
 | Milestone | Scope | Exit checkpoint |
 |---|---|---|

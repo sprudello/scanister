@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -946,6 +947,7 @@ class FindIntegrationTest {
     mockMvc
         .perform(get("/api/collections/me").cookie(aliceCookie))
         .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "private, no-store"))
         .andExpect(jsonPath("$[0].editionId").value(editionId))
         .andExpect(jsonPath("$[0].editionName").value("Original 330ml"))
         // Edition type (E11-S3): the fixture inserts editions without a type, so SPECIAL is the
@@ -965,7 +967,16 @@ class FindIntegrationTest {
     mockMvc
         .perform(get("/api/collections/me").cookie(carolCookie))
         .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "private, no-store"))
         .andExpect(jsonPath("$.length()").value(0));
+  }
+
+  @Test
+  void userCollectionRequiresAuthentication() throws Exception {
+    mockMvc
+        .perform(get("/api/collections/" + aliceId))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
   }
 
   @Test
@@ -991,20 +1002,57 @@ class FindIntegrationTest {
 
   @Test
   void userCollectionOfOtherActiveUserWorks() throws Exception {
-    String photo = uploadPhoto(aliceCookie, editionId);
-    createFind(aliceCookie, editionId, photo, null);
+    String alicePhoto = uploadPhoto(aliceCookie, editionId);
+    createFind(aliceCookie, editionId, alicePhoto, null);
+    String bobPhoto = uploadPhoto(bobCookie, otherEditionId);
+    createFind(bobCookie, otherEditionId, bobPhoto, null);
 
+    // Bob viewing Alice: envelope with Alice's identity and her items.
     mockMvc
         .perform(get("/api/collections/" + aliceId).cookie(bobCookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$[0].editionId").value(editionId))
-        .andExpect(jsonPath("$[0].isDiscoverer").value(true));
+        .andExpect(header().string("Cache-Control", "private, no-store"))
+        .andExpect(jsonPath("$.user.id").value(aliceId))
+        .andExpect(jsonPath("$.user.displayName").value("Alice"))
+        .andExpect(jsonPath("$.user.formerMember").value(false))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].editionId").value(editionId))
+        .andExpect(jsonPath("$.items[0].photoId").value(alicePhoto))
+        .andExpect(jsonPath("$.items[0].isDiscoverer").value(true));
 
-    // Own userId also works.
+    // Carol viewing Bob: another member sees Bob's items.
+    mockMvc
+        .perform(get("/api/collections/" + bobId).cookie(carolCookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "private, no-store"))
+        .andExpect(jsonPath("$.user.id").value(bobId))
+        .andExpect(jsonPath("$.user.displayName").value("Bob"))
+        .andExpect(jsonPath("$.user.formerMember").value(false))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].editionId").value(otherEditionId))
+        .andExpect(jsonPath("$.items[0].photoId").value(bobPhoto));
+
+    // Viewing your own userId returns the same items as /me.
     mockMvc
         .perform(get("/api/collections/" + aliceId).cookie(aliceCookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.length()").value(1));
+        .andExpect(header().string("Cache-Control", "private, no-store"))
+        .andExpect(jsonPath("$.user.id").value(aliceId))
+        .andExpect(jsonPath("$.user.displayName").value("Alice"))
+        .andExpect(jsonPath("$.user.formerMember").value(false))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].editionId").value(editionId))
+        .andExpect(jsonPath("$.items[0].photoId").value(alicePhoto))
+        .andExpect(jsonPath("$.items[0].isDiscoverer").value(true));
+
+    mockMvc
+        .perform(get("/api/collections/me").cookie(aliceCookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "private, no-store"))
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].editionId").value(editionId))
+        .andExpect(jsonPath("$[0].photoId").value(alicePhoto))
+        .andExpect(jsonPath("$[0].isDiscoverer").value(true));
   }
 
   @Test
@@ -1012,10 +1060,11 @@ class FindIntegrationTest {
     String photo = uploadPhoto(aliceCookie, editionId);
     createFind(aliceCookie, editionId, photo, null);
 
-    // Simulate self-delete: anonymise and mark deleted (both disabled_at and deleted_at set,
-    // like admin delete and self-delete do).
+    // Simulate self-delete: anonymise to an arbitrary stored name and mark deleted (both
+    // disabled_at and deleted_at set, like admin delete and self-delete do). The envelope must
+    // still report the constant "Former member", not the stored display_name.
     jdbcTemplate.update(
-        "UPDATE users SET display_name = 'Former member', deleted_at = ?, disabled_at = ? WHERE id = ?",
+        "UPDATE users SET display_name = 'Anonymised User', deleted_at = ?, disabled_at = ? WHERE id = ?",
         Timestamps.format(clock.instant()),
         Timestamps.format(clock.instant()),
         aliceId);
@@ -1023,7 +1072,11 @@ class FindIntegrationTest {
     mockMvc
         .perform(get("/api/collections/" + aliceId).cookie(bobCookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.length()").value(0));
+        .andExpect(header().string("Cache-Control", "private, no-store"))
+        .andExpect(jsonPath("$.user.id").value(aliceId))
+        .andExpect(jsonPath("$.user.displayName").value("Former member"))
+        .andExpect(jsonPath("$.user.formerMember").value(true))
+        .andExpect(jsonPath("$.items.length()").value(0));
   }
 
   @Test
@@ -1292,8 +1345,15 @@ class FindIntegrationTest {
     mockMvc
         .perform(get("/api/collections/" + aliceId).cookie(bobCookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.length()").value(1))
-        .andExpect(jsonPath("$[0].editionId").value(e1));
+        .andExpect(header().string("Cache-Control", "private, no-store"))
+        .andExpect(jsonPath("$.user.id").value(aliceId))
+        .andExpect(jsonPath("$.user.displayName").value("Alice"))
+        .andExpect(jsonPath("$.user.formerMember").value(false))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].editionId").value(e1))
+        .andExpect(jsonPath("$.items[0].editionName").value("250ml"))
+        .andExpect(jsonPath("$.items[0].photoId").value(alicePhotoE3))
+        .andExpect(jsonPath("$.items[0].effectiveFoundAt").value("2026-01-01T08:00:00.000Z"));
   }
 
   @Test
@@ -1396,6 +1456,14 @@ class FindIntegrationTest {
         .perform(get("/api/collections/me").cookie(aliceCookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.length()").value(0));
+
+    // The hidden cluster is also absent from another member's view of Alice.
+    mockMvc
+        .perform(get("/api/collections/" + aliceId).cookie(bobCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.user.id").value(aliceId))
+        .andExpect(jsonPath("$.user.formerMember").value(false))
+        .andExpect(jsonPath("$.items.length()").value(0));
   }
 
   // --- Helpers ---

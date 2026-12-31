@@ -375,7 +375,9 @@ class SyncIntegrationTest {
 
     // Soft-delete the canonical: the wish is hidden.
     jdbcTemplate.update(
-        "UPDATE editions SET deleted_at = ? WHERE id = ?", Timestamps.format(clock.instant()), targetId);
+        "UPDATE editions SET deleted_at = ? WHERE id = ?",
+        Timestamps.format(clock.instant()),
+        targetId);
     Map<String, Object> afterDelete = getJson(aliceCookie, null);
     assertThat(listOfMaps(afterDelete.get("wishlist"))).isEmpty();
   }
@@ -558,15 +560,9 @@ class SyncIntegrationTest {
     List<Map<String, Object>> deltaEditions = listOfMaps(delta.get("editions"));
     assertThat(deltaEditions).hasSize(2);
     Map<String, Object> deltaEdition1 =
-        deltaEditions.stream()
-            .filter(e -> edition1.equals(e.get("id")))
-            .findFirst()
-            .orElseThrow();
+        deltaEditions.stream().filter(e -> edition1.equals(e.get("id"))).findFirst().orElseThrow();
     Map<String, Object> deltaEdition2 =
-        deltaEditions.stream()
-            .filter(e -> edition2.equals(e.get("id")))
-            .findFirst()
-            .orElseThrow();
+        deltaEditions.stream().filter(e -> edition2.equals(e.get("id"))).findFirst().orElseThrow();
     assertThat(listOfStrings(deltaEdition1.get("eans"))).containsExactly("7000123456789");
     assertThat(listOfStrings(deltaEdition2.get("eans"))).containsExactly("7000123456789");
   }
