@@ -12,6 +12,24 @@ export type TestPushResult = { delivered: number; failed: number }
 
 export type PushConfig = { enabled: boolean; publicKey: string | null }
 
+export type PushSubscriptionErrorCode =
+  'PUSH_PERMISSION_DENIED' | 'PUSH_PERMISSION_DISMISSED' | 'PUSH_NOT_CONFIGURED'
+
+export const PUSH_PERMISSION_DENIED = 'PUSH_PERMISSION_DENIED' as const
+export const PUSH_PERMISSION_DISMISSED = 'PUSH_PERMISSION_DISMISSED' as const
+export const PUSH_NOT_CONFIGURED = 'PUSH_NOT_CONFIGURED' as const
+
+/** Typed error for push subscription outcomes that the UI must map to i18n. */
+export class PushSubscriptionError extends Error {
+  code: PushSubscriptionErrorCode
+
+  constructor(code: PushSubscriptionErrorCode, message?: string) {
+    super(message ?? code)
+    this.name = 'PushSubscriptionError'
+    this.code = code
+  }
+}
+
 type SubscriptionJsonKeys = { p256dh: string; auth: string }
 
 /**
@@ -116,6 +134,48 @@ export async function enablePushNotifications(): Promise<PushSubscriptionResult>
   const publicKey = await getVapidPublicKey()
   if (!publicKey || publicKey.trim() === '') {
     throw new Error('Push notifications are not configured.')
+  }
+
+  const registration = await navigator.serviceWorker.ready
+  const existing = await registration.pushManager.getSubscription()
+  const subscription =
+    existing ??
+    (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    }))
+
+  const { p256dh, auth } = subscriptionKeys(subscription)
+  await fetchJson('/api/push/subscriptions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint: subscription.endpoint, keys: { p256dh, auth } }),
+  })
+
+  return { subscribed: true }
+}
+
+/**
+ * Ask for notification permission and register this device using a supplied
+ * VAPID public key (from GET /api/push/config). The permission request is the
+ * first step, before any other await. Must only be called from a user gesture.
+ */
+export async function subscribeWithPublicKey(publicKey: string): Promise<PushSubscriptionResult> {
+  // Request permission as the first synchronous step, before any other await,
+  // so the prompt stays inside the user-gesture handler.
+  const permission = await Notification.requestPermission()
+  if (permission === 'denied') {
+    throw new PushSubscriptionError(PUSH_PERMISSION_DENIED, 'Notifications were not allowed.')
+  }
+  if (permission !== 'granted') {
+    throw new PushSubscriptionError(
+      PUSH_PERMISSION_DISMISSED,
+      'Notification permission was dismissed.',
+    )
+  }
+
+  if (!publicKey || publicKey.trim() === '') {
+    throw new PushSubscriptionError(PUSH_NOT_CONFIGURED, 'Push notifications are not configured.')
   }
 
   const registration = await navigator.serviceWorker.ready

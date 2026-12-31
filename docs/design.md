@@ -531,6 +531,14 @@ Feed                          ← heading
 
 Route `/feed` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), also shown as the Feed bottom-nav tab content. Each event is a shared `Card` (`data-testid="feed-card"`, `data-event-type`) with an initials avatar circle (gold-tinted, up to two uppercase initials), the actor name and date, the action text, and — for discoveries/finds — an edition button in gold or a muted non-clickable placeholder for a deleted edition. Achievement events show a small badge with a generic sparkle icon and the tier label in the existing bronze/silver/gold tier colors; masked secret achievements show only the generic "Achievement earned" fallback. Actor and edition links are separate ≥44px buttons with screen-reader-only prefixes, never nested. Refresh is manual only (button or pull-down at the top of the page); "Load more" appends pages and is replaced by a "You are all caught up." line at the end. Gold is used sparingly — edition links and the avatar tint only. All strings live in the `feed` i18n block (`frontend/src/i18n/en.ts`).
 
+### Notification settings (E7-S5)
+
+Route `/settings/notifications` (authenticated member route, served on refresh/deep links by the SPA fallback; unauthenticated direct visit shows the auth screen), entered from the Me tab "Notifications" button after Achievements. The back button returns to the Me tab (sets the tab to `me`, navigates to `/`).
+
+- **Toggle rows:** the master "All notifications" switch and the four category switches (Discoveries, New finds, Achievements, Ranking) are full-width `role="switch"` rows inside a `Card`, each `min-h-11` (≥44px) with `aria-checked` and an accessible label; the switch pill uses the accent token when on and a muted token when off. No separate toggle component exists — the row is a button, so the whole row is the tap target.
+- **State precedence:** server-disabled, then iOS-not-standalone install instructions, then unsupported-browser message, then controls — in that order, with no permission prompt before the controls are shown.
+- **One-hand:** device actions (Enable/Resubscribe, Unsubscribe, Send test notification) sit below the switches in thumb reach; all buttons are ≥44px. The current subscription status is shown as a `role="status"` line above the switches. All strings live in the `pushSettings` i18n block (`frontend/src/i18n/en.ts`).
+
 ### Progress bar text "34 of 52"
 
 ```

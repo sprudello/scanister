@@ -181,6 +181,9 @@ vi.mock('./achievement/AchievementsScreen', () => ({
 vi.mock('./feed/FeedScreen', () => ({
   default: () => <div data-testid="feed-screen">feed-screen</div>,
 }))
+vi.mock('./push/PushSettings', () => ({
+  default: () => <div data-testid="push-settings">push-settings</div>,
+}))
 vi.mock('./offline/PendingScans', () => ({
   clearPendingScans: vi.fn(async () => {}),
 }))
@@ -1129,6 +1132,84 @@ describe('App', () => {
       expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
     })
     expect(screen.queryByTestId('achievements-screen')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
+  })
+
+  it('Me tab shows a Notifications button that navigates to /settings/notifications', async () => {
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+    vi.mocked(webauthn.listPasskeys).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Me' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Me' }))
+
+    const notificationsButton = await screen.findByRole('button', { name: en.me.notifications })
+    fireEvent.click(notificationsButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings/notifications')
+    })
+    expect(screen.getByTestId('push-settings')).toBeInTheDocument()
+  })
+
+  it('renders PushSettings when path is /settings/notifications', async () => {
+    window.history.replaceState({}, '', '/settings/notifications')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('push-settings')).toBeInTheDocument()
+    })
+  })
+
+  it('back button in /settings/notifications navigates to / and shows the Me tab', async () => {
+    window.history.replaceState({}, '', '/settings/notifications')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: true,
+      setupRequired: false,
+      user: { ...authenticatedUser },
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('push-settings')).toBeInTheDocument()
+    })
+    const backButton = screen.getByRole('button', { name: en.pushSettings.back })
+    fireEvent.click(backButton)
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/')
+    })
+    expect(screen.getByTestId('points-breakdown')).toBeInTheDocument()
+  })
+
+  it('renders AuthScreen when unauthenticated user visits /settings/notifications', async () => {
+    window.history.replaceState({}, '', '/settings/notifications')
+    vi.mocked(webauthn.getAuthStatus).mockResolvedValue({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: en.auth.title })).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('push-settings')).not.toBeInTheDocument()
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
   })
 

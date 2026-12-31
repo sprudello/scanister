@@ -6,6 +6,8 @@ import {
   enablePushNotifications,
   disablePushNotifications,
   sendTestPush,
+  subscribeWithPublicKey,
+  PushSubscriptionError,
 } from './pushClient'
 import { NetworkError } from '../lib/errors'
 import { UNAUTHORIZED_EVENT, CACHED_USER_KEY, saveCachedUser } from '../auth/authCache'
@@ -364,6 +366,127 @@ describe('enablePushNotifications', () => {
     await expect(enablePushNotifications()).rejects.toThrow(
       'Push subscription is missing its keys.',
     )
+  })
+})
+
+describe('subscribeWithPublicKey', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('requests permission first and subscribes with the supplied key, then POSTs', async () => {
+    const pushManager = stubNavigator({})
+    const subscription = makeSubscription()
+    pushManager.subscribe.mockResolvedValue(subscription)
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse({ ok: true }))
+    vi.stubGlobal('fetch', mockFetch)
+    const requestPermission = (
+      window.Notification as unknown as { requestPermission: ReturnType<typeof vi.fn> }
+    ).requestPermission
+
+    const result = await subscribeWithPublicKey('aGVsbG8')
+
+    expect(requestPermission).toHaveBeenCalledTimes(1)
+    expect(requestPermission.mock.invocationCallOrder[0]).toBeLessThan(
+      pushManager.subscribe.mock.invocationCallOrder[0],
+    )
+    expect(result).toEqual({ subscribed: true })
+    expect(pushManager.subscribe).toHaveBeenCalledWith({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array('aGVsbG8'),
+    })
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    const init = mockFetch.mock.calls[0][1] as RequestInit
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/push/subscriptions')
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(JSON.parse(String(init.body))).toEqual({
+      endpoint: subscription.endpoint,
+      keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+    })
+  })
+
+  it('rejects when permission is denied and does not subscribe or POST', async () => {
+    const pushManager = stubNavigator({})
+    mockRequestPermission('denied')
+    const mockFetch = vi.fn()
+    vi.stubGlobal('fetch', mockFetch)
+
+    let caught: unknown
+    try {
+      await subscribeWithPublicKey('aGVsbG8')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(PushSubscriptionError)
+    expect((caught as PushSubscriptionError).code).toBe('PUSH_PERMISSION_DENIED')
+    expect(pushManager.subscribe).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects when permission is dismissed (default)', async () => {
+    const pushManager = stubNavigator({})
+    mockRequestPermission('default')
+    const mockFetch = vi.fn()
+    vi.stubGlobal('fetch', mockFetch)
+
+    let caught: unknown
+    try {
+      await subscribeWithPublicKey('aGVsbG8')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(PushSubscriptionError)
+    expect((caught as PushSubscriptionError).code).toBe('PUSH_PERMISSION_DISMISSED')
+    expect(pushManager.subscribe).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects for a blank public key without subscribing or POSTing', async () => {
+    const pushManager = stubNavigator({})
+    const mockFetch = vi.fn()
+    vi.stubGlobal('fetch', mockFetch)
+    const requestPermission = (
+      window.Notification as unknown as { requestPermission: ReturnType<typeof vi.fn> }
+    ).requestPermission
+
+    let caught: unknown
+    try {
+      await subscribeWithPublicKey('  ')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(PushSubscriptionError)
+    expect((caught as PushSubscriptionError).code).toBe('PUSH_NOT_CONFIGURED')
+    expect(requestPermission).toHaveBeenCalledTimes(1)
+    expect(pushManager.subscribe).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('reuses an existing subscription without subscribing again', async () => {
+    const existing = makeSubscription('https://push.example.com/existing')
+    const pushManager = stubNavigator({
+      pushManager: { getSubscription: vi.fn().mockResolvedValue(existing) },
+    })
+    const mockFetch = vi.fn().mockResolvedValue(jsonResponse({ ok: true }))
+    vi.stubGlobal('fetch', mockFetch)
+
+    await expect(subscribeWithPublicKey('aGVsbG8')).resolves.toEqual({ subscribed: true })
+    expect(pushManager.subscribe).not.toHaveBeenCalled()
+    expect(JSON.parse(String((mockFetch.mock.calls[0][1] as RequestInit).body))).toEqual({
+      endpoint: 'https://push.example.com/existing',
+      keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+    })
+  })
+
+  it('throws the backend error when the POST fails', async () => {
+    stubNavigator({})
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: { message: 'Unauthorized' } }, 401)),
+    )
+
+    await expect(subscribeWithPublicKey('aGVsbG8')).rejects.toThrow('Unauthorized')
   })
 })
 

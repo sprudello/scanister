@@ -35,6 +35,7 @@ import WishList from './collection/WishList'
 import PointsBreakdown from './points/PointsBreakdown'
 import Leaderboard from './points/Leaderboard'
 import AchievementsScreen from './achievement/AchievementsScreen'
+import PushSettings from './push/PushSettings'
 import FeedScreen from './feed/FeedScreen'
 import BrandList from './catalog/BrandList'
 import FlavourList from './catalog/FlavourList'
@@ -746,6 +747,33 @@ export default function App() {
     )
   }
 
+  // Push settings route: /settings/notifications (E7-S5), reachable from the Me tab.
+  // Authenticated member route like /achievements.
+  if (path === '/settings/notifications') {
+    return (
+      <div className="min-h-dvh bg-canvas text-text">
+        {updateAvailable && <UpdateBanner />}
+        <OfflineBanner forcedOffline={offline} />
+        <PendingBanner active={Boolean(user)} />
+        <main className="mx-auto flex max-w-[480px] flex-col gap-4 p-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
+          <header>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTab('me')
+                navigate('/')
+              }}
+              aria-label={en.pushSettings.back}
+            >
+              ← {en.pushSettings.back}
+            </Button>
+          </header>
+          <PushSettings />
+        </main>
+      </div>
+    )
+  }
+
   // Feed route: /feed (E7-S2), reachable from the Feed tab.
   // Authenticated member route like /leaderboard.
   if (path === '/feed') {
@@ -900,6 +928,9 @@ export default function App() {
         </Button>
         <Button variant="secondary" onClick={() => navigate('/achievements')}>
           {en.me.achievements}
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/settings/notifications')}>
+          {en.me.notifications}
         </Button>
         <Button variant="secondary" onClick={() => navigate('/outbox')}>
           {en.me.outbox}
