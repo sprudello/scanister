@@ -461,7 +461,9 @@ public class MutationService {
   private byte[] decodePhoto(String base64) {
     if (base64.length() > MAX_PHOTO_BASE64_LENGTH) {
       throw new ApiException(
-          HttpStatus.BAD_REQUEST, "PHOTO_TOO_LARGE", "Photo exceeds the maximum size");
+          HttpStatus.BAD_REQUEST,
+          "PHOTO_TOO_LARGE",
+          "The photo is too large. Please choose a smaller photo.");
     }
     try {
       return Base64.getDecoder().decode(base64);

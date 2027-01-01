@@ -279,6 +279,69 @@ async function migrateEansToGroupsDb(db: IDBDatabase): Promise<void> {
   }
 }
 
+/** Meta-store key marking that the v2 -> v3 outbox photo retry migration has completed. */
+const OUTBOX_PHOTO_RETRY_META_KEY = 'outboxPhotoMetadataRetryMigrated'
+
+/**
+ * Read the outbox photo retry migration marker from the meta store. Returns
+ * false when the meta store does not exist or no marker has been written yet.
+ */
+async function readOutboxPhotoRetryMarker(db: IDBDatabase): Promise<boolean> {
+  if (!db.objectStoreNames.contains('meta')) return false
+  const tx = db.transaction('meta', 'readonly')
+  try {
+    const marker = await requestResult<unknown>(
+      tx.objectStore('meta').get(OUTBOX_PHOTO_RETRY_META_KEY),
+    )
+    return isPlainObject(marker) && marker.migrated === true
+  } finally {
+    await txDone(tx)
+  }
+}
+
+/**
+ * Reset outbox photo items that failed with the removed server error
+ * `PHOTO_METADATA_REJECTED` back to pending so they retry automatically once
+ * the server sanitises photo metadata (E12-S4). Runs once as a normal IDB
+ * transaction after the database opens (schema v3). Raw stored records are
+ * spread unchanged apart from the status fields, so the serialized blob fields
+ * survive byte-for-byte without re-serialization; other failed items are left
+ * alone. The marker is written in the same transaction, so a later failure
+ * with the same error stays failed and there is no retry loop.
+ */
+async function migrateOutboxPhotoMetadataRetryDb(db: IDBDatabase): Promise<void> {
+  if (!db.objectStoreNames.contains('outbox')) return
+  const storeNames = db.objectStoreNames.contains('meta') ? ['outbox', 'meta'] : ['outbox']
+  const tx = db.transaction(storeNames, 'readwrite')
+  try {
+    const outboxStore = tx.objectStore('outbox')
+    const records = await requestResult<unknown[]>(outboxStore.getAll() as IDBRequest<unknown[]>)
+    for (const record of records) {
+      if (!isPlainObject(record)) continue
+      if (record.status !== 'failed' || record.error !== 'PHOTO_METADATA_REJECTED') continue
+      if (typeof record.clientMutationId !== 'string') continue
+      outboxStore.put({
+        ...record,
+        status: 'pending',
+        error: null,
+        attempts: 0,
+        nextRetryAt: null,
+      })
+    }
+    if (db.objectStoreNames.contains('meta')) {
+      tx.objectStore('meta').put({ key: OUTBOX_PHOTO_RETRY_META_KEY, migrated: true })
+    }
+    await txDone(tx)
+  } catch (err) {
+    try {
+      tx.abort()
+    } catch {
+      // Transaction may already be done/aborted.
+    }
+    throw err
+  }
+}
+
 /** Read every record of an object store. */
 async function getAll<T>(tx: IDBTransaction, storeName: string): Promise<T[]> {
   const store = tx.objectStore(storeName)
@@ -2774,6 +2837,17 @@ export async function openCatalogueStore(options?: CatalogueStoreOptions): Promi
     const alreadyMigrated = await readEansMigratedMarker(connection)
     if (!alreadyMigrated && (needsEansMigration || (await hasLegacyEanRecords(connection)))) {
       await migrateEansToGroupsDb(connection)
+    }
+
+    // v2 -> v3 (E12-S4): once-only reset of waiting outbox photos that failed
+    // with the removed PHOTO_METADATA_REJECTED error. Gated on the requested
+    // schema version so test opens at older versions do not write the marker;
+    // the marker check is idempotent and retries an aborted migration.
+    if (version >= 3) {
+      const outboxPhotoRetryMigrated = await readOutboxPhotoRetryMarker(connection)
+      if (!outboxPhotoRetryMigrated) {
+        await migrateOutboxPhotoMetadataRetryDb(connection)
+      }
     }
 
     // Release the connection when another tab/context requests a version

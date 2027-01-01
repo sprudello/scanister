@@ -31,3 +31,4 @@ every ADR has exactly one row in the index below.
 | ADR-016 | Opt-in Open Food Facts contributions through the server | food-data | Accepted | [ADR-016](adr/ADR-016-opt-in-open-food-facts-contributions-through-the-server.md) |
 | ADR-017 | Standard edition type and flavour-scoped duplicate warnings | catalogue, offline, sync | Accepted | [ADR-017](adr/ADR-017-standard-edition-type-and-flavour-scoped-duplicates.md) |
 | ADR-018 | Multiple targets per EAN code | catalogue, sync | Accepted | [ADR-018](adr/ADR-018-multiple-targets-per-ean.md) |
+| ADR-019 | Server-side photo sanitising instead of metadata rejection | photos, security | Accepted | [ADR-019](adr/ADR-019-server-side-photo-sanitising.md) |

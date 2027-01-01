@@ -17,19 +17,19 @@ public class PhotoService {
 
   private final PhotoRepository photoRepository;
   private final EditionRepository editionRepository;
-  private final PhotoValidator photoValidator;
+  private final PhotoSanitizer photoSanitizer;
   private final PhotoProperties props;
   private final Clock clock;
 
   public PhotoService(
       PhotoRepository photoRepository,
       EditionRepository editionRepository,
-      PhotoValidator photoValidator,
+      PhotoSanitizer photoSanitizer,
       PhotoProperties props,
       Clock clock) {
     this.photoRepository = photoRepository;
     this.editionRepository = editionRepository;
-    this.photoValidator = photoValidator;
+    this.photoSanitizer = photoSanitizer;
     this.props = props;
     this.clock = clock;
   }
@@ -62,11 +62,15 @@ public class PhotoService {
     // Check sizes before buffering to avoid reading oversized parts into memory.
     if (fullFile.getSize() > props.getMaxBytes()) {
       throw new ApiException(
-          HttpStatus.BAD_REQUEST, "PHOTO_TOO_LARGE", "Photo exceeds the maximum size");
+          HttpStatus.BAD_REQUEST,
+          "PHOTO_TOO_LARGE",
+          "The photo is too large. Please choose a smaller photo.");
     }
     if (previewFile.getSize() > props.getPreviewMaxBytes()) {
       throw new ApiException(
-          HttpStatus.BAD_REQUEST, "PHOTO_TOO_LARGE", "Photo exceeds the maximum size");
+          HttpStatus.BAD_REQUEST,
+          "PHOTO_TOO_LARGE",
+          "The photo is too large. Please choose a smaller photo.");
     }
 
     byte[] fullBytes;
@@ -76,7 +80,9 @@ public class PhotoService {
       previewBytes = previewFile.getBytes();
     } catch (IOException e) {
       throw new ApiException(
-          HttpStatus.BAD_REQUEST, "PHOTO_INVALID_IMAGE", "Photo could not be read");
+          HttpStatus.BAD_REQUEST,
+          "PHOTO_INVALID_IMAGE",
+          "This photo could not be read. Please choose another photo or take a new one.");
     }
 
     return uploadBytes(editionId, fullBytes, previewBytes, userId);
@@ -136,8 +142,10 @@ public class PhotoService {
   }
 
   /**
-   * Shared implementation for preparing photo uploads: validates sizes and images, writes files to
-   * disk, and returns a prepared record. The editionId is used as-is without validation.
+   * Shared implementation for preparing photo uploads: validates input sizes, sanitises both images
+   * (decode, EXIF orientation, sRGB conversion, metadata-free JPEG re-encode; E12-S4) and writes
+   * only the sanitised bytes to disk, then returns a prepared record. The editionId is used as-is
+   * without validation.
    */
   private PhotoRepository.PhotoRecord prepareUploadBytesInternal(
       String editionId, byte[] fullBytes, byte[] previewBytes, String userId) {
@@ -145,8 +153,10 @@ public class PhotoService {
     checkSize(fullBytes, false);
     checkSize(previewBytes, true);
 
-    PhotoValidator.ValidatedImage full = photoValidator.validate(fullBytes, false);
-    PhotoValidator.ValidatedImage preview = photoValidator.validate(previewBytes, true);
+    PhotoSanitizer.SanitizedImage full = photoSanitizer.sanitize(fullBytes, false);
+    PhotoSanitizer.SanitizedImage preview = photoSanitizer.sanitize(previewBytes, true);
+    byte[] storedFull = full.jpeg();
+    byte[] storedPreview = preview.jpeg();
 
     Path dir = photosDir();
     String fileKey = UUID.randomUUID() + ".jpg";
@@ -154,7 +164,7 @@ public class PhotoService {
 
     try {
       Files.createDirectories(dir);
-      writeFile(dir.resolve(fileKey), fullBytes);
+      writeFile(dir.resolve(fileKey), storedFull);
     } catch (IOException e) {
       // A partial file may have been written: remove it so no orphan remains.
       deleteQuietly(dir.resolve(fileKey));
@@ -162,7 +172,7 @@ public class PhotoService {
           HttpStatus.INTERNAL_SERVER_ERROR, "PHOTO_STORAGE_FAILED", "Photo could not be stored");
     }
     try {
-      writeFile(dir.resolve(previewKey), previewBytes);
+      writeFile(dir.resolve(previewKey), storedPreview);
     } catch (IOException e) {
       // First file was written: remove both so no orphan remains.
       deleteQuietly(dir.resolve(fileKey));
@@ -178,8 +188,8 @@ public class PhotoService {
         userId,
         fileKey,
         previewKey,
-        fullBytes.length,
-        previewBytes.length,
+        storedFull.length,
+        storedPreview.length,
         full.width(),
         full.height(),
         false,
@@ -263,7 +273,9 @@ public class PhotoService {
     }
     if (bytes.length > maxBytes) {
       throw new ApiException(
-          HttpStatus.BAD_REQUEST, "PHOTO_TOO_LARGE", "Photo exceeds the maximum size");
+          HttpStatus.BAD_REQUEST,
+          "PHOTO_TOO_LARGE",
+          "The photo is too large. Please choose a smaller photo.");
     }
   }
 

@@ -481,6 +481,8 @@ export const en = {
       tooLarge: 'This image file is too large. Please choose a smaller photo.',
       tooSmall: 'This photo is too small. Please take a new photo.',
       decodeFailed: 'Could not read this image. Please choose another photo.',
+      unsupportedFormat:
+        "This photo format isn't supported on this device. Please take the photo with the camera or choose a JPG photo.",
       compressionFailed: 'Could not compress this photo. Please try again.',
       previewFailed: 'Could not create the preview. Please try again.',
     },
@@ -1003,10 +1005,11 @@ export const en = {
     errors: {
       NETWORK_ERROR: 'Offline — will retry when online.',
       VALIDATION_ERROR: 'This item could not be saved.',
-      PHOTO_TOO_LARGE: 'The photo is too large.',
-      PHOTO_INVALID_IMAGE: 'The photo could not be read.',
-      PHOTO_INVALID_TYPE: 'Only JPEG photos are accepted.',
-      PHOTO_METADATA_REJECTED: 'The photo contains metadata and was rejected.',
+      PHOTO_TOO_LARGE: 'The photo is too large. Please choose a smaller photo.',
+      PHOTO_INVALID_IMAGE:
+        'This photo could not be read. Please choose another photo or take a new one.',
+      PHOTO_INVALID_TYPE:
+        'This photo format is not supported. Please choose a JPG, PNG or WebP photo.',
       DUPLICATE_BRAND: 'This brand already exists.',
       DUPLICATE_FLAVOUR: 'This flavour already exists.',
       DUPLICATE_EDITION: 'This edition already exists.',
@@ -1015,7 +1018,8 @@ export const en = {
       FLAVOUR_NOT_FOUND: 'This flavour no longer exists.',
       BRAND_NOT_FOUND: 'This brand no longer exists.',
       EAN_NOT_FOUND: 'This barcode could not be found.',
-      PHOTO_DIMENSION_INVALID: 'The photo has invalid dimensions.',
+      PHOTO_DIMENSION_INVALID:
+        'The photo dimensions are not supported. Please choose another photo.',
       PHOTO_STORAGE_FAILED: 'The photo could not be stored.',
       INVALID_REQUEST: 'This item could not be saved.',
       UNAUTHENTICATED: 'Please sign in again.',

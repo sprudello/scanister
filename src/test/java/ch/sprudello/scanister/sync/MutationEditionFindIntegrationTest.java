@@ -18,6 +18,8 @@ import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -426,7 +428,8 @@ class MutationEditionFindIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
-    // Valid base64 but not a JPEG -> 400 PHOTO_INVALID_TYPE.
+    // Valid base64 but not an image (PNG is accepted now, so use plain text bytes) -> 400
+    // PHOTO_INVALID_TYPE.
     mockMvc
         .perform(
             post("/api/sync/mutations")
@@ -437,9 +440,14 @@ class MutationEditionFindIntegrationTest {
                         UUID.randomUUID().toString(),
                         "CREATE_EDITION_FIND",
                         "{\"flavourId\":\"" + flavourId + "\",\"name\":\"Original 330ml\"}",
-                        photoJsonWithFullBytes(pngBytes(), jpegBytes(200, 150)))))
+                        photoJsonWithFullBytes(
+                            "not an image".getBytes(StandardCharsets.UTF_8), jpegBytes(200, 150)))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo format is not supported. Please choose a JPG, PNG or WebP photo."));
 
     // No rows or files created.
     assertThat(countRows("editions")).isZero();
@@ -972,14 +980,71 @@ class MutationEditionFindIntegrationTest {
     assertThat(listPhotosDir()).isEmpty();
   }
 
-  // --- 18. Invalid photo metadata (EXIF) returns 400 and creates nothing ---
+  // --- 18. Photo with EXIF/GPS metadata is accepted and stored sanitised ---
 
   @Test
-  void invalidPhotoMetadataReturns400() throws Exception {
+  void exifGpsPhotoAcceptedAndStoredSanitised() throws Exception {
     String flavourId = createFlavourViaHttp(aliceCookie);
 
-    // Create a JPEG with EXIF metadata (APP1 segment).
-    byte[] jpegWithExif = insertSegment(jpegBytes(800, 600), 0xE1, exifPayload());
+    // Real iPhone fixture with GPS/EXIF metadata: accepted, edition+find+photo created.
+    String response =
+        postMutation(
+            aliceCookie,
+            mutationBody(
+                UUID.randomUUID().toString(),
+                "CREATE_EDITION_FIND",
+                "{\"flavourId\":\"" + flavourId + "\",\"name\":\"Gps Edition\"}",
+                photoJsonWithFullBytes(fixture("iphone-gps.jpg"), jpegBytes(200, 150))),
+            "applied");
+    String photoId = (String) JsonPath.read(response, "$.result.find.photoId");
+    assertThat(photoId).isNotBlank();
+    assertThat(countRows("editions")).isEqualTo(1);
+    assertThat(countRows("photos")).isEqualTo(1);
+    assertThat(countRows("finds")).isEqualTo(1);
+    assertThat(listPhotosDir()).hasSize(2);
+
+    String fileKey =
+        jdbcTemplate.queryForObject(
+            "SELECT file_key FROM photos WHERE id = ?", String.class, photoId);
+    String previewKey =
+        jdbcTemplate.queryForObject(
+            "SELECT preview_key FROM photos WHERE id = ?", String.class, photoId);
+    byte[] storedFull = Files.readAllBytes(PHOTOS_DIR.resolve(fileKey));
+    byte[] storedPreview = Files.readAllBytes(PHOTOS_DIR.resolve(previewKey));
+    assertSanitised(storedFull);
+    assertSanitised(storedPreview);
+    assertThat(storedFull.length).isBetween(1, 307200);
+    assertThat(storedPreview.length).isBetween(1, 30720);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT bytes FROM photos WHERE id = ?", Integer.class, photoId))
+        .isEqualTo(storedFull.length);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT preview_bytes FROM photos WHERE id = ?", Integer.class, photoId))
+        .isEqualTo(storedPreview.length);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT width FROM photos WHERE id = ?", Integer.class, photoId))
+        .isEqualTo(800);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT height FROM photos WHERE id = ?", Integer.class, photoId))
+        .isEqualTo(600);
+  }
+
+  @Test
+  void brokenPhotoReturns400AndCreatesNothing() throws Exception {
+    String flavourId = createFlavourViaHttp(aliceCookie);
+
+    // JPEG magic but no decodable image -> 400 PHOTO_INVALID_IMAGE, nothing created.
+    byte[] broken = new byte[64];
+    broken[0] = (byte) 0xFF;
+    broken[1] = (byte) 0xD8;
+    broken[2] = (byte) 0xFF;
+    for (int i = 3; i < broken.length; i++) {
+      broken[i] = (byte) (i % 251);
+    }
 
     mockMvc
         .perform(
@@ -990,10 +1055,14 @@ class MutationEditionFindIntegrationTest {
                     mutationBody(
                         UUID.randomUUID().toString(),
                         "CREATE_EDITION_FIND",
-                        "{\"flavourId\":\"" + flavourId + "\",\"name\":\"Exif Edition\"}",
-                        photoJsonWithFullBytes(jpegWithExif, jpegBytes(200, 150)))))
+                        "{\"flavourId\":\"" + flavourId + "\",\"name\":\"Broken Edition\"}",
+                        photoJsonWithFullBytes(broken, jpegBytes(200, 150)))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_METADATA_REJECTED"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_IMAGE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo could not be read. Please choose another photo or take a new one."));
 
     // No rows or files created.
     assertThat(countRows("editions")).isZero();
@@ -1539,6 +1608,82 @@ class MutationEditionFindIntegrationTest {
             .getResponse()
             .getContentAsString();
     return (String) JsonPath.read(editionBody, "$.id");
+  }
+
+  private static byte[] fixture(String name) throws IOException {
+    try (InputStream in =
+        MutationEditionFindIntegrationTest.class.getResourceAsStream("/photos/" + name)) {
+      assertThat(in).as("fixture /photos/%s", name).isNotNull();
+      return in.readAllBytes();
+    }
+  }
+
+  /**
+   * Asserts a stored file is a metadata-free JPEG: SOI/EOI, only APP0 plus image segments before
+   * SOS, and no metadata markers in the header before SOS. The ASCII search is restricted to the
+   * header because compressed scan data after SOS can contain any short byte sequence by chance.
+   */
+  private static void assertSanitised(byte[] bytes) {
+    assertThat(bytes.length).isGreaterThan(10);
+    assertThat(bytes[0] & 0xFF).isEqualTo(0xFF);
+    assertThat(bytes[1] & 0xFF).isEqualTo(0xD8);
+    assertThat(bytes[bytes.length - 2] & 0xFF).isEqualTo(0xFF);
+    assertThat(bytes[bytes.length - 1] & 0xFF).isEqualTo(0xD9);
+    int headerEnd = bytes.length;
+    int i = 2;
+    while (i + 1 < bytes.length) {
+      assertThat(bytes[i] & 0xFF).as("marker prefix at %d", i).isEqualTo(0xFF);
+      int markerPos = i + 1;
+      while (markerPos < bytes.length && (bytes[markerPos] & 0xFF) == 0xFF) {
+        markerPos++;
+      }
+      assertThat(markerPos).isLessThan(bytes.length);
+      int marker = bytes[markerPos] & 0xFF;
+      if (marker == 0xD9 || marker == 0xDA) {
+        headerEnd = i; // EOI or SOS: entropy data follows.
+        break;
+      }
+      if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
+        i = markerPos + 1;
+        continue;
+      }
+      assertThat(marker == 0xE0 || marker == 0xDB || marker == 0xC4 || isSofMarkerValue(marker))
+          .as("only APP0 (E0) plus image segments allowed, found FF %02X", marker)
+          .isTrue();
+      int afterMarker = markerPos + 1;
+      assertThat(afterMarker + 1).isLessThan(bytes.length);
+      int segmentLength = ((bytes[afterMarker] & 0xFF) << 8) | (bytes[afterMarker + 1] & 0xFF);
+      assertThat(segmentLength).isGreaterThanOrEqualTo(2);
+      i = afterMarker + segmentLength;
+    }
+    assertThat(containsBytes(bytes, headerEnd, "Exif\u0000\u0000".getBytes(StandardCharsets.UTF_8)))
+        .isFalse();
+    assertThat(
+            containsBytes(bytes, headerEnd, "http://ns.adobe.com".getBytes(StandardCharsets.UTF_8)))
+        .isFalse();
+    assertThat(containsBytes(bytes, headerEnd, "ICC_PROFILE".getBytes(StandardCharsets.UTF_8)))
+        .isFalse();
+    assertThat(containsBytes(bytes, headerEnd, "GPS".getBytes(StandardCharsets.UTF_8))).isFalse();
+  }
+
+  private static boolean isSofMarkerValue(int marker) {
+    return (marker >= 0xC0 && marker <= 0xC3)
+        || (marker >= 0xC5 && marker <= 0xC7)
+        || (marker >= 0xC9 && marker <= 0xCB)
+        || (marker >= 0xCD && marker <= 0xCF);
+  }
+
+  private static boolean containsBytes(byte[] haystack, int limit, byte[] needle) {
+    outer:
+    for (int i = 0; i + needle.length <= limit; i++) {
+      for (int j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          continue outer;
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   private int countRows(String table) {

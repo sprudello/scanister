@@ -17,8 +17,10 @@ import ch.sprudello.scanister.auth.Timestamps;
 import ch.sprudello.scanister.auth.UserRepository;
 import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -219,8 +221,9 @@ class PhotosIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.editionId").value(editionId))
             .andExpect(jsonPath("$.userId").value(bobId))
-            .andExpect(jsonPath("$.bytes").value(full.length))
-            .andExpect(jsonPath("$.previewBytes").value(preview.length))
+            // Sanitised sizes, not the input sizes: bounded by the storage caps.
+            .andExpect(jsonPath("$.bytes").isNumber())
+            .andExpect(jsonPath("$.previewBytes").isNumber())
             .andExpect(jsonPath("$.width").value(800))
             .andExpect(jsonPath("$.height").value(600))
             .andExpect(jsonPath("$.isTitle").value(false))
@@ -231,6 +234,9 @@ class PhotosIntegrationTest {
 
     String id = jsonPathValue(body, "id");
     assertThat(id).isNotBlank();
+    // Sanitised sizes are bounded by the storage caps (not equal to the input sizes).
+    assertThat(jsonIntValue(body, "bytes")).isBetween(1, 307200);
+    assertThat(jsonIntValue(body, "previewBytes")).isBetween(1, 30720);
 
     // Files exist under the photos dir with random UUID names, not the client filename.
     List<Path> files = listPhotosDir();
@@ -260,6 +266,7 @@ class PhotosIntegrationTest {
     Integer isTitle =
         jdbcTemplate.queryForObject("SELECT is_title FROM photos WHERE id = ?", Integer.class, id);
     assertThat(isTitle).isEqualTo(0);
+    assertDbMatchesStoredFiles(id, 800, 600);
   }
 
   // --- Authenticated delivery ---
@@ -284,13 +291,24 @@ class PhotosIntegrationTest {
     String id = jsonPathValue(body, "id");
     createdFiles.addAll(listPhotosDir());
 
+    // GET returns the stored sanitised bytes, not the original upload bytes.
+    byte[] storedFull = storedBytes(id, false);
+    byte[] storedPreview = storedBytes(id, true);
+    assertThat(storedFull).isNotEqualTo(full);
+    assertSanitised(storedFull, true);
+    assertSanitised(storedPreview, true);
+    assertThat(decode(storedFull).getWidth()).isEqualTo(800);
+    assertThat(decode(storedFull).getHeight()).isEqualTo(600);
+    assertThat(decode(storedPreview).getWidth()).isEqualTo(200);
+    assertThat(decode(storedPreview).getHeight()).isEqualTo(150);
+
     mockMvc
         .perform(get("/api/photos/" + id).cookie(aliceCookie))
         .andExpect(status().isOk())
         .andExpect(header().string("Content-Type", "image/jpeg"))
         .andExpect(header().string("Cache-Control", "private, max-age=300"))
         .andExpect(header().string("X-Content-Type-Options", "nosniff"))
-        .andExpect(content().bytes(full));
+        .andExpect(content().bytes(storedFull));
 
     mockMvc
         .perform(get("/api/photos/" + id + "/preview").cookie(bobCookie))
@@ -298,47 +316,62 @@ class PhotosIntegrationTest {
         .andExpect(header().string("Content-Type", "image/jpeg"))
         .andExpect(header().string("Cache-Control", "private, max-age=300"))
         .andExpect(header().string("X-Content-Type-Options", "nosniff"))
-        .andExpect(content().bytes(preview));
+        .andExpect(content().bytes(storedPreview));
   }
 
   // --- Type validation ---
 
   @Test
-  void pngUploadRejectedAsInvalidType() throws Exception {
+  void pngUploadAcceptedAndStoredAsSanitisedJpeg() throws Exception {
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     ImageIO.write(new BufferedImage(800, 600, BufferedImage.TYPE_INT_RGB), "png", baos);
     byte[] png = baos.toByteArray();
 
-    mockMvc
-        .perform(
-            multipart("/api/photos")
-                .cookie(aliceCookie)
-                .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.png", null, png))
-                .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"));
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(new MockMultipartFile("file", "photo.png", null, png))
+                    .file(
+                        new MockMultipartFile(
+                            "preview", "preview.jpg", null, solidJpegBytes(200, 150, 30, 60, 220))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.width").value(800))
+            .andExpect(jsonPath("$.height").value(600))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
+    createdFiles.addAll(listPhotosDir());
+    byte[] stored = storedBytes(id, false);
+    assertSanitised(stored, true);
+    assertThat(decode(stored).getWidth()).isEqualTo(800);
+    assertThat(decode(stored).getHeight()).isEqualTo(600);
+    assertDbMatchesStoredFiles(id, 800, 600);
   }
 
-  // --- Metadata rejection ---
+  // --- Metadata is sanitised, not rejected ---
 
   @Test
-  void jpegWithExifApp1SegmentRejected() throws Exception {
-    byte[] withExif = insertSegment(jpegBytes(800, 600), 0xE1, exifPayload());
-    expectMetadataRejected(withExif);
+  void jpegWithExifApp1SegmentAcceptedAndSanitised() throws Exception {
+    byte[] withExif = insertSegment(solidJpegBytes(800, 600, 220, 30, 30), 0xE1, exifPayload());
+    expectSanitisedAccepted(withExif, 800, 600);
   }
 
   @Test
-  void jpegWithXmpApp1SegmentRejected() throws Exception {
+  void jpegWithXmpApp1SegmentAcceptedAndSanitised() throws Exception {
     byte[] payload = "http://ns.adobe.com/xap/1.0/\u0000".getBytes(StandardCharsets.UTF_8);
-    byte[] withXmp = insertSegment(jpegBytes(800, 600), 0xE1, payload);
-    expectMetadataRejected(withXmp);
+    byte[] withXmp = insertSegment(solidJpegBytes(800, 600, 220, 30, 30), 0xE1, payload);
+    expectSanitisedAccepted(withXmp, 800, 600);
   }
 
   @Test
-  void jpegWithComSegmentRejected() throws Exception {
-    byte[] withCom = insertSegment(jpegBytes(800, 600), 0xFE, "created by test".getBytes());
-    expectMetadataRejected(withCom);
+  void jpegWithComSegmentAcceptedAndSanitised() throws Exception {
+    byte[] withCom =
+        insertSegment(solidJpegBytes(800, 600, 220, 30, 30), 0xFE, "created by test".getBytes());
+    expectSanitisedAccepted(withCom, 800, 600);
   }
 
   @Test
@@ -350,41 +383,60 @@ class PhotosIntegrationTest {
     // 0.9).
     byte[] withIcc = java.util.Base64.getDecoder().decode(CHROMIUM_ICC_JPEG_BASE64);
 
-    mockMvc
-        .perform(
-            multipart("/api/photos")
-                .cookie(aliceCookie)
-                .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.jpg", null, withIcc))
-                .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.width").value(400))
-        .andExpect(jsonPath("$.height").value(400))
-        .andExpect(jsonPath("$.bytes").value(withIcc.length));
-
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(new MockMultipartFile("file", "photo.jpg", null, withIcc))
+                    .file(
+                        new MockMultipartFile(
+                            "preview", "preview.jpg", null, solidJpegBytes(200, 150, 30, 60, 220))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.width").value(400))
+            .andExpect(jsonPath("$.height").value(400))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
     createdFiles.addAll(listPhotosDir());
+    // Stored file has no ICC (or any other metadata) segment.
+    assertSanitised(storedBytes(id, false), true);
+    assertDbMatchesStoredFiles(id, 400, 400);
   }
 
   @Test
-  void jpegWithNonIccApp2SegmentRejected() throws Exception {
-    // APP2 without the ICC_PROFILE signature is still metadata and must be rejected.
-    byte[] withApp2 = insertSegment(jpegBytes(800, 600), 0xE2, "NOTICC_PROFILE_DATA".getBytes());
-    expectMetadataRejected(withApp2);
+  void jpegWithNonIccApp2SegmentAcceptedAndSanitised() throws Exception {
+    // APP2 without the ICC_PROFILE signature is metadata: accepted, then stripped.
+    byte[] withApp2 =
+        insertSegment(
+            solidJpegBytes(800, 600, 220, 30, 30), 0xE2, "NOTICC_PROFILE_DATA".getBytes());
+    expectSanitisedAccepted(withApp2, 800, 600);
   }
 
-  private void expectMetadataRejected(byte[] bytes) throws Exception {
-    mockMvc
-        .perform(
-            multipart("/api/photos")
-                .cookie(aliceCookie)
-                .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.jpg", null, bytes))
-                .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_METADATA_REJECTED"));
-
-    // Track any files that may have been written (should be none for rejected uploads).
+  private void expectSanitisedAccepted(byte[] bytes, int width, int height) throws Exception {
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(new MockMultipartFile("file", "photo.jpg", null, bytes))
+                    .file(
+                        new MockMultipartFile(
+                            "preview", "preview.jpg", null, solidJpegBytes(200, 150, 30, 60, 220))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.width").value(width))
+            .andExpect(jsonPath("$.height").value(height))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
     createdFiles.addAll(listPhotosDir());
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    assertDbMatchesStoredFiles(id, width, height);
   }
 
   // --- Corrupt / fake images ---
@@ -408,7 +460,11 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, fake))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_IMAGE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_IMAGE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo could not be read. Please choose another photo or take a new one."));
   }
 
   @Test
@@ -434,7 +490,10 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, jpeg))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_DIMENSION_INVALID"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_DIMENSION_INVALID"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value("The photo dimensions are not supported. Please choose another photo."));
   }
 
   @Test
@@ -469,9 +528,9 @@ class PhotosIntegrationTest {
   }
 
   @Test
-  void fillBytesBeforeExifSegmentRejected() throws Exception {
-    // Insert FF FF E1 (fill byte + APP1 Exif) and verify it is rejected.
-    byte[] jpeg = jpegBytes(800, 600);
+  void fillBytesBeforeExifSegmentAcceptedAndSanitised() throws Exception {
+    // Insert FF FF E1 (fill byte + APP1 Exif) and verify it is accepted and cleaned.
+    byte[] jpeg = solidJpegBytes(800, 600, 220, 30, 30);
 
     // Build the inserted segment: FF (fill) + FF E1 (APP1 marker) + length (2) + "Exif\0\0" +
     // padding.
@@ -497,33 +556,54 @@ class PhotosIntegrationTest {
     System.arraycopy(insert, 0, withExif, 2, insert.length);
     System.arraycopy(jpeg, 2, withExif, 2 + insert.length, jpeg.length - 2);
 
-    mockMvc
-        .perform(
-            multipart("/api/photos")
-                .cookie(aliceCookie)
-                .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.jpg", null, withExif))
-                .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_METADATA_REJECTED"));
+    expectSanitisedAccepted(withExif, 800, 600);
   }
 
   @Test
-  void pngWithJpegFilenameAndContentTypeRejected() throws Exception {
-    // PNG bytes with JPEG filename and Content-Type must still be rejected (never trust metadata).
+  void pngWithJpegFilenameAndContentTypeAcceptedByContentSniffing() throws Exception {
+    // PNG bytes with a JPEG filename and Content-Type are accepted: content sniffing wins.
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     ImageIO.write(new BufferedImage(800, 600, BufferedImage.TYPE_INT_RGB), "png", baos);
     byte[] png = baos.toByteArray();
 
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(new MockMultipartFile("file", "photo.jpg", "image/jpeg", png))
+                    .file(
+                        new MockMultipartFile(
+                            "preview", "preview.jpg", null, solidJpegBytes(200, 150, 30, 60, 220))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.width").value(800))
+            .andExpect(jsonPath("$.height").value(600))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
+    createdFiles.addAll(listPhotosDir());
+    assertSanitised(storedBytes(id, false), true);
+    assertDbMatchesStoredFiles(id, 800, 600);
+  }
+
+  @Test
+  void textBytesWithJpegFilenameRejectedAsInvalidType() throws Exception {
+    byte[] text = "this is not an image".getBytes(StandardCharsets.UTF_8);
     mockMvc
         .perform(
             multipart("/api/photos")
                 .cookie(aliceCookie)
                 .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.jpg", "image/jpeg", png))
+                .file(new MockMultipartFile("file", "photo.jpg", "image/jpeg", text))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo format is not supported. Please choose a JPG, PNG or WebP photo."));
   }
 
   @Test
@@ -545,44 +625,237 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, jpeg))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_IMAGE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_IMAGE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo could not be read. Please choose another photo or take a new one."));
   }
 
   @Test
-  void previewWithExifSegmentRejected() throws Exception {
-    // Preview with APP1 Exif must be rejected.
-    byte[] previewWithExif = insertSegment(jpegBytes(200, 150), 0xE1, exifPayload());
+  void previewWithExifSegmentAcceptedAndSanitised() throws Exception {
+    // Preview with APP1 Exif is accepted and the stored preview is cleaned.
+    byte[] previewWithExif =
+        insertSegment(solidJpegBytes(200, 150, 30, 60, 220), 0xE1, exifPayload());
 
-    mockMvc
-        .perform(
-            multipart("/api/photos")
-                .cookie(aliceCookie)
-                .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.jpg", null, jpegBytes(800, 600)))
-                .file(new MockMultipartFile("preview", "preview.jpg", null, previewWithExif)))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_METADATA_REJECTED"));
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(
+                        new MockMultipartFile(
+                            "file", "photo.jpg", null, solidJpegBytes(800, 600, 220, 30, 30)))
+                    .file(new MockMultipartFile("preview", "preview.jpg", null, previewWithExif)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.width").value(800))
+            .andExpect(jsonPath("$.height").value(600))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
+    createdFiles.addAll(listPhotosDir());
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    assertDbMatchesStoredFiles(id, 800, 600);
   }
 
   @Test
-  void trailingBytesAfterEoiRejected() throws Exception {
-    byte[] jpeg = jpegBytes(800, 600);
-    // Append garbage after the EOI marker: strict ending check must reject it.
+  void trailingBytesAfterEoiAcceptedAndDropped() throws Exception {
+    byte[] jpeg = solidJpegBytes(800, 600, 220, 30, 30);
+    // Append garbage after the EOI marker: it must be dropped, not stored.
     byte[] withTrailing = new byte[jpeg.length + 8];
     System.arraycopy(jpeg, 0, withTrailing, 0, jpeg.length);
     for (int i = 0; i < 8; i++) {
       withTrailing[jpeg.length + i] = (byte) (0x41 + i);
     }
 
-    mockMvc
-        .perform(
-            multipart("/api/photos")
-                .cookie(aliceCookie)
-                .param("editionId", editionId)
-                .file(new MockMultipartFile("file", "photo.jpg", null, withTrailing))
-                .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_IMAGE"));
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(new MockMultipartFile("file", "photo.jpg", null, withTrailing))
+                    .file(
+                        new MockMultipartFile(
+                            "preview", "preview.jpg", null, solidJpegBytes(200, 150, 30, 60, 220))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.width").value(800))
+            .andExpect(jsonPath("$.height").value(600))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
+    createdFiles.addAll(listPhotosDir());
+    byte[] stored = storedBytes(id, false);
+    assertSanitised(stored, true);
+    assertThat(stored[stored.length - 2] & 0xFF).isEqualTo(0xFF);
+    assertThat(stored[stored.length - 1] & 0xFF).isEqualTo(0xD9);
+    assertDbMatchesStoredFiles(id, 800, 600);
+  }
+
+  // --- Real fixture files (sanitising pipeline) ---
+
+  @Test
+  void safariCanvasExifFixtureAcceptedSanitisedAndColoursPreserved() throws Exception {
+    String id = uploadFixture("safari-canvas-exif.jpg");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(800);
+    assertThat(image.getHeight()).isEqualTo(600);
+    assertPixelNear(image, 100, 300, 220, 30, 30, 30);
+    assertPixelNear(image, 700, 300, 30, 200, 40, 30);
+    assertDbMatchesStoredFiles(id, 800, 600);
+  }
+
+  @Test
+  void iphoneGpsFixtureAcceptedSanitisedAndColoursPreserved() throws Exception {
+    String id = uploadFixture("iphone-gps.jpg");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(800);
+    assertThat(image.getHeight()).isEqualTo(600);
+    assertPixelNear(image, 100, 100, 30, 60, 220, 30);
+    assertPixelNear(image, 400, 300, 235, 215, 30, 30);
+    assertDbMatchesStoredFiles(id, 800, 600);
+  }
+
+  @Test
+  void displayP3FixtureConvertedToSrgb() throws Exception {
+    String id = uploadFixture("iphone-displayp3.jpg");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertPixelNear(image, 200, 150, 200, 100, 50, 12);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void pngDisplayP3FixtureConvertedToSrgb() throws Exception {
+    String id = uploadFixture("png-displayp3.png");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertPixelNear(image, 10, 10, 200, 100, 50, 12);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void allEightOrientationsAppliedOnce() throws Exception {
+    for (int orientation = 1; orientation <= 8; orientation++) {
+      String id = uploadFixture("orient-" + orientation + ".jpg");
+      int expectedWidth = orientation >= 5 ? 300 : 400;
+      int expectedHeight = orientation >= 5 ? 400 : 300;
+      assertSanitised(storedBytes(id, false), true);
+      assertSanitised(storedBytes(id, true), true);
+      BufferedImage image = decode(storedBytes(id, false));
+      assertThat(image.getWidth()).as("orientation %d width", orientation).isEqualTo(expectedWidth);
+      assertThat(image.getHeight())
+          .as("orientation %d height", orientation)
+          .isEqualTo(expectedHeight);
+      assertQuadrantLayout(image, 400, 300, orientation);
+      assertDbMatchesStoredFiles(id, expectedWidth, expectedHeight);
+    }
+  }
+
+  @Test
+  void brokenExifFixtureAcceptedWithOrientationOne() throws Exception {
+    String id = uploadFixture("broken-exif.jpg");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertQuadrantLayout(image, 400, 300, 1);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void xmpIptcFixtureAcceptedAndCleaned() throws Exception {
+    String id = uploadFixture("xmp-iptc.jpg");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertQuadrantLayout(image, 400, 300, 1);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void pngMetadataFixtureStoredAsOrientedSanitisedJpeg() throws Exception {
+    String id = uploadFixture("png-metadata.png");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertQuadrantLayout(image, 300, 400, 6);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void webpMetadataFixtureStoredAsOrientedSanitisedJpeg() throws Exception {
+    String id = uploadFixture("webp-metadata.webp");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertQuadrantLayout(image, 300, 400, 6);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void noMetadataFixtureAcceptedAndCleaned() throws Exception {
+    String id = uploadFixture("no-metadata.jpg");
+    assertSanitised(storedBytes(id, false), true);
+    assertSanitised(storedBytes(id, true), true);
+    BufferedImage image = decode(storedBytes(id, false));
+    assertThat(image.getWidth()).isEqualTo(400);
+    assertThat(image.getHeight()).isEqualTo(300);
+    assertQuadrantLayout(image, 400, 300, 1);
+    assertDbMatchesStoredFiles(id, 400, 300);
+  }
+
+  @Test
+  void heicFixtureRejectedAsInvalidType() throws Exception {
+    expectFixtureRejected(
+        "heic.heic",
+        "PHOTO_INVALID_TYPE",
+        "This photo format is not supported. Please choose a JPG, PNG or WebP photo.");
+  }
+
+  @Test
+  void tooBigDimsFixtureRejectedAsDimensionInvalid() throws Exception {
+    expectFixtureRejected(
+        "too-big-dims.jpg",
+        "PHOTO_DIMENSION_INVALID",
+        "The photo dimensions are not supported. Please choose another photo.");
+  }
+
+  @Test
+  void truncatedHeaderFixtureRejectedAsInvalidImage() throws Exception {
+    expectFixtureRejected(
+        "truncated-header.jpg",
+        "PHOTO_INVALID_IMAGE",
+        "This photo could not be read. Please choose another photo or take a new one.");
+  }
+
+  @Test
+  void notAnImageFixtureRejectedAsInvalidType() throws Exception {
+    expectFixtureRejected(
+        "not-an-image.bin",
+        "PHOTO_INVALID_TYPE",
+        "This photo format is not supported. Please choose a JPG, PNG or WebP photo.");
   }
 
   // --- Size limits ---
@@ -602,7 +875,10 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, tooLarge))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_TOO_LARGE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_TOO_LARGE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value("The photo is too large. Please choose a smaller photo."));
   }
 
   @Test
@@ -620,7 +896,10 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, jpegBytes(800, 600)))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, tooLarge)))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_TOO_LARGE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_TOO_LARGE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value("The photo is too large. Please choose a smaller photo."));
   }
 
   @Test
@@ -640,7 +919,10 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, huge))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_TOO_LARGE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_TOO_LARGE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value("The photo is too large. Please choose a smaller photo."));
   }
 
   // --- Dimension validation ---
@@ -655,7 +937,10 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, jpegBytes(32, 32)))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_DIMENSION_INVALID"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_DIMENSION_INVALID"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value("The photo dimensions are not supported. Please choose another photo."));
   }
 
   @Test
@@ -668,7 +953,10 @@ class PhotosIntegrationTest {
                 .file(new MockMultipartFile("file", "photo.jpg", null, jpegBytes(3000, 100)))
                 .file(new MockMultipartFile("preview", "preview.jpg", null, jpegBytes(200, 150))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_DIMENSION_INVALID"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_DIMENSION_INVALID"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value("The photo dimensions are not supported. Please choose another photo."));
   }
 
   @Test
@@ -836,6 +1124,278 @@ class PhotosIntegrationTest {
     } finally {
       Files.deleteIfExists(secret);
     }
+  }
+
+  // --- Fixture / sanitised-storage helpers ---
+
+  private static byte[] fixture(String name) throws IOException {
+    try (InputStream in = PhotosIntegrationTest.class.getResourceAsStream("/photos/" + name)) {
+      assertThat(in).as("fixture /photos/%s", name).isNotNull();
+      return in.readAllBytes();
+    }
+  }
+
+  /** Uploads a fixture as {@code file} with a plain solid-colour JPEG preview; returns the id. */
+  private String uploadFixture(String name) throws Exception {
+    String body =
+        mockMvc
+            .perform(
+                multipart("/api/photos")
+                    .cookie(aliceCookie)
+                    .param("editionId", editionId)
+                    .file(new MockMultipartFile("file", name, null, fixture(name)))
+                    .file(
+                        new MockMultipartFile(
+                            "preview", "preview.jpg", null, solidJpegBytes(800, 600, 30, 60, 220))))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String id = jsonPathValue(body, "id");
+    createdFiles.addAll(listPhotosDir());
+    return id;
+  }
+
+  private void expectFixtureRejected(String name, String code, String message) throws Exception {
+    mockMvc
+        .perform(
+            multipart("/api/photos")
+                .cookie(aliceCookie)
+                .param("editionId", editionId)
+                .file(new MockMultipartFile("file", name, null, fixture(name)))
+                .file(
+                    new MockMultipartFile(
+                        "preview", "preview.jpg", null, solidJpegBytes(800, 600, 30, 60, 220))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value(code))
+        .andExpect(jsonPath("$.error.message").value(message));
+    assertThat(listPhotosDir()).isEmpty();
+  }
+
+  private byte[] storedBytes(String id, boolean preview) throws IOException {
+    String key =
+        jdbcTemplate.queryForObject(
+            preview
+                ? "SELECT preview_key FROM photos WHERE id = ?"
+                : "SELECT file_key FROM photos WHERE id = ?",
+            String.class,
+            id);
+    return Files.readAllBytes(PHOTOS_DIR.resolve(key));
+  }
+
+  private void assertDbMatchesStoredFiles(String id, int width, int height) throws IOException {
+    byte[] full = storedBytes(id, false);
+    byte[] preview = storedBytes(id, true);
+    assertThat(full.length).isBetween(1, 307200);
+    assertThat(preview.length).isBetween(1, 30720);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT bytes FROM photos WHERE id = ?", Integer.class, id))
+        .isEqualTo(full.length);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT preview_bytes FROM photos WHERE id = ?", Integer.class, id))
+        .isEqualTo(preview.length);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT width FROM photos WHERE id = ?", Integer.class, id))
+        .isEqualTo(width);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT height FROM photos WHERE id = ?", Integer.class, id))
+        .isEqualTo(height);
+  }
+
+  /**
+   * Asserts a stored file is a metadata-free JPEG: SOI/EOI, only APP0 plus image segments before
+   * SOS, and (when {@code checkAscii}) no metadata markers in the header before SOS. The ASCII
+   * search is restricted to the header because compressed scan data after SOS can contain any short
+   * byte sequence by chance.
+   */
+  private static void assertSanitised(byte[] bytes, boolean checkAscii) {
+    assertThat(bytes.length).isGreaterThan(10);
+    assertThat(bytes[0] & 0xFF).isEqualTo(0xFF);
+    assertThat(bytes[1] & 0xFF).isEqualTo(0xD8);
+    assertThat(bytes[bytes.length - 2] & 0xFF).isEqualTo(0xFF);
+    assertThat(bytes[bytes.length - 1] & 0xFF).isEqualTo(0xD9);
+    int headerEnd = bytes.length;
+    int i = 2;
+    while (i + 1 < bytes.length) {
+      assertThat(bytes[i] & 0xFF).as("marker prefix at %d", i).isEqualTo(0xFF);
+      int markerPos = i + 1;
+      while (markerPos < bytes.length && (bytes[markerPos] & 0xFF) == 0xFF) {
+        markerPos++;
+      }
+      assertThat(markerPos).isLessThan(bytes.length);
+      int marker = bytes[markerPos] & 0xFF;
+      if (marker == 0xD9 || marker == 0xDA) {
+        headerEnd = i; // EOI or SOS: entropy data follows.
+        break;
+      }
+      if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
+        i = markerPos + 1;
+        continue;
+      }
+      assertThat(marker == 0xE0 || marker == 0xDB || marker == 0xC4 || isSofMarkerValue(marker))
+          .as("only APP0 (E0) plus image segments allowed, found FF %02X", marker)
+          .isTrue();
+      int afterMarker = markerPos + 1;
+      assertThat(afterMarker + 1).isLessThan(bytes.length);
+      int segmentLength = ((bytes[afterMarker] & 0xFF) << 8) | (bytes[afterMarker + 1] & 0xFF);
+      assertThat(segmentLength).isGreaterThanOrEqualTo(2);
+      i = afterMarker + segmentLength;
+    }
+    if (checkAscii) {
+      assertThat(
+              containsBytes(bytes, headerEnd, "Exif\u0000\u0000".getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+      assertThat(
+              containsBytes(
+                  bytes, headerEnd, "http://ns.adobe.com".getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+      assertThat(containsBytes(bytes, headerEnd, "Photoshop 3.0".getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+      assertThat(containsBytes(bytes, headerEnd, "ICC_PROFILE".getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+      assertThat(containsBytes(bytes, headerEnd, "GPS".getBytes(StandardCharsets.UTF_8))).isFalse();
+      assertThat(containsBytes(bytes, headerEnd, "Secret comment".getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+      assertThat(
+              containsBytes(bytes, headerEnd, "Secret location".getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+    }
+  }
+
+  private static boolean isSofMarkerValue(int marker) {
+    return (marker >= 0xC0 && marker <= 0xC3)
+        || (marker >= 0xC5 && marker <= 0xC7)
+        || (marker >= 0xC9 && marker <= 0xCB)
+        || (marker >= 0xCD && marker <= 0xCF);
+  }
+
+  private static boolean containsBytes(byte[] haystack, int limit, byte[] needle) {
+    outer:
+    for (int i = 0; i + needle.length <= limit; i++) {
+      for (int j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          continue outer;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private static BufferedImage decode(byte[] bytes) throws IOException {
+    BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
+    assertThat(image).isNotNull();
+    return image;
+  }
+
+  private static void assertPixelNear(
+      BufferedImage image, int x, int y, int r, int g, int b, int tolerance) {
+    int rgb = image.getRGB(x, y);
+    assertThat((rgb >> 16) & 0xFF)
+        .as("red at (%d,%d)", x, y)
+        .isBetween(r - tolerance, r + tolerance);
+    assertThat((rgb >> 8) & 0xFF)
+        .as("green at (%d,%d)", x, y)
+        .isBetween(g - tolerance, g + tolerance);
+    assertThat(rgb & 0xFF).as("blue at (%d,%d)", x, y).isBetween(b - tolerance, b + tolerance);
+  }
+
+  /** Source quadrant colours: TL red, TR green, BL blue, BR yellow (fixture palette). */
+  private static int[] sourceQuadrantColour(int sourceWidth, int sourceHeight, int x, int y) {
+    if (y < sourceHeight / 2) {
+      return x < sourceWidth / 2 ? new int[] {220, 30, 30} : new int[] {30, 200, 40};
+    }
+    return x < sourceWidth / 2 ? new int[] {30, 60, 220} : new int[] {235, 215, 30};
+  }
+
+  /**
+   * Samples the four output quadrant centres and checks them against the source quadrant reached by
+   * inverting the forward orientation mapping for the given orientation.
+   */
+  private static void assertQuadrantLayout(
+      BufferedImage image, int sourceWidth, int sourceHeight, int orientation) {
+    int outW = image.getWidth();
+    int outH = image.getHeight();
+    int[][] centres = {
+      {outW / 4, outH / 4},
+      {3 * outW / 4, outH / 4},
+      {outW / 4, 3 * outH / 4},
+      {3 * outW / 4, 3 * outH / 4}
+    };
+    for (int[] centre : centres) {
+      int dx = centre[0];
+      int dy = centre[1];
+      int sx;
+      int sy;
+      switch (orientation) {
+        case 1 -> {
+          sx = dx;
+          sy = dy;
+        }
+        case 2 -> {
+          sx = sourceWidth - 1 - dx;
+          sy = dy;
+        }
+        case 3 -> {
+          sx = sourceWidth - 1 - dx;
+          sy = sourceHeight - 1 - dy;
+        }
+        case 4 -> {
+          sx = dx;
+          sy = sourceHeight - 1 - dy;
+        }
+        case 5 -> {
+          sx = dy;
+          sy = dx;
+        }
+        case 6 -> {
+          sx = dy;
+          sy = sourceHeight - 1 - dx;
+        }
+        case 7 -> {
+          sx = sourceWidth - 1 - dy;
+          sy = sourceHeight - 1 - dx;
+        }
+        case 8 -> {
+          sx = sourceWidth - 1 - dy;
+          sy = dx;
+        }
+        default -> throw new IllegalArgumentException("orientation " + orientation);
+      }
+      int[] expected = sourceQuadrantColour(sourceWidth, sourceHeight, sx, sy);
+      assertPixelNear(image, dx, dy, expected[0], expected[1], expected[2], 30);
+    }
+  }
+
+  private static byte[] solidJpegBytes(int width, int height, int r, int g, int b)
+      throws IOException {
+    BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    int rgb = ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
+    for (int x = 0; x < width; x++) {
+      for (int y = 0; y < height; y++) {
+        image.setRGB(x, y, rgb);
+      }
+    }
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    ImageIO.write(image, "jpg", baos);
+    return baos.toByteArray();
+  }
+
+  private static int jsonIntValue(String json, String key) {
+    String marker = "\"" + key + "\":";
+    int start = json.indexOf(marker);
+    if (start < 0) {
+      throw new IllegalStateException("Field " + key + " not found in response: " + json);
+    }
+    start += marker.length();
+    int end = start;
+    while (end < json.length()
+        && (Character.isDigit(json.charAt(end)) || json.charAt(end) == '-')) {
+      end++;
+    }
+    return Integer.parseInt(json.substring(start, end));
   }
 
   // --- Helpers ---

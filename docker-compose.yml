@@ -119,6 +119,19 @@ services:
       SCREENSHOT_DIR: "/work/screenshots"
     command: ["sh", "-c", "npm ci --omit=dev --no-audit --no-fund && node offline-e2e.cjs"]
     profiles: ["tools"]
+  e2e-photo:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    working_dir: /work
+    volumes:
+      - ./e2e:/work:z
+      - e2e_photo_node_modules:/work/node_modules
+    network_mode: host
+    environment:
+      BASE_URL: "${E2E_BASE_URL:-http://localhost:24752}"
+      SCREENSHOT_DIR: "/work/screenshots"
+    command: ["sh", "-c", "npm ci --omit=dev --no-audit --no-fund && node photo-upload-e2e.cjs"]
+    profiles: ["tools"]
 
 volumes:
   e2e_node_modules:
+  e2e_photo_node_modules:

@@ -21,6 +21,7 @@ import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -345,7 +346,7 @@ class MutationIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
-    // Valid base64 but not a JPEG.
+    // Valid base64 but not an image.
     mockMvc
         .perform(
             post("/api/sync/mutations")
@@ -356,9 +357,15 @@ class MutationIntegrationTest {
                         clientMutationId,
                         "CREATE_FIND",
                         "{\"editionId\":\"" + editionId + "\"}",
-                        photoJsonWithFullBytes(pngBytes(), jpegBytes(200, 150)))))
+                        photoJsonWithFullBytes(
+                            "this is not an image".getBytes(StandardCharsets.UTF_8),
+                            jpegBytes(200, 150)))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo format is not supported. Please choose a JPG, PNG or WebP photo."));
 
     // No side effects: no rows, no files, no cached failure.
     assertThat(countRows("photos")).isZero();
@@ -1874,7 +1881,7 @@ class MutationIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
-    // Valid base64 but not a JPEG.
+    // Valid base64 but not an image.
     mockMvc
         .perform(
             post("/api/sync/mutations")
@@ -1885,9 +1892,15 @@ class MutationIntegrationTest {
                         clientMutationId,
                         "ADD_EDITION_PHOTO",
                         "{\"editionId\":\"" + editionId + "\"}",
-                        photoJsonWithFullBytes(pngBytes(), jpegBytes(200, 150)))))
+                        photoJsonWithFullBytes(
+                            "this is not an image".getBytes(StandardCharsets.UTF_8),
+                            jpegBytes(200, 150)))))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"));
+        .andExpect(jsonPath("$.error.code").value("PHOTO_INVALID_TYPE"))
+        .andExpect(
+            jsonPath("$.error.message")
+                .value(
+                    "This photo format is not supported. Please choose a JPG, PNG or WebP photo."));
 
     // No side effects: no rows, no files, no cached failure.
     assertThat(countRows("photos")).isZero();
@@ -2250,12 +2263,6 @@ class MutationIntegrationTest {
     }
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     ImageIO.write(image, "jpg", baos);
-    return baos.toByteArray();
-  }
-
-  private static byte[] pngBytes() throws IOException {
-    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-    ImageIO.write(new BufferedImage(800, 600, BufferedImage.TYPE_INT_RGB), "png", baos);
     return baos.toByteArray();
   }
 

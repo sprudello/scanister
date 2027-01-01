@@ -19,6 +19,8 @@ function errorMessageFor(error: unknown): string {
         return en.photoCapture.errors.tooSmall
       case 'DECODE_FAILED':
         return en.photoCapture.errors.decodeFailed
+      case 'UNSUPPORTED_FORMAT':
+        return en.photoCapture.errors.unsupportedFormat
       case 'COMPRESSION_FAILED':
         return en.photoCapture.errors.compressionFailed
       case 'PREVIEW_FAILED':

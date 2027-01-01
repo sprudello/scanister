@@ -44,7 +44,7 @@ public class ApiExceptionHandler {
       MaxUploadSizeExceededException e) {
     Map<String, Object> error = new LinkedHashMap<>();
     error.put("code", "PHOTO_TOO_LARGE");
-    error.put("message", "Photo exceeds the maximum size");
+    error.put("message", "The photo is too large. Please choose a smaller photo.");
 
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("error", error);

@@ -272,6 +272,18 @@ Before the fix, the same test reproduced the bug in real Chromium: first open ha
 
 ---
 
+## Photo upload / sanitising (E12-S4) — needs manual test
+
+Playwright WebKit on Linux is not a real iPhone and cannot decode HEIC, so the following must be checked manually on a real iPhone (iOS 17+ recommended). The automated `e2e-photo` service covers Chromium/WebKit sanitising, orientation and the HEIC message, but not these device-specific cases:
+
+- [ ] **Camera photo upload:** take a photo with the camera in the find flow; the find succeeds and the stored photo displays correctly.
+- [ ] **Library photo saved as HEIC (High Efficiency):** pick a HEIC photo from the library; it uploads successfully (Safari decodes HEIC natively / transcodes on file input) with no error.
+- [ ] **Library photo saved as JPEG:** pick a JPEG photo from the library; the find succeeds.
+- [ ] **Display P3 photo:** upload a photo with an embedded Display P3 ICC profile; colours look correct (converted to sRGB) and the find succeeds.
+- [ ] **Portrait orientation:** upload a portrait photo taken in portrait; it is displayed upright (orientation applied once, not rotated twice).
+- [ ] **No EXIF/GPS/ICC stored:** after uploading a photo with GPS/camera metadata, the stored photo (viewed in the app) shows no location or camera metadata — the server sanitises every upload (ADR-019).
+- [ ] **Safari canvas EXIF block:** no error appears for Safari's own small APP1 EXIF block in canvas JPEGs (previously rejected with `PHOTO_METADATA_REJECTED`); the photo is accepted and sanitised.
+
 ## Friendly reminder
 
 This checklist is for testing on a real device. If something fails, take notes and screenshots, then report the issue with as much detail as possible (iOS version, iPhone model, steps to reproduce, expected vs actual behavior). Thank you for helping test Scanister!

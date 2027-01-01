@@ -1,4 +1,9 @@
-import { compressPhoto, PhotoCompressionError, scaleToLongestEdge } from './compressImage'
+import {
+  compressPhoto,
+  isHeifContainer,
+  PhotoCompressionError,
+  scaleToLongestEdge,
+} from './compressImage'
 
 type FakeContext = { drawImage: ReturnType<typeof vi.fn> }
 
@@ -69,6 +74,23 @@ function stubBitmap(width: number, height: number): { close: ReturnType<typeof v
 }
 
 const sourceBlob = new Blob([new Uint8Array(16)], { type: 'image/jpeg' })
+
+/** ISO-BMFF header: box size, 'ftyp', major brand, minor version, compatible brands. */
+function makeHeifBlob(brand = 'heic'): Blob {
+  const head = new Uint8Array(24)
+  head.set([0, 0, 0, 24], 0)
+  head.set([0x66, 0x74, 0x79, 0x70], 4) // 'ftyp'
+  for (let i = 0; i < 4; i += 1) {
+    head[8 + i] = brand.charCodeAt(i)
+  }
+  return new Blob([head], { type: 'image/heic' })
+}
+
+function makeJpegBlob(): Blob {
+  return new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])], {
+    type: 'image/jpeg',
+  })
+}
 
 describe('scaleToLongestEdge', () => {
   it('keeps the size when the longest edge is already below maxEdge (no upscale)', () => {
@@ -493,6 +515,80 @@ describe('compressPhoto', () => {
     expect((error as Error).message).not.toContain('leaked internally')
   })
 
+  it('throws UNSUPPORTED_FORMAT when a HEIC head fails to decode', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('decode boom')))
+
+    const error = await compressPhoto(makeHeifBlob('heic')).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(PhotoCompressionError)
+    expect((error as PhotoCompressionError).code).toBe('UNSUPPORTED_FORMAT')
+    expect((error as Error).message).not.toContain('decode boom')
+  })
+
+  it('throws UNSUPPORTED_FORMAT for AVIF and other HEIF brands on decode failure', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('decode boom')))
+
+    for (const brand of ['avif', 'mif1', 'hevc', 'avis']) {
+      await expect(compressPhoto(makeHeifBlob(brand))).rejects.toMatchObject({
+        name: 'PhotoCompressionError',
+        code: 'UNSUPPORTED_FORMAT',
+      })
+    }
+  })
+
+  it('throws DECODE_FAILED for a non-HEIF decode failure', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('decode boom')))
+
+    await expect(compressPhoto(makeJpegBlob())).rejects.toMatchObject({
+      name: 'PhotoCompressionError',
+      code: 'DECODE_FAILED',
+    })
+    // An ftyp box with an unknown brand is not a HEIF container.
+    await expect(compressPhoto(makeHeifBlob('xxxx'))).rejects.toMatchObject({
+      name: 'PhotoCompressionError',
+      code: 'DECODE_FAILED',
+    })
+  })
+
+  it('compresses normally when a HEIC head decodes (Safari)', async () => {
+    stubBitmap(800, 600)
+    stubCanvas({ blobFor: () => makeBlob(20_000) })
+
+    const result = await compressPhoto(makeHeifBlob('heic'))
+
+    expect(result.width).toBe(800)
+    expect(result.height).toBe(600)
+    expect(result.full.size).toBe(20_000)
+  })
+
+  it('falls back to DECODE_FAILED when the head cannot be read', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('decode boom')))
+    const unreadable = {
+      size: 16,
+      slice: () => {
+        throw new Error('slice boom')
+      },
+    } as unknown as Blob
+
+    await expect(compressPhoto(unreadable)).rejects.toMatchObject({
+      name: 'PhotoCompressionError',
+      code: 'DECODE_FAILED',
+    })
+  })
+
+  it('falls back to DECODE_FAILED when reading the head bytes rejects', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('decode boom')))
+    const unreadable = {
+      size: 16,
+      slice: () => ({ arrayBuffer: () => Promise.reject(new Error('read boom')) }),
+    } as unknown as Blob
+
+    await expect(compressPhoto(unreadable)).rejects.toMatchObject({
+      name: 'PhotoCompressionError',
+      code: 'DECODE_FAILED',
+    })
+  })
+
   it('throws DECODE_FAILED when createImageBitmap is missing', async () => {
     vi.stubGlobal('createImageBitmap', undefined)
 
@@ -517,5 +613,42 @@ describe('compressPhoto', () => {
     expect(error.name).toBe('PhotoCompressionError')
     expect(error.code).toBe('TOO_SMALL')
     expect(error).toBeInstanceOf(Error)
+  })
+})
+
+describe('isHeifContainer', () => {
+  function headWith(brand: string, boxType = 'ftyp'): Uint8Array {
+    const head = new Uint8Array(12)
+    for (let i = 0; i < 4; i += 1) {
+      head[4 + i] = boxType.charCodeAt(i)
+      head[8 + i] = brand.charCodeAt(i)
+    }
+    return head
+  }
+
+  it('recognises HEIF and AVIF brands', () => {
+    for (const brand of [
+      'heic',
+      'heix',
+      'hevc',
+      'hevx',
+      'heim',
+      'heis',
+      'hevm',
+      'hevs',
+      'mif1',
+      'msf1',
+      'avif',
+      'avis',
+    ]) {
+      expect(isHeifContainer(headWith(brand))).toBe(true)
+    }
+  })
+
+  it('rejects short heads, other box types and unknown brands', () => {
+    expect(isHeifContainer(new Uint8Array(8))).toBe(false)
+    expect(isHeifContainer(headWith('heic', 'mdat'))).toBe(false)
+    expect(isHeifContainer(headWith('xxxx'))).toBe(false)
+    expect(isHeifContainer(headWith('isom'))).toBe(false)
   })
 })

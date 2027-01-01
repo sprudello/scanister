@@ -1,5 +1,10 @@
 export type PhotoCompressionErrorCode =
-  'TOO_LARGE' | 'TOO_SMALL' | 'DECODE_FAILED' | 'COMPRESSION_FAILED' | 'PREVIEW_FAILED'
+  | 'TOO_LARGE'
+  | 'TOO_SMALL'
+  | 'DECODE_FAILED'
+  | 'UNSUPPORTED_FORMAT'
+  | 'COMPRESSION_FAILED'
+  | 'PREVIEW_FAILED'
 
 export class PhotoCompressionError extends Error {
   readonly code: PhotoCompressionErrorCode
@@ -53,6 +58,40 @@ const PREVIEW_INITIAL_QUALITY = 0.8
 
 type Size = { width: number; height: number }
 
+/** ISO-BMFF major brands for HEIF/HEIC and AVIF containers. */
+const HEIF_BRANDS = new Set([
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'heim',
+  'heis',
+  'hevm',
+  'hevs',
+  'mif1',
+  'msf1',
+  'avif',
+  'avis',
+])
+
+/**
+ * True when the first 12 bytes of a file are an ISO-BMFF `ftyp` box whose
+ * major brand (bytes 8..11) is a HEIF/HEIC or AVIF brand. Used only after
+ * decoding has already failed, to give an actionable unsupported-format
+ * message instead of a generic decode error.
+ */
+export function isHeifContainer(head: Uint8Array): boolean {
+  if (head.length < 12) {
+    return false
+  }
+  // Bytes 4..7 must be ASCII 'ftyp'.
+  if (head[4] !== 0x66 || head[5] !== 0x74 || head[6] !== 0x79 || head[7] !== 0x70) {
+    return false
+  }
+  const brand = String.fromCharCode(head[8], head[9], head[10], head[11])
+  return HEIF_BRANDS.has(brand)
+}
+
 /**
  * Scale so the longest edge equals min(longestEdge, maxEdge). Never upscales;
  * keeps the aspect ratio and rounds to at least 1px per axis.
@@ -98,7 +137,9 @@ async function drawScaled(
   if (!context) {
     throw new PhotoCompressionError('COMPRESSION_FAILED', 'Canvas 2D context unavailable')
   }
-  // Re-encoding via canvas strips EXIF/GPS metadata automatically.
+  // Re-encoding via canvas strips EXIF/GPS metadata client-side. Safari adds
+  // its own small EXIF block to canvas JPEGs; the server strips that block
+  // instead of rejecting the photo.
   context.drawImage(bitmap, 0, 0, size.width, size.height)
   return { canvas, size }
 }
@@ -180,7 +221,12 @@ async function encodePreview(canvas: HTMLCanvasElement, options: CompressOptions
  * most maxEdge on the longest edge (never upscale), encode JPEG with an adaptive
  * quality loop (~targetBytes, hard cap maxBytes) and build a small preview
  * (previewEdge longest edge, <= previewMaxBytes). The canvas re-encode strips
- * EXIF/GPS metadata.
+ * EXIF/GPS metadata client-side and produces no EXIF orientation tag, so the
+ * server never rotates a browser-compressed photo again. Safari adds its own
+ * small EXIF block to canvas JPEGs; the server strips it instead of rejecting
+ * the photo. HEIC/HEIF decode is browser-dependent: Safari 17+ decodes it
+ * natively, other browsers fail decoding and are reported as
+ * UNSUPPORTED_FORMAT after a header sniff, with an actionable message.
  */
 export async function compressPhoto(
   source: Blob,
@@ -203,6 +249,23 @@ export async function compressPhoto(
     // imageOrientation 'from-image' applies EXIF orientation while decoding.
     bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' })
   } catch {
+    // Only after decode failed: sniff the first 12 bytes for a HEIF/AVIF
+    // container so browsers without a HEIC decoder get an actionable
+    // unsupported-format error instead of a generic decode failure. Any
+    // failure reading the head falls back to DECODE_FAILED.
+    let heif: boolean
+    try {
+      const head = new Uint8Array(await source.slice(0, 12).arrayBuffer())
+      heif = isHeifContainer(head)
+    } catch {
+      heif = false
+    }
+    if (heif) {
+      throw new PhotoCompressionError(
+        'UNSUPPORTED_FORMAT',
+        'This photo format is not supported on this device',
+      )
+    }
     // Never copy raw browser error text into the user-visible message.
     throw new PhotoCompressionError('DECODE_FAILED', 'Could not decode the image')
   }

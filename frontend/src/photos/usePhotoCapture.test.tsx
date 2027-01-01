@@ -106,6 +106,10 @@ describe('usePhotoCapture', () => {
         'Could not read this image. Please choose another photo.',
       ],
       [
+        new PhotoCompressionError('UNSUPPORTED_FORMAT'),
+        "This photo format isn't supported on this device. Please take the photo with the camera or choose a JPG photo.",
+      ],
+      [
         new PhotoCompressionError('COMPRESSION_FAILED'),
         'Could not compress this photo. Please try again.',
       ],

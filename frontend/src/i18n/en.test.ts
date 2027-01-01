@@ -59,5 +59,22 @@ describe('en', () => {
     expect(en.inviteCreate.errors.createFailed).toBe('Failed to create invite link')
     expect(en.inviteCreate.errors.copyFailed).toBe('Failed to copy to clipboard')
     expect(en.inviteCreate.errors.shareFailed).toBe('Failed to share invite link')
+    expect(en.photoCapture.errors.unsupportedFormat).toBe(
+      "This photo format isn't supported on this device. Please take the photo with the camera or choose a JPG photo.",
+    )
+    expect(en.outbox.errors.PHOTO_TOO_LARGE).toBe(
+      'The photo is too large. Please choose a smaller photo.',
+    )
+    expect(en.outbox.errors.PHOTO_INVALID_IMAGE).toBe(
+      'This photo could not be read. Please choose another photo or take a new one.',
+    )
+    expect(en.outbox.errors.PHOTO_INVALID_TYPE).toBe(
+      'This photo format is not supported. Please choose a JPG, PNG or WebP photo.',
+    )
+    expect(en.outbox.errors.PHOTO_DIMENSION_INVALID).toBe(
+      'The photo dimensions are not supported. Please choose another photo.',
+    )
+    expect(en.outbox.errors.PHOTO_STORAGE_FAILED).toBe('The photo could not be stored.')
+    expect('PHOTO_METADATA_REJECTED' in en.outbox.errors).toBe(false)
   })
 })

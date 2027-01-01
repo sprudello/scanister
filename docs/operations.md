@@ -26,6 +26,8 @@ This runbook covers deploying Scanister on a clean host, backing up and restorin
 
 The host data folder is bind-mounted at `/data`; the app process runs as non-root `scanister` (the entrypoint adjusts `/data` ownership on startup). Only `app` is published to the host; there are no other services.
 
+**Photo storage (E12-S4, ADR-019):** every uploaded photo is sanitised server-side before it is written to `photos/` — only metadata-free JPEG bytes are stored (EXIF/XMP/IPTC/ICC/COM removed, EXIF orientation applied once, ICC converted to sRGB best-effort). Photos stored before E12-S4 may still contain an embedded ICC profile (allowed by the old validator) and are not changed by the upgrade; clean-up of already-stored photos is planned as separate backlog story E12-S5. No database migration is needed for E12-S4.
+
 SQLite runs in WAL (write-ahead logging) mode with synchronous=NORMAL and busy_timeout=5000 ms. Run a single app instance only; do not run multiple containers against the same database file.
 
 Do not back up the live Docker volume directory while the app is running by copying files directly. Use `scripts/backup.sh` instead: it takes a consistent SQLite snapshot via the Python stdlib backup API while the app may keep running (see [Backup](#backup)). If you copy files manually, stop the app container first so SQLite checkpoints its WAL files and produces a consistent snapshot. Backing up `.env` is optional but recommended: it contains secrets, so store that copy securely (`chmod 600`) and never commit or paste it into shared logs.

@@ -11,8 +11,13 @@ import type { EditionType } from '../api/catalog'
 /** Name of the IndexedDB catalogue database. */
 export const CATALOGUE_DB_NAME = 'scanister-catalogue'
 
-/** Schema version; bump only together with an onupgradeneeded migration. */
-export const CATALOGUE_DB_VERSION = 2
+/**
+ * Schema version; bump only together with an onupgradeneeded migration.
+ * v3 (E12-S4): once-only migration resets outbox photo items that failed with
+ * the removed server error PHOTO_METADATA_REJECTED back to pending so they
+ * retry automatically after the server started sanitising photo metadata.
+ */
+export const CATALOGUE_DB_VERSION = 3
 
 /** All object stores created by the catalogue schema, in creation order. */
 export const CATALOGUE_STORE_NAMES = [
