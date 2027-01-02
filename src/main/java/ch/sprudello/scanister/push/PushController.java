@@ -3,8 +3,9 @@ package ch.sprudello.scanister.push;
 import ch.sprudello.scanister.auth.ApiException;
 import ch.sprudello.scanister.auth.AuthContext;
 import ch.sprudello.scanister.auth.AuthUser;
-import com.webauthn4j.converter.util.ObjectConverter;
+import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -15,7 +16,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -26,7 +26,6 @@ public class PushController {
   private final PushProperties props;
   private final PushService pushService;
   private final NotificationPreferencesService preferencesService;
-  private final ObjectConverter objectConverter = new ObjectConverter();
 
   public PushController(
       PushProperties props,
@@ -46,13 +45,14 @@ public class PushController {
   }
 
   @PatchMapping("/preferences")
-  public ResponseEntity<Map<String, Object>> updatePreferences(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> updatePreferences(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
-    if (rawBody == null || rawBody.isBlank()) {
+    String rawBody = JsonBody.readBounded(request, JsonBody.MAX_BODY_BYTES);
+    if (rawBody.isBlank()) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
     }
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.parse(rawBody);
     Boolean discoveries = booleanValue(body, "discoveries");
     Boolean finds = booleanValue(body, "finds");
     Boolean achievements = booleanValue(body, "achievements");
@@ -108,8 +108,8 @@ public class PushController {
   }
 
   @PostMapping("/subscriptions")
-  public ResponseEntity<Map<String, Object>> subscribe(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> subscribe(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
     if (!pushService.isConfigured()) {
       throw new ApiException(
@@ -117,7 +117,7 @@ public class PushController {
           "PUSH_NOT_CONFIGURED",
           "Push notifications are not configured");
     }
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String endpoint = getString(body, "endpoint");
     if (isBlank(endpoint)) {
@@ -148,10 +148,9 @@ public class PushController {
   }
 
   @DeleteMapping("/subscriptions")
-  public ResponseEntity<Void> unsubscribe(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Void> unsubscribe(HttpServletRequest request) throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String endpoint = getString(body, "endpoint");
     if (isBlank(endpoint)) {
@@ -179,25 +178,6 @@ public class PushController {
     body.put("delivered", result.delivered());
     body.put("failed", result.failed());
     return ResponseEntity.ok(body);
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parseBody(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectConverter.getJsonMapper().readValue(raw, Object.class);
-      if (parsed instanceof Map<?, ?> map) {
-        return (Map<String, Object>) map;
-      }
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body must be a JSON object");
-    } catch (ApiException e) {
-      throw e;
-    } catch (Exception e) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
-    }
   }
 
   private String getString(Map<String, Object> body, String key) {

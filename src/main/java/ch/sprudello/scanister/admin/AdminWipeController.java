@@ -5,10 +5,7 @@ import ch.sprudello.scanister.auth.AuthContext;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -25,8 +22,6 @@ public class AdminWipeController {
 
   public static final String CONFIRM_PHRASE = "WIPE ALL DATA";
 
-  private static final int MAX_BODY_LENGTH = 100_000;
-
   private final AdminWipeService wipeService;
 
   public AdminWipeController(AdminWipeService wipeService) {
@@ -36,8 +31,8 @@ public class AdminWipeController {
   @PostMapping("/wipe")
   public ResponseEntity<Map<String, Object>> wipe(HttpServletRequest request) throws IOException {
     AuthUser admin = AuthContext.requireAdmin(request);
-    String rawBody = readBoundedBody(request);
-    if (rawBody == null || rawBody.isBlank()) {
+    String rawBody = JsonBody.readBounded(request, JsonBody.MAX_BODY_BYTES);
+    if (rawBody.isBlank()) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body is required");
     }
     Map<String, Object> body = JsonBody.parse(rawBody);
@@ -55,33 +50,5 @@ public class AdminWipeController {
     return ResponseEntity.ok()
         .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
         .body(response);
-  }
-
-  /**
-   * Reads the request body with a bounded stream to avoid unbounded buffering. Throws 400 if the
-   * body exceeds {@link #MAX_BODY_LENGTH} bytes.
-   */
-  private String readBoundedBody(HttpServletRequest request) throws IOException {
-    long contentLength = request.getContentLengthLong();
-    if (contentLength > MAX_BODY_LENGTH) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body too large");
-    }
-
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    byte[] buffer = new byte[8192];
-    int totalRead = 0;
-    try (InputStream in = request.getInputStream()) {
-      int read;
-      while ((read = in.read(buffer)) != -1) {
-        totalRead += read;
-        if (totalRead > MAX_BODY_LENGTH) {
-          throw new ApiException(
-              HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body too large");
-        }
-        out.write(buffer, 0, read);
-      }
-    }
-
-    return out.toString(StandardCharsets.UTF_8);
   }
 }

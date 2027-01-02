@@ -67,6 +67,7 @@ Also in [`docs/development.md`](docs/development.md) and [`docs/workflow.md`](do
 - Don't expose databases or internal services to the host; only the app container is exposed on port 24751.
 - Don't log invite tokens, recovery tokens, login/WebAuthn challenges, or passkey assertions. Server recovery CLI prints link once to stdout and never logs it.
 - Validate all uploads (type, size, dimensions, no location metadata); never trust filenames from clients.
+- Cap request bodies with the shared `JsonBody` bounded read (100,000 bytes for JSON endpoints, 750,000 bytes for sync mutations); `RequestBodyLimitFilter` early-caps the public JSON POST endpoints, with the Tomcat swallow/form limits as connector bounds; never take `@RequestBody String` or call `JsonBody.parse` on an unbounded body.
 - SQLite single-writer PRAGMAs enforced; no public photo endpoints (photos served only to authenticated users).
 - Rate limit auth attempts (AUTH_RATE_LIMIT_MAX_FAILURES per AUTH_RATE_LIMIT_WINDOW_SECONDS window).
 - CSRF protection via SameSite cookies; reverse proxy must pass Host/X-Forwarded-Proto headers.

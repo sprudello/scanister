@@ -1,7 +1,9 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.common.JsonBody;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -12,13 +14,14 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -33,17 +36,20 @@ public class AccountPasskeyController {
   private final ChallengeRepository challengeRepository;
   private final WebAuthnService webAuthnService;
   private final Clock clock;
+  private final TransactionTemplate transactionTemplate;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AccountPasskeyController(
       PasskeyRepository passkeyRepository,
       ChallengeRepository challengeRepository,
       WebAuthnService webAuthnService,
-      Clock clock) {
+      Clock clock,
+      PlatformTransactionManager transactionManager) {
     this.passkeyRepository = passkeyRepository;
     this.challengeRepository = challengeRepository;
     this.webAuthnService = webAuthnService;
     this.clock = clock;
+    this.transactionTemplate = new TransactionTemplate(transactionManager);
   }
 
   @GetMapping
@@ -83,11 +89,10 @@ public class AccountPasskeyController {
   }
 
   @PostMapping("/complete")
-  @Transactional
-  public ResponseEntity<Map<String, Object>> complete(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> complete(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
     Object credentialObject = body.get("credential");
     if (!(credentialObject instanceof Map<?, ?> credentialMap)) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Missing credential");
@@ -96,59 +101,59 @@ public class AccountPasskeyController {
 
     String challenge = webAuthnService.extractChallenge(credentialJson, true);
     Instant now = clock.instant();
-    ChallengeRepository.ChallengeRecord challengeRecord =
-        challengeRepository
-            .findValidByHash(Crypto.sha256Hex(challenge), now)
-            .orElseThrow(() ->
-                new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "CHALLENGE_INVALID",
-                    "Passkey challenge invalid or expired"));
+    return transactionTemplate.execute(status -> {
+      ChallengeRepository.ChallengeRecord challengeRecord =
+          challengeRepository
+              .findValidByHash(Crypto.sha256Hex(challenge), now)
+              .orElseThrow(() ->
+                  new ApiException(
+                      HttpStatus.BAD_REQUEST,
+                      "CHALLENGE_INVALID",
+                      "Passkey challenge invalid or expired"));
 
-    if (!"REGISTRATION".equals(challengeRecord.kind())
-        || !user.id().equals(challengeRecord.userId())) {
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
-    }
+      if (!"REGISTRATION".equals(challengeRecord.kind())
+          || !user.id().equals(challengeRecord.userId())) {
+        throw new ApiException(
+            HttpStatus.BAD_REQUEST, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
+      }
 
-    WebAuthnService.WebAuthnSettings settings = webAuthnService.settings(request);
-    WebAuthnService.VerifiedRegistration verified =
-        webAuthnService.verifyRegistration(settings, challenge, credentialJson);
+      WebAuthnService.WebAuthnSettings settings = webAuthnService.settings(request);
+      WebAuthnService.VerifiedRegistration verified =
+          webAuthnService.verifyRegistration(settings, challenge, credentialJson);
 
-    PasskeyRepository.PasskeyRecord record =
-        new PasskeyRepository.PasskeyRecord(
-            UUID.randomUUID().toString(),
-            user.id(),
-            verified.credentialIdB64Url(),
-            verified.publicKeyBase64(),
-            verified.algorithm(),
-            labelFrom(body),
-            verified.signCount(),
-            now,
-            null);
+      PasskeyRepository.PasskeyRecord record =
+          new PasskeyRepository.PasskeyRecord(
+              UUID.randomUUID().toString(),
+              user.id(),
+              verified.credentialIdB64Url(),
+              verified.publicKeyBase64(),
+              verified.algorithm(),
+              labelFrom(body),
+              verified.signCount(),
+              now,
+              null);
 
-    try {
-      passkeyRepository.insert(record);
-    } catch (DataIntegrityViolationException e) {
-      throw new ApiException(
-          HttpStatus.CONFLICT, "PASSKEY_ALREADY_REGISTERED", "Passkey is already registered");
-    }
+      try {
+        passkeyRepository.insert(record);
+      } catch (DataIntegrityViolationException e) {
+        throw new ApiException(
+            HttpStatus.CONFLICT, "PASSKEY_ALREADY_REGISTERED", "Passkey is already registered");
+      }
 
-    if (challengeRepository.consume(challengeRecord.id(), now) == 0) {
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
-    }
+      if (challengeRepository.consume(challengeRecord.id(), now) == 0) {
+        throw new ApiException(
+            HttpStatus.BAD_REQUEST, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
+      }
 
-    return ResponseEntity.ok(summary(record));
+      return ResponseEntity.ok(summary(record));
+    });
   }
 
   @PatchMapping("/{id}")
   public ResponseEntity<Map<String, Object>> updateLabel(
-      @PathVariable String id,
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request) {
+      @PathVariable String id, HttpServletRequest request) throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
     String label = requireLabel(getString(body, "label"));
 
     int updated = passkeyRepository.updateLabel(id, user.id(), label);
@@ -220,25 +225,6 @@ public class AccountPasskeyController {
           HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Label must be 1-100 characters");
     }
     return trimmed;
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parseBody(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectConverter.getJsonMapper().readValue(raw, Object.class);
-      if (parsed instanceof Map<?, ?> map) {
-        return (Map<String, Object>) map;
-      }
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body must be a JSON object");
-    } catch (ApiException e) {
-      throw e;
-    } catch (Exception e) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
-    }
   }
 
   private String getString(Map<String, Object> body, String key) {

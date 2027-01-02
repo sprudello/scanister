@@ -2,6 +2,11 @@ package ch.sprudello.scanister.common;
 
 import ch.sprudello.scanister.auth.ApiException;
 import com.webauthn4j.converter.util.ObjectConverter;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -18,7 +23,45 @@ public final class JsonBody {
    */
   public static final int MAX_MUTATION_BODY_LENGTH = 750_000;
 
+  /** Request intake bytes cap for standard JSON bodies. */
+  public static final int MAX_BODY_BYTES = 100_000;
+
+  /** Request intake bytes cap for {@code /api/sync/mutations}. */
+  public static final int MAX_MUTATION_BODY_BYTES = 750_000;
+
   private JsonBody() {}
+
+  /**
+   * Reads the request body with a bounded stream to avoid unbounded buffering. Throws 400 if the
+   * declared length or the streamed bytes exceed {@code maxBytes}.
+   */
+  public static String readBounded(HttpServletRequest request, int maxBytes) throws IOException {
+    if (request.getContentLengthLong() > maxBytes) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body too large");
+    }
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buffer = new byte[8192];
+    int totalRead = 0;
+    try (InputStream in = request.getInputStream()) {
+      int read;
+      while ((read = in.read(buffer)) != -1) {
+        totalRead += read;
+        if (totalRead > maxBytes) {
+          throw new ApiException(
+              HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body too large");
+        }
+        out.write(buffer, 0, read);
+      }
+    }
+
+    return out.toString(StandardCharsets.UTF_8);
+  }
+
+  /** Reads a bounded JSON body and parses it with the standard body limits. */
+  public static Map<String, Object> read(HttpServletRequest request) throws IOException {
+    return parse(readBounded(request, MAX_BODY_BYTES), MAX_BODY_LENGTH);
+  }
 
   /**
    * Parses a raw JSON body string. Blank/null input yields an empty map; malformed, non-object, or

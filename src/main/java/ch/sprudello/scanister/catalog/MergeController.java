@@ -4,13 +4,13 @@ import ch.sprudello.scanister.auth.AuthContext;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -30,11 +30,9 @@ public class MergeController {
 
   @PostMapping("/editions/{id}/merge")
   public ResponseEntity<Map<String, Object>> merge(
-      @PathVariable String id,
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request) {
+      @PathVariable String id, HttpServletRequest request) throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = JsonBody.parse(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String targetEditionId = JsonBody.strictString(body, "targetEditionId");
 

@@ -4,10 +4,10 @@ import ch.sprudello.scanister.auth.AuthContext;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -23,10 +23,10 @@ public class FindController {
   }
 
   @PostMapping
-  public ResponseEntity<Map<String, Object>> createFind(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> createFind(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = JsonBody.parse(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String editionId = JsonBody.strictString(body, "editionId");
     String photoId = JsonBody.strictString(body, "photoId");

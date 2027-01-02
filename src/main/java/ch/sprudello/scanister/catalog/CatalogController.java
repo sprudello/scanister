@@ -5,6 +5,7 @@ import ch.sprudello.scanister.auth.AuthContext;
 import ch.sprudello.scanister.auth.AuthUser;
 import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -12,7 +13,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -42,10 +42,10 @@ public class CatalogController {
   }
 
   @PostMapping("/brands")
-  public ResponseEntity<Map<String, Object>> createBrand(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> createBrand(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = JsonBody.parse(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String name = JsonBody.strictString(body, "name");
     String source = JsonBody.strictString(body, "source");
@@ -63,10 +63,10 @@ public class CatalogController {
   }
 
   @PostMapping("/flavours")
-  public ResponseEntity<Map<String, Object>> createFlavour(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> createFlavour(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = JsonBody.parse(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String brandId = JsonBody.strictString(body, "brandId");
     String name = JsonBody.strictString(body, "name");
@@ -89,10 +89,10 @@ public class CatalogController {
   }
 
   @PostMapping("/editions")
-  public ResponseEntity<Map<String, Object>> createEdition(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
+  public ResponseEntity<Map<String, Object>> createEdition(HttpServletRequest request)
+      throws IOException {
     AuthUser user = AuthContext.require(request);
-    Map<String, Object> body = JsonBody.parse(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String flavourId = JsonBody.strictString(body, "flavourId");
     String editionType = JsonBody.strictString(body, "editionType");

@@ -1,10 +1,12 @@
 package ch.sprudello.scanister.auth;
 
 import ch.sprudello.scanister.achievement.AchievementService;
+import ch.sprudello.scanister.common.JsonBody;
 import ch.sprudello.scanister.feed.FeedService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -17,10 +19,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -43,6 +45,7 @@ public class AuthController {
   private final Clock clock;
   private final AchievementService achievementService;
   private final FeedService feedService;
+  private final TransactionTemplate transactionTemplate;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public AuthController(
@@ -57,7 +60,8 @@ public class AuthController {
       AuthProperties authProperties,
       Clock clock,
       AchievementService achievementService,
-      FeedService feedService) {
+      FeedService feedService,
+      PlatformTransactionManager transactionManager) {
     this.userRepository = userRepository;
     this.passkeyRepository = passkeyRepository;
     this.challengeRepository = challengeRepository;
@@ -70,6 +74,7 @@ public class AuthController {
     this.clock = clock;
     this.achievementService = achievementService;
     this.feedService = feedService;
+    this.transactionTemplate = new TransactionTemplate(transactionManager);
   }
 
   @GetMapping("/status")
@@ -91,9 +96,8 @@ public class AuthController {
   }
 
   @PostMapping("/setup")
-  public ResponseEntity<String> setup(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
-    Map<String, Object> body = parseBody(rawBody);
+  public ResponseEntity<String> setup(HttpServletRequest request) throws IOException {
+    Map<String, Object> body = JsonBody.read(request);
     String displayName = requireDisplayName(getString(body, "displayName"));
 
     if (userRepository.countAll() != 0) {
@@ -126,9 +130,8 @@ public class AuthController {
   }
 
   @PostMapping("/passkeys/options")
-  public ResponseEntity<String> passkeyOptions(
-      @RequestBody(required = false) String rawBody, HttpServletRequest request) {
-    Map<String, Object> body = parseBody(rawBody);
+  public ResponseEntity<String> passkeyOptions(HttpServletRequest request) throws IOException {
+    Map<String, Object> body = JsonBody.read(request);
     String purpose = getString(body, "purpose");
     if (purpose == null || purpose.isBlank()) {
       purpose = "authentication";
@@ -180,12 +183,9 @@ public class AuthController {
   }
 
   @PostMapping("/passkeys/complete")
-  @Transactional
   public ResponseEntity<Map<String, Object>> passkeyComplete(
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request,
-      HttpServletResponse response) {
-    Map<String, Object> body = parseBody(rawBody);
+      HttpServletRequest request, HttpServletResponse response) throws IOException {
+    Map<String, Object> body = JsonBody.read(request);
     Object credentialObject = body.get("credential");
     if (!(credentialObject instanceof Map<?, ?> credentialMap)) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Missing credential");
@@ -211,32 +211,34 @@ public class AuthController {
 
     String challenge = webAuthnService.extractChallenge(credentialJson, registration);
     Instant now = clock.instant();
-    ChallengeRepository.ChallengeRecord challengeRecord =
-        challengeRepository
-            .findValidByHash(Crypto.sha256Hex(challenge), now)
-            .orElseThrow(() -> {
-              if (!registration) {
+    return transactionTemplate.execute(status -> {
+      ChallengeRepository.ChallengeRecord challengeRecord =
+          challengeRepository
+              .findValidByHash(Crypto.sha256Hex(challenge), now)
+              .orElseThrow(() -> {
+                if (!registration) {
+                  return new ApiException(
+                      HttpStatus.UNAUTHORIZED,
+                      "AUTHENTICATION_FAILED",
+                      "Passkey authentication failed");
+                }
                 return new ApiException(
                     HttpStatus.UNAUTHORIZED,
-                    "AUTHENTICATION_FAILED",
-                    "Passkey authentication failed");
-              }
-              return new ApiException(
-                  HttpStatus.UNAUTHORIZED,
-                  "CHALLENGE_INVALID",
-                  "Passkey challenge invalid or expired");
-            });
+                    "CHALLENGE_INVALID",
+                    "Passkey challenge invalid or expired");
+              });
 
-    if ("REGISTRATION".equals(challengeRecord.kind())) {
-      return completeRegistration(
-          challengeRecord, challenge, credentialJson, body, request, response, key, now);
-    }
-    if ("AUTHENTICATION".equals(challengeRecord.kind())) {
-      return completeAuthentication(
-          challengeRecord, challenge, credentialJson, request, response, key, now);
-    }
+      if ("REGISTRATION".equals(challengeRecord.kind())) {
+        return completeRegistration(
+            challengeRecord, challenge, credentialJson, body, request, response, key, now);
+      }
+      if ("AUTHENTICATION".equals(challengeRecord.kind())) {
+        return completeAuthentication(
+            challengeRecord, challenge, credentialJson, request, response, key, now);
+      }
 
-    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid challenge kind");
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid challenge kind");
+    });
   }
 
   @PostMapping("/logout")
@@ -499,7 +501,7 @@ public class AuthController {
       Instant now) {
     WebAuthnService.WebAuthnSettings settings = webAuthnService.settings(request);
 
-    Map<String, Object> body = parseBody(credentialJson);
+    Map<String, Object> body = JsonBody.parse(credentialJson);
     String credentialId = getString(body, "id");
     if (credentialId == null || credentialId.isBlank()) {
       rateLimiter.recordFailure(key);
@@ -644,25 +646,6 @@ public class AuthController {
     summary.put(
         "lastUsedAt", record.lastUsedAt() == null ? null : Timestamps.format(record.lastUsedAt()));
     return summary;
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parseBody(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectConverter.getJsonMapper().readValue(raw, Object.class);
-      if (parsed instanceof Map<?, ?> map) {
-        return (Map<String, Object>) map;
-      }
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body must be a JSON object");
-    } catch (ApiException e) {
-      throw e;
-    } catch (Exception e) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
-    }
   }
 
   private String getString(Map<String, Object> body, String key) {

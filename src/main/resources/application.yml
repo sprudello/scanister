@@ -1,5 +1,13 @@
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    # Connector layer bounds: how much of a rejected request body Tomcat swallows,
+    # and the maximum form post size. 1MB is half of Tomcat's 2MB default and above both
+    # the 750,000-byte mutations cap and the 524,288-byte multipart request cap, so a
+    # rejected upload can still be drained before the error response is sent.
+    # JSON bodies are capped by RequestBodyLimitFilter/JsonBody.
+    max-swallow-size: 1MB
+    max-http-form-post-size: 100KB
 spring:
   application:
     name: scanister

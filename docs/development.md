@@ -111,6 +111,7 @@ What belongs where:
 - Use constructor injection; no field injection.
 - Use DTOs for API requests/responses; do not expose JPA entities directly (we use JDBC, not JPA).
 - Validate request input and return proper HTTP status codes.
+- Read JSON request bodies with `JsonBody.read(request)` (100,000-byte cap) and sync mutation bodies with `JsonBody.readBounded(request, JsonBody.MAX_MUTATION_BODY_BYTES)` + `JsonBody.parse(..., JsonBody.MAX_MUTATION_BODY_LENGTH)`; controllers must not take `@RequestBody String` and must not copy a private `parseBody`/bounded-read helper.
 - Use a consistent JSON error shape: `{"error":{"code":"...","message":"..."}}`.
 - Use SLF4J for logging; log errors with stack traces server-side and return safe messages.
 - Console logs are ECS JSON (`logging.structured.format.console=ecs`); request logs include method, path, status, duration, and `correlation_id` (from `X-Correlation-ID`/MDC), and public invite/recovery token paths must stay redacted as `/invite/{token}` and `/recover/{token}`.

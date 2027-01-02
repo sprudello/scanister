@@ -7,6 +7,7 @@ import ch.sprudello.scanister.auth.ClientIpResolver;
 import ch.sprudello.scanister.auth.RateLimiter;
 import ch.sprudello.scanister.common.JsonBody;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -14,7 +15,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -65,11 +65,10 @@ public class OffContributionController {
 
   @PostMapping
   public ResponseEntity<Map<String, Object>> contribute(
-      @PathVariable String id,
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request) {
+      @PathVariable String id, HttpServletRequest request) throws IOException {
     AuthUser user = AuthContext.require(request);
-    if (rawBody == null || rawBody.isBlank()) {
+    String rawBody = JsonBody.readBounded(request, JsonBody.MAX_BODY_BYTES);
+    if (rawBody.isBlank()) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body is required");
     }
     Map<String, Object> body = JsonBody.parse(rawBody);

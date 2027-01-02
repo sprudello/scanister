@@ -4,9 +4,10 @@ import ch.sprudello.scanister.account.AccountDeletionService;
 import ch.sprudello.scanister.achievement.AchievementRepository;
 import ch.sprudello.scanister.achievement.AchievementService;
 import ch.sprudello.scanister.collection.WishlistRepository;
+import ch.sprudello.scanister.common.JsonBody;
 import ch.sprudello.scanister.feed.FeedService;
-import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -14,13 +15,13 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -40,7 +41,7 @@ public class AdminController {
   private final AchievementRepository achievementRepository;
   private final FeedService feedService;
   private final AccountDeletionService accountDeletionService;
-  private final ObjectConverter objectConverter = new ObjectConverter();
+  private final TransactionTemplate transactionTemplate;
 
   public AdminController(
       UserRepository userRepository,
@@ -54,7 +55,8 @@ public class AdminController {
       AchievementService achievementService,
       AchievementRepository achievementRepository,
       FeedService feedService,
-      AccountDeletionService accountDeletionService) {
+      AccountDeletionService accountDeletionService,
+      PlatformTransactionManager transactionManager) {
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
     this.passkeyRepository = passkeyRepository;
@@ -67,6 +69,7 @@ public class AdminController {
     this.achievementRepository = achievementRepository;
     this.feedService = feedService;
     this.accountDeletionService = accountDeletionService;
+    this.transactionTemplate = new TransactionTemplate(transactionManager);
   }
 
   @GetMapping({"", "/"})
@@ -142,13 +145,10 @@ public class AdminController {
   }
 
   @PutMapping("/{id}")
-  @Transactional
   public ResponseEntity<Map<String, Object>> updateUser(
-      @PathVariable String id,
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request) {
+      @PathVariable String id, HttpServletRequest request) throws IOException {
     AuthUser admin = AuthContext.requireAdmin(request);
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
 
     String role = getString(body, "role");
     if (role != null && !"ADMIN".equals(role) && !"MEMBER".equals(role)) {
@@ -156,60 +156,66 @@ public class AdminController {
     }
 
     Object disabledValue = body.get("disabled");
-    Boolean disabled = null;
+    Boolean disabled;
     if (disabledValue != null) {
       if (!(disabledValue instanceof Boolean b)) {
         throw new ApiException(
             HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid disabled value");
       }
       disabled = b;
+    } else {
+      disabled = null;
     }
 
-    UserRepository.UserRecord target =
-        userRepository
-            .findById(id)
-            .filter(user -> user.deletedAt() == null)
-            .orElseThrow(
-                () -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+    return transactionTemplate.execute(status -> {
+      UserRepository.UserRecord target =
+          userRepository
+              .findById(id)
+              .filter(user -> user.deletedAt() == null)
+              .orElseThrow(
+                  () -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
 
-    if (target.id().equals(admin.id())) {
-      throw new ApiException(
-          HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF", "You cannot modify your own account here");
-    }
-
-    boolean currentlyActiveAdmin =
-        "ADMIN".equals(target.role()) && target.disabledAt() == null && target.deletedAt() == null;
-
-    if (currentlyActiveAdmin && userRepository.countActiveAdmins() <= 1) {
-      boolean demotingOrDisabling = (disabled != null && disabled) || ("MEMBER".equals(role));
-      if (demotingOrDisabling) {
+      if (target.id().equals(admin.id())) {
         throw new ApiException(
-            HttpStatus.CONFLICT, "LAST_ADMIN", "Cannot demote or disable the last active admin");
+            HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF", "You cannot modify your own account here");
       }
-    }
 
-    feedService.beforeMutation();
-    Instant now = clock.instant();
-    if (role != null && !role.equals(target.role())) {
-      userRepository.updateRole(id, role);
-    }
-    if (disabled != null) {
-      if (disabled) {
-        userRepository.setDisabledAt(id, now);
-        sessionRepository.deleteByUserId(id);
-      } else {
-        userRepository.setDisabledAt(id, null);
+      boolean currentlyActiveAdmin =
+          "ADMIN".equals(target.role())
+              && target.disabledAt() == null
+              && target.deletedAt() == null;
+
+      if (currentlyActiveAdmin && userRepository.countActiveAdmins() <= 1) {
+        boolean demotingOrDisabling = (disabled != null && disabled) || ("MEMBER".equals(role));
+        if (demotingOrDisabling) {
+          throw new ApiException(
+              HttpStatus.CONFLICT, "LAST_ADMIN", "Cannot demote or disable the last active admin");
+        }
       }
-    }
 
-    UserRepository.UserRecord updated =
-        userRepository
-            .findById(id)
-            .orElseThrow(
-                () -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
-    achievementService.evaluateAfterMutation();
-    feedService.afterMutation();
-    return ResponseEntity.ok(userMap(updated));
+      feedService.beforeMutation();
+      Instant now = clock.instant();
+      if (role != null && !role.equals(target.role())) {
+        userRepository.updateRole(id, role);
+      }
+      if (disabled != null) {
+        if (disabled) {
+          userRepository.setDisabledAt(id, now);
+          sessionRepository.deleteByUserId(id);
+        } else {
+          userRepository.setDisabledAt(id, null);
+        }
+      }
+
+      UserRepository.UserRecord updated =
+          userRepository
+              .findById(id)
+              .orElseThrow(
+                  () -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+      achievementService.evaluateAfterMutation();
+      feedService.afterMutation();
+      return ResponseEntity.ok(userMap(updated));
+    });
   }
 
   @DeleteMapping("/{id}")
@@ -266,25 +272,6 @@ public class AdminController {
     map.put("status", status);
 
     return map;
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parseBody(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectConverter.getJsonMapper().readValue(raw, Object.class);
-      if (parsed instanceof Map<?, ?> map) {
-        return (Map<String, Object>) map;
-      }
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body must be a JSON object");
-    } catch (ApiException e) {
-      throw e;
-    } catch (Exception e) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
-    }
   }
 
   private String getString(Map<String, Object> body, String key) {

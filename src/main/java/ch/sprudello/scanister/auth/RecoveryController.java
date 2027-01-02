@@ -1,9 +1,11 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.common.JsonBody;
 import ch.sprudello.scanister.config.SpaPageService;
 import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -14,11 +16,11 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
@@ -40,6 +42,7 @@ public class RecoveryController {
   private final ClientIpResolver clientIpResolver;
   private final SpaPageService spaPageService;
   private final Clock clock;
+  private final TransactionTemplate transactionTemplate;
   private final ObjectConverter objectConverter = new ObjectConverter();
 
   public RecoveryController(
@@ -54,7 +57,8 @@ public class RecoveryController {
       AuthProperties authProperties,
       ClientIpResolver clientIpResolver,
       SpaPageService spaPageService,
-      Clock clock) {
+      Clock clock,
+      PlatformTransactionManager transactionManager) {
     this.userRepository = userRepository;
     this.passkeyRepository = passkeyRepository;
     this.challengeRepository = challengeRepository;
@@ -67,6 +71,7 @@ public class RecoveryController {
     this.clientIpResolver = clientIpResolver;
     this.spaPageService = spaPageService;
     this.clock = clock;
+    this.transactionTemplate = new TransactionTemplate(transactionManager);
   }
 
   @GetMapping("/recover/{token}")
@@ -156,16 +161,13 @@ public class RecoveryController {
   }
 
   @PostMapping("/recover/{token}/complete")
-  @Transactional
   public ResponseEntity<Map<String, Object>> complete(
-      @PathVariable("token") String token,
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request,
-      HttpServletResponse response) {
+      @PathVariable("token") String token, HttpServletRequest request, HttpServletResponse response)
+      throws IOException {
     String key = rateLimitKey(request);
     checkRateLimit(key);
 
-    Map<String, Object> body = parseBody(rawBody);
+    Map<String, Object> body = JsonBody.read(request);
     Object credentialObject = body.get("credential");
     if (!(credentialObject instanceof Map<?, ?> credentialMap)) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Missing credential");
@@ -180,113 +182,115 @@ public class RecoveryController {
 
     String challenge = webAuthnService.extractChallenge(credentialJson, true);
     Instant now = clock.instant();
+    return transactionTemplate.execute(status -> {
+      ChallengeRepository.ChallengeRecord challengeRecord =
+          challengeRepository
+              .findValidByHash(Crypto.sha256Hex(challenge), now)
+              .orElseThrow(() -> {
+                rateLimiter.recordFailure(key);
+                return new ApiException(
+                    HttpStatus.UNAUTHORIZED,
+                    "CHALLENGE_INVALID",
+                    "Passkey challenge invalid or expired");
+              });
 
-    ChallengeRepository.ChallengeRecord challengeRecord =
-        challengeRepository
-            .findValidByHash(Crypto.sha256Hex(challenge), now)
-            .orElseThrow(() -> {
-              rateLimiter.recordFailure(key);
-              return new ApiException(
-                  HttpStatus.UNAUTHORIZED,
-                  "CHALLENGE_INVALID",
-                  "Passkey challenge invalid or expired");
-            });
+      if (!"REGISTRATION".equals(challengeRecord.kind()) || challengeRecord.recoveryId() == null) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(
+            HttpStatus.UNAUTHORIZED, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
+      }
 
-    if (!"REGISTRATION".equals(challengeRecord.kind()) || challengeRecord.recoveryId() == null) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(
-          HttpStatus.UNAUTHORIZED, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
-    }
+      RecoveryTokenRepository.RecoveryTokenRecord recoveryRecord =
+          recoveryTokenRepository.findByTokenHash(Crypto.hashToken(token)).orElse(null);
+      if (recoveryRecord == null || !recoveryRecord.id().equals(challengeRecord.recoveryId())) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(HttpStatus.GONE, "RECOVERY_INVALID", "Recovery link is invalid");
+      }
+      if (recoveryRecord.usedAt() != null) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(
+            HttpStatus.GONE, "RECOVERY_USED", "Recovery link has already been used");
+      }
+      if (!recoveryRecord.expiresAt().isAfter(now)) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(HttpStatus.GONE, "RECOVERY_EXPIRED", "Recovery link has expired");
+      }
+      if (!recoveryRecord.userId().equals(challengeRecord.userId())) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(HttpStatus.GONE, "RECOVERY_INVALID", "Recovery link is invalid");
+      }
 
-    RecoveryTokenRepository.RecoveryTokenRecord recoveryRecord =
-        recoveryTokenRepository.findByTokenHash(Crypto.hashToken(token)).orElse(null);
-    if (recoveryRecord == null || !recoveryRecord.id().equals(challengeRecord.recoveryId())) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(HttpStatus.GONE, "RECOVERY_INVALID", "Recovery link is invalid");
-    }
-    if (recoveryRecord.usedAt() != null) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(
-          HttpStatus.GONE, "RECOVERY_USED", "Recovery link has already been used");
-    }
-    if (!recoveryRecord.expiresAt().isAfter(now)) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(HttpStatus.GONE, "RECOVERY_EXPIRED", "Recovery link has expired");
-    }
-    if (!recoveryRecord.userId().equals(challengeRecord.userId())) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(HttpStatus.GONE, "RECOVERY_INVALID", "Recovery link is invalid");
-    }
+      UserRepository.UserRecord user =
+          userRepository.findById(recoveryRecord.userId()).orElse(null);
+      if (user == null || user.deletedAt() != null) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(HttpStatus.GONE, "RECOVERY_INVALID", "Recovery link is invalid");
+      }
+      if (user.disabledAt() != null) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(
+            HttpStatus.UNAUTHORIZED, "AUTHENTICATION_FAILED", "Account is disabled");
+      }
 
-    UserRepository.UserRecord user = userRepository.findById(recoveryRecord.userId()).orElse(null);
-    if (user == null || user.deletedAt() != null) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(HttpStatus.GONE, "RECOVERY_INVALID", "Recovery link is invalid");
-    }
-    if (user.disabledAt() != null) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(
-          HttpStatus.UNAUTHORIZED, "AUTHENTICATION_FAILED", "Account is disabled");
-    }
+      WebAuthnService.WebAuthnSettings settings = webAuthnService.settings(request);
+      WebAuthnService.VerifiedRegistration verified;
+      try {
+        verified = webAuthnService.verifyRegistration(settings, challenge, credentialJson);
+      } catch (ApiException e) {
+        rateLimiter.recordFailure(key);
+        challengeRepository.incrementAttempts(challengeRecord.id());
+        throw e;
+      }
 
-    WebAuthnService.WebAuthnSettings settings = webAuthnService.settings(request);
-    WebAuthnService.VerifiedRegistration verified;
-    try {
-      verified = webAuthnService.verifyRegistration(settings, challenge, credentialJson);
-    } catch (ApiException e) {
-      rateLimiter.recordFailure(key);
-      challengeRepository.incrementAttempts(challengeRecord.id());
-      throw e;
-    }
+      if (recoveryTokenRepository.markUsed(recoveryRecord.id(), now) == 0) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(
+            HttpStatus.GONE, "RECOVERY_USED", "Recovery link has already been used");
+      }
 
-    if (recoveryTokenRepository.markUsed(recoveryRecord.id(), now) == 0) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(
-          HttpStatus.GONE, "RECOVERY_USED", "Recovery link has already been used");
-    }
+      // Completing one link invalidates any other outstanding links for the same user.
+      recoveryTokenRepository.invalidateOthers(user.id(), recoveryRecord.id(), now);
 
-    // Completing one link invalidates any other outstanding links for the same user.
-    recoveryTokenRepository.invalidateOthers(user.id(), recoveryRecord.id(), now);
+      passkeyRepository.deleteByUserId(user.id());
+      try {
+        passkeyRepository.insert(
+            new PasskeyRepository.PasskeyRecord(
+                UUID.randomUUID().toString(),
+                user.id(),
+                verified.credentialIdB64Url(),
+                verified.publicKeyBase64(),
+                verified.algorithm(),
+                labelFrom(body),
+                verified.signCount(),
+                now,
+                null));
+      } catch (DataIntegrityViolationException e) {
+        rateLimiter.recordFailure(key);
+        throw new ApiException(
+            HttpStatus.CONFLICT, "PASSKEY_ALREADY_REGISTERED", "Passkey is already registered");
+      }
 
-    passkeyRepository.deleteByUserId(user.id());
-    try {
-      passkeyRepository.insert(
-          new PasskeyRepository.PasskeyRecord(
-              UUID.randomUUID().toString(),
-              user.id(),
-              verified.credentialIdB64Url(),
-              verified.publicKeyBase64(),
-              verified.algorithm(),
-              labelFrom(body),
-              verified.signCount(),
-              now,
-              null));
-    } catch (DataIntegrityViolationException e) {
-      rateLimiter.recordFailure(key);
-      throw new ApiException(
-          HttpStatus.CONFLICT, "PASSKEY_ALREADY_REGISTERED", "Passkey is already registered");
-    }
+      if (challengeRepository.consume(challengeRecord.id(), now) == 0) {
+        throw new ApiException(
+            HttpStatus.UNAUTHORIZED, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
+      }
 
-    if (challengeRepository.consume(challengeRecord.id(), now) == 0) {
-      throw new ApiException(
-          HttpStatus.UNAUTHORIZED, "CHALLENGE_INVALID", "Passkey challenge invalid or expired");
-    }
+      sessionRepository.deleteByUserId(user.id());
+      String sessionToken = sessionService.createSession(user.id());
+      response.addHeader(
+          HttpHeaders.SET_COOKIE,
+          sessionService.buildSessionCookie(sessionToken, request).toString());
+      rateLimiter.reset(key);
 
-    sessionRepository.deleteByUserId(user.id());
-    String sessionToken = sessionService.createSession(user.id());
-    response.addHeader(
-        HttpHeaders.SET_COOKIE,
-        sessionService.buildSessionCookie(sessionToken, request).toString());
-    rateLimiter.reset(key);
-
-    Map<String, Object> userMap = new LinkedHashMap<>();
-    userMap.put("id", user.id());
-    userMap.put("displayName", user.displayName());
-    userMap.put("role", user.role());
-    Map<String, Object> responseBody = new LinkedHashMap<>();
-    responseBody.put("authenticated", true);
-    responseBody.put("user", userMap);
-    return ResponseEntity.ok(responseBody);
+      Map<String, Object> userMap = new LinkedHashMap<>();
+      userMap.put("id", user.id());
+      userMap.put("displayName", user.displayName());
+      userMap.put("role", user.role());
+      Map<String, Object> responseBody = new LinkedHashMap<>();
+      responseBody.put("authenticated", true);
+      responseBody.put("user", userMap);
+      return ResponseEntity.ok(responseBody);
+    });
   }
 
   private String labelFrom(Map<String, Object> body) {
@@ -312,25 +316,6 @@ public class RecoveryController {
           "RATE_LIMITED",
           "Too many attempts, try again later",
           rateLimiter.retryAfterSeconds(key));
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parseBody(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectConverter.getJsonMapper().readValue(raw, Object.class);
-      if (parsed instanceof Map<?, ?> map) {
-        return (Map<String, Object>) map;
-      }
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body must be a JSON object");
-    } catch (ApiException e) {
-      throw e;
-    } catch (Exception e) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
     }
   }
 }

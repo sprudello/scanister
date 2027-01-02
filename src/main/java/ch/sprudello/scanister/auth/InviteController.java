@@ -1,8 +1,9 @@
 package ch.sprudello.scanister.auth;
 
+import ch.sprudello.scanister.common.JsonBody;
 import ch.sprudello.scanister.config.SpaPageService;
-import com.webauthn4j.converter.util.ObjectConverter;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -15,7 +16,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -32,7 +32,6 @@ public class InviteController {
   private final AuthProperties authProperties;
   private final SpaPageService spaPageService;
   private final Clock clock;
-  private final ObjectConverter objectConverter = new ObjectConverter();
 
   public InviteController(
       UserRepository userRepository,
@@ -70,11 +69,9 @@ public class InviteController {
   }
 
   @PostMapping("/invite/{token}/accept")
-  public ResponseEntity<String> accept(
-      @PathVariable String token,
-      @RequestBody(required = false) String rawBody,
-      HttpServletRequest request) {
-    Map<String, Object> body = parseBody(rawBody);
+  public ResponseEntity<String> accept(@PathVariable String token, HttpServletRequest request)
+      throws IOException {
+    Map<String, Object> body = JsonBody.read(request);
     String key = rateLimitKey(request);
 
     // Throttle challenge issuance on the public accept endpoint.
@@ -164,25 +161,6 @@ public class InviteController {
           HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Display name must be 1-100 characters");
     }
     return trimmed;
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parseBody(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectConverter.getJsonMapper().readValue(raw, Object.class);
-      if (parsed instanceof Map<?, ?> map) {
-        return (Map<String, Object>) map;
-      }
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body must be a JSON object");
-    } catch (ApiException e) {
-      throw e;
-    } catch (Exception e) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid JSON body");
-    }
   }
 
   private String getString(Map<String, Object> body, String key) {
